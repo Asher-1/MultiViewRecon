@@ -46,6 +46,12 @@ CKPTS = [
     # converter writes every model_config field into the GGUF metadata, so
     # the C++ builder never hard-codes a structural constant.
     ("moge2/model.pt",                  "Ruicheng/moge-2-vitl", "model.pt"),
+    # moge-3 (Ruicheng; MoGeModelV2 + a Sparse3DUNet depth refiner, and the
+    # normal head that moge-2-vitl lacks). Same model.pt layout as moge-2 --
+    # state_dict under "model", architecture under "model_config" -- plus a
+    # "refiner" config block. The shipped Stage-A tier runs refine_steps=0, so
+    # the refiner weights are DROPPED by the converter, not converted.
+    ("moge3/model.pt",                  "Ruicheng/moge-3-vitl", "model.pt"),
 ]
 
 

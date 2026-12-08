@@ -66,6 +66,10 @@ struct VGGTMeta {
     std::vector<int> moge_tokens_range;          // {min,max} num_tokens
     std::string moge_remap_output;               // linear|sinh|exp|sinh_exp
     bool moge_has_normal_head = false;
+    // Refine steps the GGUF was converted for. 0 = the shipped Stage-A tier
+    // (convert_moge3_to_gguf.py drops every refiner.* tensor); moge2 GGUFs
+    // carry no refiner at all, so 0 is right for them too.
+    int moge_refine_steps = 0;
     MoGeStack moge_neck, moge_points_head, moge_mask_head, moge_normal_head;
 };
 

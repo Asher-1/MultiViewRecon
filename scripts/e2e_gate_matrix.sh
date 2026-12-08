@@ -38,6 +38,8 @@ declare -A GGUF=(
   [pi4_q8_0]=models/gguf/pi4-q8_0.gguf
   [moge2_f16]=models/gguf/moge2-f16.gguf
   [moge2_q8_0]=models/gguf/moge2-q8_0.gguf
+  [moge3_f16]=models/gguf/moge3-f16.gguf
+  [moge3_q8_0]=models/gguf/moge3-q8_0.gguf
   # Retired tiers (local + HF removed, NOT gate-covered):
   #   pi4_q6_K       metric-scale rel 0.12, pose_raw med 0.086 (5-13x floor);
   #                   re-gated 2026-11-28 on the kart frames: 0/3
@@ -54,11 +56,11 @@ declare -A GGUF=(
 # dust3r runs at 512x512 (patch 16, pair-wise); pi4 at 512 (patch 16, +1
 # base rope is resolution-agnostic); the N-view families at 518 (patch 14).
 # The cmp refs default to each arch's historical cache path.
-declare -A RES=([dust3r]=512 [vggt_omega]=512 [pi4]=512 [moge2]=518)
-# per-arch view count. MoGe-2 is MONOCULAR: its builder hard-fails S != 1,
-# so the matrix derives a deterministic S=1 frame file (first view of the
-# S=2 matrix frames) instead of running the global S.
-declare -A VIEWS=([moge2]=1)
+declare -A RES=([dust3r]=512 [vggt_omega]=512 [pi4]=512 [moge2]=518 [moge3]=518)
+# per-arch view count. MoGe-2 / MoGe-3 are MONOCULAR: their builder hard-fails
+# S != 1, so the matrix derives a deterministic S=1 frame file (first view of
+# the S=2 matrix frames) instead of running the global S.
+declare -A VIEWS=([moge2]=1 [moge3]=1)
 # derive the S=1 frame file from the S=2 matrix frames (view 0, byte-identical
 # prefix) so the moge2 ref and the moge2 run always see the same pixels.
 derive_s1() {
@@ -77,8 +79,8 @@ a[:n].tofile(f"/tmp/frames{r}_s1.bin")
 # pi4_kart_trk = the bf16-autocast spy WITH tracking (geometry dumps are
 # ref-vs-ref identical to pi4_kart within med 1e-4; it adds tracks_2d/
 # trk_visibility/trk_conf/dynamic_mask/tracks_3d for the p2s8 gate)
-declare -A REFS=([pi4]=/tmp/mapggml/ref/pi4_kart_trk [moge2]=/tmp/mapggml/ref/moge2)
-ARCHS=(${1:-vggt_omega pi3 pi3x mapanything vggt dust3r pi4 moge2})
+declare -A REFS=([pi4]=/tmp/mapggml/ref/pi4_kart_trk [moge2]=/tmp/mapggml/ref/moge2 [moge3]=/tmp/mapggml/ref/moge3)
+ARCHS=(${1:-vggt_omega pi3 pi3x mapanything vggt dust3r pi4 moge2 moge3})
 # QUANTS is a filter: each arch runs the quants it still ships (q6_K =
 # omega/pi3x/dust3r, q5_K = pi3/mapanything; f32 is no longer shipped by any
 # arch — the f16 GGUF stages F32 weights and is the accuracy tier). The CPU

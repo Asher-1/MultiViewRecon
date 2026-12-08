@@ -1,5 +1,5 @@
 
-# MODEL CARDS — all eight supported models (ckpts, GGUF, accuracy, speed)
+# MODEL CARDS — all nine supported models (ckpts, GGUF, accuracy, speed)
 
 > This directory (`models/`) holds the official torch checkpoints
 > (`pytorch/<model>/`, conversion-only) and the GGUF files the C++ runtime
@@ -997,6 +997,93 @@ f16 is within 0.1% of torch on every depth / cloud metric
 ![moge2 parity](../benchmarks/charts/moge2/parity_scatter.png)
 
 ![moge2 local_points heatmap](../benchmarks/charts/moge2/pose_error_heatmap.png)
+
+### 3.11 moge3 (Ruicheng/moge-3-vitl — MONOCULAR + normal map, **Stage A**)
+
+- **ckpt**: `pytorch/moge3/model.pt` (1.4 GB, 607 tensors, official
+  `Ruicheng/moge-3-vitl`)
+- **Paradigm**: upstream `moge/model/v3.py` is `class MoGeModel(MoGeModelV2)` and
+  overrides `forward` ONLY to insert the refine loop, so everything `MoGe2Impl`
+  already builds is inherited unchanged. The delta is (a) a **normal head** —
+  a third ConvStack over the same neck outputs, which `moge-2-vitl` does not
+  have — and (b) a `Sparse3DUNet` depth refiner.
+- **SHIPPED TIER = Stage A (`refine_steps=0`)**. The refiner is **NOT**
+  converted: `convert_moge3_to_gguf.py` drops all 86 `refiner.*` tensors and
+  writes `moge3.refine_steps = 0`, so this model produces the **un-refined**
+  point map. `refine_steps=0` is a legitimate upstream inference mode, but the
+  fine-detail gain that motivates MoGe-3 is absent — see
+  [`MoGe-3_EVALUATION.md`](../MoGe-3_EVALUATION.md) for the stage B/C path and
+  the five items that must be verified before it starts.
+- **Default resolution**: 518 (patch 14, 37x37 grid); **monocular — S must be 1**
+  (the builder hard-fails otherwise). `--out-size <H> <W>` resizes the head
+  output to the ORIGINAL image size, as in the official `infer()`.
+- **Outputs**: the same monocular contract as moge2 — `.local_points.bin`,
+  `.depth.bin`, `.mask.bin`, `.intrinsics.bin`, `.scale.bin`, **plus
+  `.normal.bin`** (the L2-normalized normal map, `F.normalize(dim=-1)`, zeroed
+  outside the mask). **No pose** (`meta.json` records `layout.pose = "none"`).
+  moge3 additionally folds the official `points[...,2] > 0` gate into the mask
+  (`strict_mask_gate()`), which moge2's shipped tier does not.
+- **GGUF**: f16 0.67 GiB / q8_0 0.40 GiB (614 tensors: 147 F16 + 467 F32 in
+  f16; 147 Q8_0 + 467 F32 in q8_0). **No K tier** — q8_0 is the size tier. Both
+  files are on HuggingFace `Asher-1/multi_view_recon` (`moge3-f16.gguf`,
+  `moge3-q8_0.gguf`, published 2026-12-08 via `scripts/upload_gguf_to_hf.py`).
+- **Gate** (2026-12-08, **6/6 PASS**; fleet matrix **69/69 PASS** = 63 + these 6):
+
+| quant | backend | local_points med_rel | depth med_rel | mask disagree | intrinsics fx rel | scale rel | normal med_rel |
+|---|---|---|---|---|---|---|---|
+| f16 | CPU | 0.00033 | 0.00035 | 0.000019 | 0.000041 | 0.000235 | 0.00004 |
+| f16 | CUDA | 0.00103 | 0.00156 | 0.000112 | 0.000846 | 0.001005 | 0.00018 |
+| f16 | Vulkan | 0.00683 | 0.00613 | 0.000272 | 0.000990 | 0.006113 | 0.00073 |
+| q8_0 | CPU | 0.00640 | 0.00746 | 0.000347 | 0.002480 | 0.002130 | 0.00094 |
+| q8_0 | CUDA | 0.00294 | 0.00340 | 0.000801 | 0.004006 | 0.005273 | 0.00150 |
+| q8_0 | Vulkan | 0.00263 | 0.00403 | 0.000641 | 0.004764 | 0.001315 | 0.00129 |
+
+  **moge3 has its OWN thresholds** (f16 0.0105 / 0.0095 / 0.0005 / 0.0015 /
+  0.0095, normal 0.0015; q8_0 0.0100 / 0.0115 / 0.0013 / 0.0075 / 0.0080, normal
+  0.0030), because its Vulkan f16 floor is **3.6x moge2's** (0.00683 vs
+  0.00190). Four measurements pin that on the CHECKPOINT rather than on this
+  integration, and all four are recorded in `cmp_gate_matrix.py`:
+  (1) binary-patching `moge3.has_normal_head` to false makes the graph 2381
+  nodes — the same shape as moge2's — and leaves local_points / depth / scale
+  **bit-identical** (0.00683 / 0.00613 / 0.006113), so the normal head cannot
+  be the cause; (2) an **f32** moge3 GGUF gives 0.00678 / 0.00607, i.e. the same
+  floor, while an f32 moge2 GGUF gives 0.00180 / 0.00196 on the same Vulkan
+  build, so Vulkan's f32 GEMM shaders are fine and the two checkpoints simply
+  amplify their rounding differently; (3) CPU 0.00033 and CUDA 0.00103 sit at
+  moge2's level; (4) q8_0 is **more** accurate than f16/f32 on Vulkan (0.00263),
+  the signature of a shader-path difference (quantized matmul vs f32 GEMM)
+  rather than of precision loss. The pre-existing `0.050 * scale` normal
+  placeholder was also replaced by measured floors (two orders of magnitude
+  tighter), which is what would have hidden a real normal-head regression.
+- **Speed — SAME-SESSION comparison** (518x518, S=1; CUDA/Vulkan warmup 3 /
+  repeats 10, CPU warmup 1 / repeats 3, per the repo's bench convention). Only
+  same-session RATIOS are meaningful: the historical moge2 "1.42x" figure was
+  measured against a 45.52 ms torch arm from a different environment and import
+  path (`moge-src` + a different torch), whereas this session's torch arm is
+  38.03 ms through the vendored module.
+
+| backend | model | cpp f16 | cpp q8_0 | torch | f16 ratio | q8_0 ratio |
+|---|---|---|---|---|---|---|
+| CUDA | moge2 | 32.7 | 30.1 | 38.03 | 1.16x | 1.26x |
+| CUDA | **moge3** | **38.0** | **35.4** | **39.95** | **1.05x** | **1.13x** |
+| Vulkan | moge2 | 74.9 | 74.5 | — | — | — |
+| Vulkan | **moge3** | **89.5** | **88.2** | — | — | — |
+| CPU | moge2 | 2292.8 | 2287.3 | 2049.4 | 0.89x | 0.90x |
+| CPU | **moge3** | **2601.8** | **2573.9** | **2223.7** | **0.85x** | **0.86x** |
+
+  Two honest readings. First, **the normal head costs the cpp side more than it
+  costs torch**: the extra head is +5.3 ms in cpp (32.7 -> 38.0) but only
+  +1.92 ms in torch (38.03 -> 39.95), i.e. the cpp ConvStack head is ~2.8x the
+  torch head's cost, which is why moge3's CUDA ratio (1.05x) trails moge2's
+  (1.16x). That head is a straightforward optimization target. Second, **CPU is
+  not a speedup path for either model** (0.85-0.90x), consistent with the
+  historical moge2 CPU numbers — the value there is deployment without torch,
+  not latency.
+- **NOT yet done** (so this card is not a finished integration by the repo's
+  own five-piece standard): the official MoGe harness
+  (`scripts/bench_moge_official.py`) and the real-scene reconstruction
+  comparison have not been run for moge3, and no report/charts exist under
+  `benchmarks/charts/moge3/`.
 
 ## 4. Quantization formats and the gate
 

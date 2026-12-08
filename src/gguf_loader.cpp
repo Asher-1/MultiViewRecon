@@ -164,27 +164,38 @@ bool parse_meta(const gguf_context* g, VGGTMeta& m) {
         m.dec_num_heads = get_i32(g, "dust3r.dec_num_heads", 0);
         m.num_register_tokens = 0;
         read_img_norm("dust3r.img_mean", "dust3r.img_std");
-    } else if (m.architecture == "moge2") {
-        // MoGe-2 (Ruicheng/moge-2-vitl): single-view DINOv2 ViT-L/14 encoder +
-        // ConvStack neck/heads. Self-contained key space: every structural
-        // constant comes from the GGUF and a missing key fails the load
-        // instead of inheriting another architecture's defaults.
-        m.dtype = get_str(g, "moge2.dtype", "?");
-        m.patch_size = get_i32(g, "moge2.patch_size", 0);
-        m.embed_dim = get_i32(g, "moge2.embed_dim", 0);
-        m.depth = get_i32(g, "moge2.enc_depth", 0);
-        m.num_heads = get_i32(g, "moge2.num_heads", 0);
+    } else if (m.architecture == "moge2" || m.architecture == "moge3") {
+        // MoGe-2 / MoGe-3 (Ruicheng/moge-2-vitl / moge-3-vitl): single-view
+        // DINOv2 ViT-L/14 encoder + ConvStack neck/heads. The two share one
+        // key space -- moge3 differs only by carrying the normal head (and,
+        // in a future stage, the refiner) -- so the prefix is taken from the
+        // architecture instead of being hard-coded. Self-contained: every
+        // structural constant comes from the GGUF and a missing key fails the
+        // load instead of inheriting another architecture's defaults.
+        const std::string P = m.architecture + ".";
+        const char* A = m.architecture.c_str();
+        m.dtype = get_str(g, (P + "dtype").c_str(), "?");
+        m.patch_size = get_i32(g, (P + "patch_size").c_str(), 0);
+        m.embed_dim = get_i32(g, (P + "embed_dim").c_str(), 0);
+        m.depth = get_i32(g, (P + "enc_depth").c_str(), 0);
+        m.num_heads = get_i32(g, (P + "num_heads").c_str(), 0);
         m.num_register_tokens = 0;   // dinov2_vitl14 carries no registers
-        m.moge_dim_out = get_i32(g, "moge2.dim_out", 0);
-        m.moge_remap_output = get_str(g, "moge2.remap_output", "");
-        m.moge_has_normal_head = get_bool(g, "moge2.has_normal_head", false);
+        m.moge_dim_out = get_i32(g, (P + "dim_out").c_str(), 0);
+        m.moge_remap_output = get_str(g, (P + "remap_output").c_str(), "");
+        m.moge_has_normal_head = get_bool(g, (P + "has_normal_head").c_str(),
+                                          false);
+        // Stage marker written by convert_moge3_to_gguf.py. moge2 GGUFs have
+        // no refiner at all, so 0 is the correct value for them too.
+        m.moge_refine_steps = get_i32(g, (P + "refine_steps").c_str(), 0);
 
-        bool ok = get_i32_array(g, "moge2.intermediate_layers",
+        bool ok = get_i32_array(g, (P + "intermediate_layers").c_str(),
                                 m.moge_intermediate_layers);
-        ok = get_i32_array(g, "moge2.scale_head.dims", m.moge_scale_dims) && ok;
-        ok = get_i32_array(g, "moge2.num_tokens_range", m.moge_tokens_range) && ok;
+        ok = get_i32_array(g, (P + "scale_head.dims").c_str(),
+                           m.moge_scale_dims) && ok;
+        ok = get_i32_array(g, (P + "num_tokens_range").c_str(),
+                           m.moge_tokens_range) && ok;
         auto read_stack = [&](const char* name, VGGTMeta::MoGeStack& s) {
-            const std::string p = std::string("moge2.") + name;
+            const std::string p = P + name;
             bool sok = get_i32_array(g, (p + ".dim_in").c_str(), s.dim_in);
             sok = get_i32_array(g, (p + ".dim_out").c_str(), s.dim_out) && sok;
             sok = get_i32_array(g, (p + ".dim_res_blocks").c_str(),
@@ -200,7 +211,7 @@ bool parse_meta(const gguf_context* g, VGGTMeta& m) {
             s.activation = get_str(g, (p + ".activation").c_str(), "");
             if (!sok || s.in_norm < 0 || s.hidden_norm < 0 ||
                 s.dim_times_hidden < 0 || s.activation.empty()) {
-                log_error("moge2: incomplete ConvStack metadata for %s", name);
+                log_error("%s: incomplete ConvStack metadata for %s", A, name);
                 return false;
             }
             return true;
@@ -214,10 +225,10 @@ bool parse_meta(const gguf_context* g, VGGTMeta& m) {
             m.num_heads <= 0 || m.moge_dim_out <= 0 ||
             m.moge_intermediate_layers.empty() || m.moge_remap_output.empty() ||
             m.moge_tokens_range.size() != 2) {
-            log_error("moge2: incomplete architecture metadata");
+            log_error("%s: incomplete architecture metadata", A);
             return false;
         }
-        read_img_norm("moge2.img_mean", "moge2.img_std");
+        read_img_norm((P + "img_mean").c_str(), (P + "img_std").c_str());
     } else {
         // vggt-omega / original-VGGT (vggt.* key space; both keys were
         // written by convert_vggt_omega_to_gguf.py / convert_vggt_to_gguf.py

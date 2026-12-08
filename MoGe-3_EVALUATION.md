@@ -1,5 +1,35 @@
 # MoGe-3 integration — evaluation (no code written)
 
+> **STATUS UPDATE (2026-12-08, later the same day): Stage A is DONE and
+> shipped.** `convert_moge3_to_gguf.py` + `MoGe3Impl` + the normal head +
+> `.normal.bin` are in, the GGUFs are on HuggingFace, and the gate is **6/6
+> PASS** (fleet **69/69**). Everything below is the ORIGINAL pre-implementation
+> evaluation, kept as written so the reasoning that led to the staging is
+> auditable. What changed relative to it:
+>
+> - §8 item 4 (**checkpoint layout**) is RESOLVED: the v3 `model.pt` has no
+>   `remap_output` key at all (v3 hard-codes `'exp'` and does not accept the
+>   argument), the normal head is a plain ConvStack identical in shape to
+>   `points_head`, and the 86 `refiner.*` tensors are the whole Stage-A drop
+>   set. `_LINEAR_PAT` / fused-qkv / `coerce()` needed no v3 entries.
+> - §8 item 3 (**z-domain cap**) is moot for Stage A — no refiner runs.
+> - A NEW finding the evaluation did not anticipate: moge3's **Vulkan f16
+>   floor is 3.6x moge2's** (0.00683 vs 0.00190). It is a checkpoint property,
+>   proven by four measurements recorded in `cmp_gate_matrix.py` (the normal
+>   head is bit-identically irrelevant; an f32 GGUF shows the same floor; CPU /
+>   CUDA are at moge2's level; q8_0 is *more* accurate than f16 on Vulkan).
+>   moge3 therefore carries its own threshold table.
+> - The normal head costs cpp **+5.3 ms** vs torch's **+1.92 ms** on CUDA, so
+>   moge3's CUDA speedup (1.05x) trails moge2's (1.16x). That head is the
+>   obvious next optimization, and it is a Stage-A concern, not a Stage-B one.
+> - Still open for a COMPLETE integration by the repo's five-piece standard:
+>   the official MoGe harness and the real-scene reconstruction comparison have
+>   not been run for moge3, and there are no charts under
+>   `benchmarks/charts/moge3/`.
+>
+> Stages B and C below remain UNSTARTED, and the five open questions in §8 that
+> concern the refiner still have to be answered before either begins.
+
 Date: 2026-12-08. Scope: decide whether and how to add
 `Ruicheng/moge-3-vitl` / `Ruicheng/moge-3-vitg` to the registry. This document
 changes no code; it records what the upstream actually does, what the existing

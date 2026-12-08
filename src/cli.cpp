@@ -323,13 +323,16 @@ int main(int argc, char** argv) {
             fclose(f);
             log_info("wrote %s (%zu floats)", path.c_str(), v.size());
         };
-        if (model->meta.architecture == "moge2") {
-            // monocular family (MoGe-2): NO pose. .local_points.bin is the
-            // camera-frame METRIC point map (force_projection: rebuilt from depth
-            // + intrinsics), .depth.bin the camera-z, .mask.bin the binary
-            // validity (sigmoid > 0.5), .intrinsics.bin the NORMALIZED 3x3
-            // (fx/fy relative to W/H, cx = cy = 0.5) recovered host-side, and
-            // .scale.bin the metric factor exp(scale head).
+        if (model->meta.architecture == "moge2" ||
+            model->meta.architecture == "moge3") {
+            // monocular family (MoGe-2 / MoGe-3): NO pose. .local_points.bin is
+            // the camera-frame METRIC point map (force_projection: rebuilt from
+            // depth + intrinsics), .depth.bin the camera-z, .mask.bin the binary
+            // validity (sigmoid > 0.5, plus the depth>0 gate on moge3),
+            // .intrinsics.bin the NORMALIZED 3x3 (fx/fy relative to W/H,
+            // cx = cy = 0.5) recovered host-side, .scale.bin the metric factor
+            // exp(scale head), and .normal.bin the L2-normalized normal map
+            // (moge-3 only -- moge-2-vitl has no normal head).
             dump(o.local_points, ".local_points.bin");
             dump(o.depth, ".depth.bin");
             dump(o.mask, ".mask.bin");
@@ -598,7 +601,8 @@ int main(int argc, char** argv) {
         const bool is_pi3 = !out.camera_poses.empty();
         const char* pose_layout =
             (model->meta.architecture == "dust3r" ||
-             model->meta.architecture == "moge2")
+             model->meta.architecture == "moge2" ||
+             model->meta.architecture == "moge3")
                 ? "none"
                 : (is_pi3 ? "S,16" : "S,9");
         fprintf(f,

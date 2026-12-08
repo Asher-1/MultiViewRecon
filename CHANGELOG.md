@@ -2,6 +2,60 @@
 
 All notable changes to MultiViewRecon will be documented in this file.
 
+## [Unreleased] — MoGe-3 Stage A: the normal head ships, the refiner does not (2026-12-08)
+
+### Added
+- **MoGe-3 (`Ruicheng/moge-3-vitl`), Stage A = `refine_steps=0`.** New
+  `scripts/convert_moge3_to_gguf.py`, `scripts/spy_torch_moge3.py`,
+  `scripts/bench_torch_moge3.py`, a `MoGe3Impl : MoGe2Impl` builder registered
+  as `general.architecture="moge3"`, and `models/gguf/moge3-{f16,q8_0}.gguf`
+  (0.67 / 0.40 GiB, 614 tensors). Both GGUFs are on HuggingFace
+  `Asher-1/multi_view_recon`.
+- **The normal head.** A third ConvStack over the same neck outputs, built only
+  when the GGUF says `has_normal_head` (so a moge2 GGUF is untouched), plus the
+  `.normal.bin` output — `F.normalize(dim=-1)` on the host, zeroed outside the
+  mask. The loader / `VGGTOutputs::normal` / CLI branch already existed; this
+  release wires the graph and the host math.
+- **`strict_mask_gate()`.** moge3 folds the official `points[...,2] > 0` into
+  the mask before deriving depth / mask / normal; moge2's shipped tier does not
+  (its gate and bench archives are calibrated to that), so it stays off there.
+- **A `moge3` threshold table in `cmp_gate_matrix.py`** and moge3 rows in
+  `e2e_gate_matrix.sh` / `run_mapggml.sh` / `regen_gate_refs.sh`.
+
+### Decided
+- **Stage A only.** The `Sparse3DUNet` depth refiner is NOT converted: all 86
+  `refiner.*` tensors are dropped and `moge3.refine_steps = 0` is written into
+  the metadata, so the shipped model produces the **un-refined** point map.
+  `refine_steps=0` is a legitimate upstream mode, but MoGe-3's fine-detail gain
+  is absent. `MoGe-3_EVALUATION.md` carries the stage B/C path and the five
+  items that must be verified before it starts.
+
+### Verified
+- `bash scripts/e2e_gate_matrix.sh` **69/69 PASS, 0 FAIL** (the previous 63 plus
+  moge3's 6) — no other architecture regressed.
+- moge3 gate, all six cells: local_points 0.00033-0.00683, depth
+  0.00035-0.00746, mask 0.000019-0.000801, scale 0.000235-0.006113, **normal
+  0.00004-0.00150**.
+- Same-session latency (518x518, S=1): CUDA moge3 **38.0 ms f16 / 35.4 ms
+  q8_0** vs torch 39.95 ms; moge2 32.7 / 30.1 vs torch 38.03 ms. Vulkan
+  89.5 / 88.2 (moge2 74.9 / 74.5); CPU 2601.8 / 2573.9 vs torch 2223.7 ms
+  (moge2 2292.8 / 2287.3 vs 2049.4).
+
+### Known / not done
+- **moge3's Vulkan f16 floor is 3.6x moge2's** (0.00683 vs 0.00190). Four
+  measurements attribute it to the checkpoint, not to this integration: the
+  normal head is bit-identically irrelevant (patching `has_normal_head` to false
+  gives the same numbers), an f32 moge3 GGUF shows the same floor while an f32
+  moge2 GGUF does not, CPU/CUDA sit at moge2's level, and q8_0 is *more*
+  accurate than f16 on Vulkan. moge3 therefore has its own thresholds.
+- **The normal head costs cpp more than it costs torch** (+5.3 ms vs +1.92 ms on
+  CUDA), so moge3's CUDA speedup (1.05x) trails moge2's (1.16x). The cpp
+  ConvStack head is the obvious next optimization.
+- **CPU is not a speedup path** for either model (0.85-0.90x).
+- **Incomplete by the repo's own five-piece standard**: the official MoGe
+  harness and the real-scene reconstruction comparison have not been run for
+  moge3, and there are no charts under `benchmarks/charts/moge3/`.
+
 ## [Unreleased] — MultiViewRecon: the cpp_ggml stack becomes its own repository (2026-12-08)
 
 ### Changed

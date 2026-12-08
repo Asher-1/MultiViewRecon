@@ -4,8 +4,8 @@
 # the spy scripts auto-fall back to CPU; the launcher gate has historically
 # passed with CPU-generated refs. Frames MUST match e2e_gate_matrix.sh:
 # N-view families /tmp/frames518.bin, dust3r/omega /tmp/frames512.bin,
-# moge2 /tmp/frames518_s1.bin (view 0 of /tmp/frames518.bin — derived here
-# exactly the way the matrix derives it).
+# moge2 / moge3 /tmp/frames518_s1.bin (view 0 of /tmp/frames518.bin — derived
+# here exactly the way the matrix derives it).
 # mapanything additionally needs the dinov2 hub REPO cached at
 # ~/.cache/torch/hub/facebookresearch_dinov2_main (git clone --depth 1
 # https://github.com/facebookresearch/dinov2; the spy forces
@@ -50,4 +50,9 @@ a[:n].tofile("/tmp/frames518_s1.bin")
 ' && python3 scripts/spy_torch_moge2.py /tmp/frames518_s1.bin 518 518 1 \
   /tmp/mapggml/ref/moge2 > /tmp/regen_moge2.log 2>&1 \
   && echo MOGE2_OK || echo MOGE2_FAIL
+
+log moge3
+python3 scripts/spy_torch_moge3.py /tmp/frames518_s1.bin 518 518 1 \
+  /tmp/mapggml/ref/moge3 > /tmp/regen_moge3.log 2>&1 \
+  && echo MOGE3_OK || echo MOGE3_FAIL
 echo REGEN_DONE

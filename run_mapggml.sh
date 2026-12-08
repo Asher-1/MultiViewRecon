@@ -3,7 +3,8 @@
 # run_mapggml.sh — multi-model pure C++ (ggml) inference, one-click launcher
 #   supported: vggt-omega (512/416/text), vggt-1b, pi3, pi3x, mapanything,
 #              dust3r, pi4 (4D geometry + metric scale + tracking),
-#              moge2 (MoGe-2 monocular point map + intrinsics + metric scale)
+#              moge2 (MoGe-2 monocular point map + intrinsics + metric scale),
+#              moge3 (MoGe-3 monocular + normal map; Stage A = refine_steps=0)
 #
 # MODEL SELECTION GUIDE (accuracy measured on the official MapAnything
 # ETH3D protocol, 130 sets, seed 777 — see
@@ -28,6 +29,10 @@
 #               recovered intrinsics + metric scale. S is forced to 1 (the
 #               builder rejects S != 1) and the resolution is fixed at 518
 #               (37x37 patch grid = the trained pos_embed size).
+#   moge3       MoGe-3 (vitl): the same monocular contract as moge2 PLUS an
+#               L2-normalized normal map (.normal.bin). Ships the Stage-A
+#               tier (refine_steps=0): the Sparse3DUNet depth refiner is NOT
+#               converted -- see MoGe-3_EVALUATION.md for the stage B/C path.
 #
 # Subcommands:
 #   demo    download -> convert -> build -> infer, end to end (newcomers:
@@ -50,7 +55,7 @@
 #   --models LIST                          model aliases, space/comma separated:
 #                                          512 416 text        (vggt-omega variants)
 #                                          vggt-1b pi3 pi3x mapanything dust3r pi4
-#                                          moge2 (monocular, S forced to 1)
+#                                          moge2 moge3 (monocular, S forced to 1)
 #                                          or "all" (= every model above)
 #                                          (default 512 = vggt-omega, the
 #                                          most accurate model)
@@ -160,7 +165,7 @@ info() { echo "[run_mapggml] $*"; }
 #              +conf+points(+scale))
 #   ckpt_rel= path under models/pytorch/ (what download fetches)
 #   res     = default inference resolution (also the parity-frame resolution)
-ALL_MODELS="512 416 text vggt-1b pi3 pi3x mapanything dust3r pi4 moge2"
+ALL_MODELS="512 416 text vggt-1b pi3 pi3x mapanything dust3r pi4 moge2 moge3"
 model_info() {
   case "$1" in
     512|omega512)        echo "vggt_omega vggt-omega/vggt_omega_1b_512.pt convert_vggt_omega_to_gguf.py vggt-omega-1b-512 512";;
@@ -173,6 +178,7 @@ model_info() {
     dust3r)              echo "dust3r dust3r/model.safetensors convert_dust3r_to_gguf.py dust3r 512";;
     pi4)                 echo "pi4 pi4/model.safetensors convert_pi4_to_gguf.py pi4 512";;
     moge|moge2)          echo "moge2 moge2/model.pt convert_moge2_to_gguf.py moge2 518";;
+    moge3)               echo "moge3 moge3/model.pt convert_moge3_to_gguf.py moge3 518";;
     *) return 1;;
   esac
 }
@@ -424,7 +430,7 @@ cmd_infer() {
   local family; family="$(model_field "$m0" 1)"
   # MoGe-2 is monocular: the builder hard-fails S != 1, so force it
   # regardless of --views / the image count.
-  [[ "$family" == "moge2" ]] && s=1
+  [[ "$family" == "moge2" || "$family" == "moge3" ]] && s=1
   if [[ $TRACKING -eq 1 ]]; then
     [[ "$family" == "pi4" ]] || die "--tracking is pi4-only (got: $family)"
     args+=(--tracking)
@@ -440,6 +446,8 @@ cmd_infer() {
       info "outputs: ${OUT_PREFIX}.local_points.bin / .conf.bin / .depth.bin / .points.bin / .meta.json (NO pose: dust3r has no pose head)";;
     moge2)
       info "outputs: ${OUT_PREFIX}.local_points.bin / .depth.bin / .mask.bin / .intrinsics.bin / .scale.bin / .meta.json (NO pose: moge2 is monocular)";;
+    moge3)
+      info "outputs: ${OUT_PREFIX}.local_points.bin / .depth.bin / .mask.bin / .intrinsics.bin / .scale.bin / .normal.bin / .meta.json (NO pose: moge3 is monocular; .normal.bin is the L2-normalized normal map)";;
     *)
       info "outputs: ${OUT_PREFIX}.pose.bin (c2w 4x4) / .local_points.bin / .depth.bin / .conf.bin / .points.bin / .meta.json"
       [[ -f "${OUT_PREFIX}.scale.bin" ]] && info "          + ${OUT_PREFIX}.scale.bin (metric_scaling_factor)"
@@ -493,6 +501,17 @@ gen_torch_ref() {  # $1=family $2=ref $3=frames $4=res $5=S
       check_submodules mapanything-src
       run env PYTHONPATH="${pypath}." python3 "$CPP/scripts/spy_torch_moge2.py" \
           "$frames" "$res" "$res" "$s" "$ref";;
+    moge3)
+      # Same mechanism as moge2. The spy deliberately builds the vendored v2
+      # MoGeModel FROM the v3 checkpoint: moge-src's v3.py imports flex_gemm
+      # (Triton) at module scope, which is irrelevant at refine_steps=0 and
+      # unavailable on macOS, and the two forwards are equivalent there. It
+      # also overrides remap_output='exp', which the v3 model_config omits
+      # because v3 hard-codes it.
+      check_submodules moge-src
+      check_submodules mapanything-src
+      run env PYTHONPATH="${pypath}." python3 "$CPP/scripts/spy_torch_moge3.py" \
+          "$frames" "$res" "$res" "$s" "$ref";;
     vggt)
       # official sources come from the vggt-src git submodule (same mechanism
       # as vggt-omega-src / pi3-src; see .gitmodules)
@@ -516,7 +535,7 @@ cmd_gate() {
   local w="$res"; [[ "${W:-0}" -gt 0 ]] && w="$W"
   local s=2; [[ "${S:-0}" -gt 0 ]] && s="$S"
   # MoGe-2 is monocular (the builder hard-fails S != 1)
-  [[ "$family" == "moge2" ]] && s=1
+  [[ "$family" == "moge2" || "$family" == "moge3" ]] && s=1
   local frames="/tmp/vggt_smoke/frames_${res}.bin"
   local want_bytes=$(( s * 3 * h * w * 4 ))
   # Regenerate the frames file when a stale one has a mismatching size
@@ -577,6 +596,7 @@ EOF
     mapanything) ref="/tmp/mapggml/ref/mapanything";;  # <ref>/pose_raw.bin ...
     dust3r)      ref="/tmp/mapggml/ref/dust3r";;       # <ref>/pts3d_view1.bin ...
     moge2)       ref="/tmp/mapggml/ref/moge2";;        # <ref>/local_points.bin ...
+    moge3)       ref="/tmp/mapggml/ref/moge3";;        # <ref>/local_points.bin ...
     vggt)        ref="/tmp/mapggml/ref/vggt-1b";;      # <ref>.pose.bin ...
     *) die "no gate path for family: $family";;
   esac
@@ -588,6 +608,7 @@ EOF
     mapanything) [[ -f "$ref/pose_raw.bin" ]] && have_ref=1;;
     dust3r)      [[ -f "$ref/pts3d_view1.bin" ]] && have_ref=1;;
     moge2)       [[ -f "$ref/local_points.bin" ]] && have_ref=1;;
+    moge3)       [[ -f "$ref/local_points.bin" ]] && have_ref=1;;
     vggt)        [[ -f "${ref}.pose.bin" ]] && have_ref=1;;
   esac
   if [[ $have_ref -eq 0 || $REGEN_REF -eq 1 ]]; then
@@ -620,7 +641,7 @@ cmd_bench() {
   local w="$res"; [[ "${W:-0}" -gt 0 ]] && w="$W"
   local s=2; [[ "${S:-0}" -gt 0 ]] && s="$S"
   # MoGe-2 is monocular (the builder hard-fails S != 1)
-  [[ "$(model_field "$m0" 1)" == "moge2" ]] && s=1
+  [[ "$(model_field "$m0" 1)" == "moge2" || "$(model_field "$m0" 1)" == "moge3" ]] && s=1
   local frames="/tmp/vggt_smoke/frames_${h}x${w}x${s}.bin"
   local want_bytes=$(( s * 3 * h * w * 4 ))
   if [[ -f "$frames" && $(stat -c%s "$frames") -ne "$want_bytes" ]]; then

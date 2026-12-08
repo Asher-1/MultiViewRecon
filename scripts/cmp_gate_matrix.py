@@ -312,7 +312,7 @@ elif arch == "dust3r":
                   load(f"{td}/conf_view2.bin", (H, W, 1))[..., 0]])
     c = load(f"{prefix}.conf.bin", (S, H, W))
     ok &= rep("conf", t, c, 0.100 * scale)
-elif arch == "moge2":
+elif arch in ("moge2", "moge3"):
     # monocular family (MoGe-2): NO pose. .local_points.bin is the camera-
     # frame METRIC point map (force_projection rebuilds it from depth +
     # intrinsics), .depth.bin the camera-z, .mask.bin the binary sigmoid>0.5
@@ -342,13 +342,49 @@ elif arch == "moge2":
     # is input-noise amplification of the closed-form focal ratio, not a
     # solver mismatch. The mask floor is the fraction of pixels sitting on
     # the sigmoid == 0.5 contour.
-    td = REF or "/tmp/mapggml/ref/moge2"     # dir-style: <td>/local_points.bin ...
+    td = REF or f"/tmp/mapggml/ref/{arch}"     # dir-style: <td>/local_points.bin ...
     S = 1
     n = np.fromfile(f"{prefix}.local_points.bin", np.float32).size // 3
     H = W = int(round((n / S) ** 0.5))
     # (points med_rel, depth med_rel, mask disagree, fx/fy rel, scale rel)
     THR = {"f16": (0.0030, 0.0032, 0.0034, 0.0010, 0.0040),
            "q8_0": (0.0230, 0.0300, 0.0037, 0.0071, 0.0212)}
+    # MoGe-3 needs its OWN floors. Measured 2026-12-08 on the same gate frames
+    # (view 0 of /tmp/frames518.bin):
+    #                        f16  (cpu / cuda / vulkan)        thr (worst x1.5)
+    #   local_points med_rel 0.00033 / 0.00103 / 0.00683   ->  0.0105
+    #   depth        med_rel 0.00035 / 0.00156 / 0.00613   ->  0.0095
+    #   mask         disagree 0.000019 / 0.000112 / 0.000272 -> 0.0005
+    #   intrinsics   rel      0.000041 / 0.000846 / 0.000990 -> 0.0015
+    #   scale        rel      0.000235 / 0.001005 / 0.006113 -> 0.0095
+    #                        q8_0 (cpu / cuda / vulkan)       thr
+    #   local_points med_rel 0.00640 / 0.00294 / 0.00263   ->  0.0100
+    #   depth        med_rel 0.00746 / 0.00340 / 0.00403   ->  0.0115
+    #   mask         disagree 0.000347 / 0.000801 / 0.000641 -> 0.0013
+    #   intrinsics   rel      0.002480 / 0.004006 / 0.004764 -> 0.0075
+    #   scale        rel      0.002130 / 0.005273 / 0.001315 -> 0.0080
+    #
+    # WHY moge3's Vulkan f16 floor is 3.6x moge2's (0.00683 vs 0.00190) -- it
+    # is a property of the CHECKPOINT, not of this integration, and four
+    # measurements pin it down:
+    #   1. the normal head cannot be the cause: binary-patching
+    #      moge3.has_normal_head to false makes the graph 2381 nodes (identical
+    #      in shape to moge2's) and leaves lp/depth/scale BIT-IDENTICAL
+    #      (0.00683 / 0.00613 / 0.006113). nhead never feeds lp/depth/scale.
+    #   2. it is not the F16 path: an f32 moge3 GGUF gives 0.00678 / 0.00607,
+    #      i.e. the same floor, while an f32 moge2 GGUF gives 0.00180 / 0.00196
+    #      on the same Vulkan build -- so Vulkan's f32 GEMM shaders are fine
+    #      and the two checkpoints simply amplify their rounding differently.
+    #   3. it is not the weights or the graph: CPU f16 0.00033 and CUDA f16
+    #      0.00103 are at moge2's level.
+    #   4. q8_0 is ACCURATE than f16/f32 on Vulkan (0.00263), which is the
+    #      signature of a shader-path difference (quantized matmul vs f32 GEMM)
+    #      rather than of precision loss.
+    # Per AGENTS.md the floors are calibrated to the model's own noise floor,
+    # so moge3 gets its own table instead of inheriting moge2's.
+    if arch == "moge3":
+        THR = {"f16": (0.0105, 0.0095, 0.0005, 0.0015, 0.0095),
+               "q8_0": (0.0100, 0.0115, 0.0013, 0.0075, 0.0080)}
     tp, tdp, tm, ti, ts = THR.get(q, THR["f16"])
     t = load(f"{td}/local_points.bin", (S, H, W, 3))
     c = load(f"{prefix}.local_points.bin", (S, H, W, 3))
@@ -368,12 +404,18 @@ elif arch == "moge2":
     ts_ = float(load(f"{td}/scale.bin")[0])
     cs_ = float(load(f"{prefix}.scale.bin")[0])
     ok &= rep_scalar("scale", cs_, ts_, ts)
-    # normal head: only when BOTH sides carry it (moge-2-vitl has none)
+    # normal head: only when BOTH sides carry it (moge-2-vitl has none).
+    # Calibrated on moge3 (worst backend x1.5): f16 0.00004 / 0.00018 / 0.00073
+    # -> 0.0015; q8_0 0.00094 / 0.00150 / 0.00129 -> 0.0030. The pre-existing
+    # 0.050 * scale placeholder was two orders of magnitude looser, which
+    # would have hidden a real normal-head regression.
     import os
     if os.path.exists(f"{td}/normal.bin") and os.path.exists(f"{prefix}.normal.bin"):
         t = load(f"{td}/normal.bin", (S, H, W, 3))
         c = load(f"{prefix}.normal.bin", (S, H, W, 3))
-        ok &= rep("normal", c, t, 0.050 * scale)
+        nthr = {"f16": 0.0015, "q8_0": 0.0030}.get(q, 0.050 * scale) \
+            if arch == "moge3" else 0.050 * scale
+        ok &= rep("normal", c, t, nthr)
 elif arch == "vggt":
     td = REF or "/tmp/vggt1b_torch"         # prefix-style: <td>.pose.bin ...
     t = load(f"{td}.pose.bin", (S, 9))

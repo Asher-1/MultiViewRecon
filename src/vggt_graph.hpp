@@ -205,6 +205,7 @@ class VGGTRuntime {
     struct Dust3rImpl;
     struct Pi4Impl;
     struct MoGe2Impl;
+    struct MoGe3Impl;
 
    private:
     std::unique_ptr<Impl> impl_;

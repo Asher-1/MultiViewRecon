@@ -10900,11 +10900,16 @@ static RegisterBuilder g_reg_pi4(
 //   * the head output lives at base*16 and is bilinearly resized to (H, W);
 //   * host side: remap_output, sigmoid mask, LM focal/shift recovery,
 //     intrinsics, force_projection and the metric scale (see run()).
-struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
+// NOT final: MoGe3Impl derives from this. MoGe-3 = MoGe-2's graph plus the
+// normal head that moge-2-vitl lacks (and, in a later stage, a refiner), so
+// the normal-head branch below is METADATA-driven: a moge2 GGUF has
+// has_normal_head=false and builds byte-identically to before.
+struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     ggml_tensor* in_uv[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
     std::vector<float> host_uv[5];
     ggml_tensor* out_points_raw = nullptr;  // {Wo, Ho, 3, 1} pre-remap
     ggml_tensor* out_mask_raw = nullptr;    // {Wo, Ho, 1, 1} logits
+    ggml_tensor* out_normal_raw = nullptr;  // {Wo, Ho, 3, 1} raw, host normalizes
     ggml_tensor* out_scale = nullptr;       // {1} raw, host applies exp
     // output geometry: the official model resizes the head output to the
     // ORIGINAL image size, which need not be the patch-grid input size
@@ -10912,6 +10917,17 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
     double ar_out = 1.0;                    // Wo / Ho (official aspect_ratio)
     std::vector<ggml_tensor*> dbg_moge;     // dump-only stage taps
     std::vector<std::string> dbg_moge_names;
+
+    // Architecture label for the logs (MoGe3Impl overrides it).
+    virtual const char* arch_name() const { return "moge2"; }
+
+    // The official infer() folds `points[...,2] > 0` into mask_binary BEFORE
+    // the mask and normal writes. MoGe-2's shipped tier has always emitted the
+    // plain sigmoid>0.5 mask -- the two differ only where z+shift <= 0, which
+    // the exp remap makes vanishingly rare -- and its gate/bench archives are
+    // calibrated to that, so it stays. MoGe-3 opts into the strict form so its
+    // normal map is masked exactly like the upstream reference.
+    virtual bool strict_mask_gate() const { return false; }
 
     // ---------- host tables ----------
     // normalized_view_plane_uv (moge/utils/geometry_torch.py): u varies along W
@@ -11017,7 +11033,14 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
     }
 
     std::vector<const char*> f16_weight_prefixes() const override {
-        return {"neck.", "phead.", "mhead."};
+        std::vector<const char*> p{"neck.", "phead.", "mhead."};
+        // nhead is the same ConvStack shape as phead, so it joins the F16 conv
+        // island whenever the GGUF carries it (moge-3). Listing a prefix for
+        // an absent head would be harmless -- staged_type simply never sees
+        // those keys -- but the guard keeps the moge2 staging set literally
+        // unchanged.
+        if (m->meta.moge_has_normal_head) p.push_back("nhead.");
+        return p;
     }
 
     // Keep the f16 GGUF's F16 linears F16 on CUDA instead of widening them
@@ -11257,11 +11280,12 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
     // ---------- graph ----------
     bool build_graph() override {
         if (S != 1) {
-            log_error("moge2 is monocular: S must be 1, got %d", S);
+            log_error("%s is monocular: S must be 1, got %d", arch_name(), S);
             return false;
         }
         if (H % m->meta.patch_size != 0 || W % m->meta.patch_size != 0) {
-            log_error("moge2 needs patch-multiple H/W, got %dx%d", H, W);
+            log_error("%s needs patch-multiple H/W, got %dx%d", arch_name(),
+                      H, W);
             return false;
         }
         // DINOv2 torch-hub interpolation defaults (antialias=false, offset
@@ -11305,7 +11329,7 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
         std::vector<ggml_tensor*> taps;
         ggml_tensor* cls = nullptr;
         if (!encoder_moge(gctx, img, taps, &cls)) {
-            log_error("moge2: encoder taps mismatch");
+            log_error("%s: encoder taps mismatch", arch_name());
             return false;
         }
         // output_projections: 1x1 per tap, SUMMED
@@ -11346,12 +11370,19 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
         std::vector<ggml_tensor*> neck_out;
         if (!conv_stack(gctx, "neck", m->meta.moge_neck, neck_in, neck_out))
             return false;
-        std::vector<ggml_tensor*> phead_out, mhead_out;
+        std::vector<ggml_tensor*> phead_out, mhead_out, nhead_out;
         if (!conv_stack(gctx, "phead", m->meta.moge_points_head, neck_out,
                         phead_out))
             return false;
         if (!conv_stack(gctx, "mhead", m->meta.moge_mask_head, neck_out,
                         mhead_out))
+            return false;
+        // The normal head is a third ConvStack over the SAME neck outputs and
+        // is built only when the GGUF says the checkpoint carries one
+        // (moge-3-vitl does, moge-2-vitl does not).
+        if (m->meta.moge_has_normal_head &&
+            !conv_stack(gctx, "nhead", m->meta.moge_normal_head, neck_out,
+                        nhead_out))
             return false;
 #ifdef MAPGGML_ENABLE_DUMP
         if (MAP_DUMP_ACTIVE()) {
@@ -11367,6 +11398,11 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
             ggml_set_output(mhead_out.back());
             dbg_moge.push_back(mhead_out.back());
             dbg_moge_names.push_back(std::string(MAP_DUMP_DIR()) + "/cpp_mhead_raw.bin");
+            if (m->meta.moge_has_normal_head) {
+                ggml_set_output(nhead_out.back());
+                dbg_moge.push_back(nhead_out.back());
+                dbg_moge_names.push_back(std::string(MAP_DUMP_DIR()) + "/cpp_nhead_raw.bin");
+            }
         }
 #endif
         // heads live at base*16; the official resizes them to the ORIGINAL
@@ -11377,21 +11413,27 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
         out_mask_raw = ggml_interpolate(gctx, mhead_out.back(), Wo, Ho,
                                         mhead_out.back()->ne[2], S,
                                         GGML_SCALE_MODE_BILINEAR);
+        if (m->meta.moge_has_normal_head)
+            out_normal_raw = ggml_interpolate(gctx, nhead_out.back(), Wo, Ho,
+                                              nhead_out.back()->ne[2], S,
+                                              GGML_SCALE_MODE_BILINEAR);
         out_scale = mlp_moge(gctx, "shead", cls, m->meta.moge_scale_dims);
         ggml_set_output(out_points_raw);
         ggml_set_output(out_mask_raw);
+        if (out_normal_raw) ggml_set_output(out_normal_raw);
         ggml_set_output(out_scale);
 
         graph = ggml_new_graph_custom(gctx, kNodes, false);
         ggml_build_forward_expand(graph, out_points_raw);
         ggml_build_forward_expand(graph, out_mask_raw);
+        if (out_normal_raw) ggml_build_forward_expand(graph, out_normal_raw);
         ggml_build_forward_expand(graph, out_scale);
         for (ggml_tensor* t : dbg_moge) ggml_build_forward_expand(graph, t);
         galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(be.handle));
         ibuf = ggml_backend_alloc_ctx_tensors(ictx, be.handle);
         if (!ibuf) return false;
         if (!ggml_gallocr_alloc_graph(galloc, graph)) {
-            log_error("moge2: graph allocation failed");
+            log_error("%s: graph allocation failed", arch_name());
             return false;
         }
         ggml_backend_tensor_set(in_mean, m->meta.img_mean, 0, 3 * sizeof(float));
@@ -11401,8 +11443,9 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
         for (int l = 0; l < 5; l++)
             ggml_backend_tensor_set(in_uv[l], host_uv[l].data(), 0,
                                     host_uv[l].size() * sizeof(float));
-        log_info("graph built: %d nodes (moge2: encoder + neck + 2 heads)",
-                 ggml_graph_n_nodes(graph));
+        log_info("graph built: %d nodes (%s: encoder + neck + %d heads)",
+                 ggml_graph_n_nodes(graph), arch_name(),
+                 m->meta.moge_has_normal_head ? 3 : 2);
         return true;
     }
 
@@ -11552,9 +11595,10 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
             log_info("dumped %s", dbg_moge_names[i].c_str());
         }
 #endif
-        std::vector<float> pts, msk;
+        std::vector<float> pts, msk, nrm;
         fetch_perm(out_points_raw, 3, S, Ho, Wo, pts);  // (S,Ho,Wo,3) raw
         fetch_perm(out_mask_raw, 1, S, Ho, Wo, msk);    // (S,Ho,Wo) logits
+        if (out_normal_raw) fetch_perm(out_normal_raw, 3, S, Ho, Wo, nrm);
         float sc = 0.0f;
         ggml_backend_tensor_get(out_scale, &sc, 0, sizeof(float));
 
@@ -11628,6 +11672,16 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
         const double fy = focal / 2.0 * std::sqrt(1.0 + ar * ar);
         const double cx = 0.5, cy = 0.5;
 
+        // Strict mask gate (MoGe-3): the official infer() folds
+        // `points[...,2] > 0` into mask_binary right after the shift is added
+        // and BEFORE depth/mask/normal are derived. MoGe-2's shipped tier
+        // skips this (see strict_mask_gate()).
+        if (strict_mask_gate()) {
+            for (size_t i = 0; i < np; i++)
+                if (mask_bin[i] && !(points[3 * i + 2] + shift > 0.0f))
+                    mask_bin[i] = 0;
+        }
+
         // depth = z + shift, then force_projection rebuilds the point map
         std::vector<float> depth(np);
         for (size_t i = 0; i < np; i++)
@@ -11659,6 +11713,27 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
         out.intrinsics[5] = (float)cy;
         out.intrinsics[8] = 1.0f;
         out.metric_scale = metric;
+        // normal map (moge-3): the official forward L2-normalizes along the
+        // channel axis (F.normalize(normal, dim=-1)) and infer() zeroes it
+        // outside mask_binary. torch's normalize divides by max(||n||, eps)
+        // with eps=1e-12, so a zero vector stays zero rather than NaN.
+        if (out_normal_raw) {
+            out.normal.resize((size_t)S * np * 3);
+            for (size_t i = 0; i < (size_t)S * np; i++) {
+                const float nx = nrm[3 * i + 0], ny = nrm[3 * i + 1],
+                            nz = nrm[3 * i + 2];
+                const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+                if (!mask_bin[i] || !(len > 1e-12f)) {
+                    out.normal[3 * i + 0] = 0.0f;
+                    out.normal[3 * i + 1] = 0.0f;
+                    out.normal[3 * i + 2] = 0.0f;
+                } else {
+                    out.normal[3 * i + 0] = nx / len;
+                    out.normal[3 * i + 1] = ny / len;
+                    out.normal[3 * i + 2] = nz / len;
+                }
+            }
+        }
         out.out_h = Ho;
         out.out_w = Wo;
         return true;
@@ -11668,6 +11743,30 @@ struct VGGTRuntime::MoGe2Impl final : VGGTRuntime::VGGTImpl {
 static RegisterBuilder g_reg_moge2(
     "moge2", [] {
         return std::unique_ptr<IGraphBuilder>(new VGGTRuntime::MoGe2Impl());
+    });
+
+// -----------------------------------------------------------------
+// The MoGe-3 builder (Ruicheng/moge-3-vitl, general.architecture="moge3").
+// Upstream moge/model/v3.py is `class MoGeModel(MoGeModelV2)` and overrides
+// forward ONLY to insert the refine loop, so at refine_steps=0 the two graphs
+// are equivalent: v3 permutes to BHW3 before resizing while v2 resizes B3HW
+// and permutes after, but F.interpolate is per-channel so the order is
+// immaterial, and v3's extra `.float()` is a no-op in an fp32 reference.
+//
+// The SHIPPED tier is Stage A: convert_moge3_to_gguf.py drops every
+// refiner.* tensor and writes moge3.refine_steps=0, so this builder runs the
+// un-refined graph plus the normal head. MoGe-3_EVALUATION.md documents the
+// stage B/C path and the five items that must be verified before it starts.
+struct VGGTRuntime::MoGe3Impl final : VGGTRuntime::MoGe2Impl {
+    const char* arch_name() const override { return "moge3"; }
+    // The upstream infer() gates mask_binary on depth > 0 before deriving the
+    // normal map; MoGe-3 follows it exactly (MoGe-2's archives predate it).
+    bool strict_mask_gate() const override { return true; }
+};
+
+static RegisterBuilder g_reg_moge3(
+    "moge3", [] {
+        return std::unique_ptr<IGraphBuilder>(new VGGTRuntime::MoGe3Impl());
     });
 
 std::unique_ptr<IGraphBuilder> create_builder(const std::string& arch) {
