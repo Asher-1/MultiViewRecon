@@ -16,10 +16,10 @@ MoGe-1 / MoGe-3 / AnyCalib / 可变 num_tokens / 多 AR / normal head / HF GGUF 
 
 ## 阶段 0 — 源码与权重落地 · ✅ 完成
 
-- [x] `git submodule add microsoft/MoGe` → `cpp_ggml/third_party/moge-src`
+- [x] `git submodule add microsoft/MoGe` → `third_party/moge-src`
       （`check_submodules` 探测 `moge/model/v2.py` + `moge/scripts/eval_baseline.py`，非空目录）
 - [x] `download_pytorch_ckpts.py` CKPTS 增 `("moge2/model.pt", "Ruicheng/moge-2-vitl", "model.pt")`
-- [x] ckpt 落地 `cpp_ggml/models/pytorch/moge2/model.pt`（1.3 GB，483 tensors）
+- [x] ckpt 落地 `models/pytorch/moge2/model.pt`（1.3 GB，483 tensors）
 - [x] `model_config` 全量写入 GGUF metadata（builder 零硬编码结构常量）
 - [x] 评测集下载 `data/moge-eval/`（10 个 zip，5.3 GB）+ 解压 `data/eval/`（5.5 GB，`data/` 已 gitignore）
 - [x] 依赖补齐：`utils3d_moge` + `pipeline`（pin commit），CUDA torch 环境
@@ -117,7 +117,7 @@ MoGe-1 / MoGe-3 / AnyCalib / 可变 num_tokens / 多 AR / normal head / HF GGUF 
       （torch 2.10.0+cu128），而 12-07 的 f16 用 `/home/asher/.venvs/moge-cuda`（torch 2.6.0+cu124）；
       在同一 subset 上两者的 metric 最大差 **2.8e-8**（比 q8_0 最小 delta 小 5000×），
       不影响任何结论，故保留本次结果并如实标注，未花 37 min 重跑。
-- [x] ckpt 一致性：两侧都读本地 `cpp_ggml/models/pytorch/moge2/model.pt`
+- [x] ckpt 一致性：两侧都读本地 `models/pytorch/moge2/model.pt`
       （官方 baseline 的 v2 默认是 `moge-2-vitl-normal`，**不是**本 GGUF，已在脚本里写明）
 - [x] **fov_x 尾差根因（本轮定位 + 修复 + 复测）**：
       首轮 17 行 |Δ| > 1e-2 全在 `fov_x`，最坏 ETH3D deviation torch 2.074 vs cpp 1.399。
@@ -187,12 +187,12 @@ MoGe-1 / MoGe-3 / AnyCalib / 可变 num_tokens / 多 AR / normal head / HF GGUF 
       gate 段把 intrinsics fx/fy/cx/cy 塌成同一列）+ 新增 paper protocol / fov_x 根因两节
       → `benchmarks/charts/moge2/moge2_report.md`
 - [x] **文档收口（本轮）**：
-      - [x] `cpp_ggml/models/MODEL_CARDS.md`：§3.10 moge2 卡 + 抬头 seven→eight +
+      - [x] `models/MODEL_CARDS.md`：§3.10 moge2 卡 + 抬头 seven→eight +
             §1 注明 moge2 不在该多视图表内
-      - [x] `cpp_ggml/benchmarks/RESULTS.md`：新增 §12（gate / 官方 bench / paper protocol /
+      - [x] `benchmarks/RESULTS.md`：新增 §12（gate / 官方 bench / paper protocol /
             fov_x 根因与修复 / 速度 / 重建 / npz bug 七小节）
       - [x] `CHANGELOG.md`：新增 MoGe-2 章节（Added / Fixed / Changed）
-      - [x] `cpp_ggml/README.md`：eight models + monocular 第 4 输出契约 + 63/63 + 选择指南
+      - [x] `README.md`：eight models + monocular 第 4 输出契约 + 63/63 + 选择指南
       - [x] 根 `README.md`：eight models + 63/63 + MoGe-2 专节
 - [x] launcher：`run_mapggml.sh` 的 `ALL_MODELS` / `model_info` / usage 注释 / infer 强制 `s=1`
       / 输出清单 `case` 分支；`demo --models moge2 --dry-run` 与 `infer --models moge2 --quants f16`

@@ -1,975 +1,331 @@
-<div align="center">
-<h1>MapAnything: Universal Feed-Forward Metric <br>3D Reconstruction</h1>
-<a href="https://map-anything.github.io/assets/MapAnything.pdf"><img src="https://img.shields.io/badge/Paper-blue" alt="Paper"></a>
-<a href="https://arxiv.org/abs/2509.13414"><img src="https://img.shields.io/badge/arXiv-2509.13414-b31b1b" alt="arXiv"></a>
-<a href="https://map-anything.github.io/"><img src="https://img.shields.io/badge/Project_Page-green" alt="Project Page"></a>
-<a href="https://x.com/Nik__V__/status/1968316841618518371"><img src="https://img.shields.io/badge/X_Thread-1DA1F2" alt="X Thread"></a>
-<a href="https://huggingface.co/spaces/facebook/map-anything"><img src='https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Demo-blue'></a>
-<br>
-<br>
-<strong>
-<a href="https://nik-v9.github.io/">Nikhil Keetha<sup>1,2</sup></a>
-&nbsp;&nbsp;
-<a href="https://sirwyver.github.io/">Norman Müller<sup>1</sup></a>
-&nbsp;&nbsp;
-<a href="https://demuc.de/">Johannes Schönberger<sup>1</sup></a>
-&nbsp;&nbsp;
-<a href="https://www.linkedin.com/in/lorenzoporzi">Lorenzo Porzi<sup>1</sup></a>
-&nbsp;&nbsp;
-<a href="https://infinity1096.github.io/">Yuchen Zhang<sup>2</sup></a>
-<br>
-<a href="https://tobiasfshr.github.io/">Tobias Fischer<sup>1</sup></a>
-&nbsp;&nbsp;
-<a href="https://www.linkedin.com/in/arno-knapitsch">Arno Knapitsch<sup>1</sup></a>
-&nbsp;&nbsp;
-<a href="https://www.linkedin.com/in/duncan-zauss">Duncan Zauss<sup>1</sup></a>
-&nbsp;&nbsp;
-<a href="https://ethanweber.me/">Ethan Weber<sup>1</sup></a>
-&nbsp;&nbsp;
-<a href="https://www.linkedin.com/in/nelsonantunes7">Nelson Antunes<sup>1</sup></a>
-<br>
-<a href="https://x.com/jonathonluiten?lang=en">Jonathon Luiten<sup>1</sup></a>
-&nbsp;&nbsp;
-<a href="https://m.lopezantequera.com/">Manuel Lopez-Antequera<sup>1</sup></a>
-&nbsp;&nbsp;
-<a href="https://scholar.google.com/citations?user=484sccEAAAAJ">Samuel Rota Bulò<sup>1</sup></a>
-&nbsp;&nbsp;
-<a href="https://richardt.name/">Christian Richardt<sup>1</sup></a>
-<br>
-<a href="https://www.cs.cmu.edu/~deva/">Deva Ramanan<sup>2</sup></a>
-&nbsp;&nbsp;
-<a href="https://theairlab.org/team/sebastian/">Sebastian Scherer<sup>2</sup></a>
-&nbsp;&nbsp;
-<a href="https://www.linkedin.com/in/peter-kontschieder-2a6410134">Peter Kontschieder<sup>1</sup></a>
-<br>
-<br>
-<sup>1</sup> Meta &nbsp;&nbsp;
-<sup>2</sup> Carnegie Mellon University
-</strong>
+# MultiViewRecon — eight 3D-vision models in pure C++ (ggml 0.24.0)
 
-</div>
+Pure C++ ggml inference for eight feed-forward 3D-vision models, with zero
+PyTorch dependency at runtime. MultiViewRecon is the C++/ggml stack that grew
+inside `map-anything-ggml`'s `cpp_ggml/` directory; it now stands alone, with
+the upstream MapAnything framework attached as `third_party/mapanything-src`
+(parity reference only, plus a five-file local delta kept in
+`third_party/mapanything-patches/`):
 
-## Overview
+| Model | Alias | Family / paradigm | Outputs |
+|---|---|---|---|
+| [facebook/VGGT-Omega](https://github.com/facebookresearch/vggt-omega) | `512` `416` `text` | vggt (N-view) | camera pose_enc, depth, depth_conf, text-alignment embedding |
+| [facebook/VGGT-1B](https://github.com/facebookresearch/vggt) | `vggt-1b` | vggt (N-view) | camera, depth, depth_conf, **world pointmap + conf** |
+| [yyfz/Pi3](https://github.com/yyfz/Pi3) | `pi3` | pi3 (N-view) | c2w poses, local pointmaps, conf, depth |
+| Pi3X | `pi3x` | pi3 + metric scale | + `.scale.bin` |
+| Pi4 | `pi4` | pi3 + metric + sparse depth refiner | + `.scale.bin`, `--tracking` heads (tracks, visibility, dynamic mask, 3D tracks) |
+| [facebook/map-anything](https://github.com/facebookresearch/map-anything) | `mapanything` | unified (N-view, AAT) | + rays, non-ambiguous mask, metric scale |
+| [naver/DUSt3R](https://github.com/naver/dust3r) | `dust3r` | pair-wise ancestor | two pointmaps in view1's frame, conf, depth (no pose head) |
+| [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-2-vitl`) | `moge2` | **monocular** | metric pointmap, depth, validity mask, intrinsics, metric scale (no pose, S=1) |
 
-MapAnything is an **open-source research framework** for universal metric 3D reconstruction. At its core is a simple, end-to-end trained transformer model that directly regresses the factored metric 3D geometry of a scene given various types of inputs (images, calibration, poses, or depth). A single feed-forward model supports over 12 different 3D reconstruction tasks including multi-image sfm, multi-view stereo, monocular metric depth estimation, registration, depth completion and more.
+ggml is pinned as a git submodule at v0.24.0 (`third_party/ggml` @
+`456172e`); each model's official source is attached under
+`third_party/*-src` (reference only, for parity checks). All source-tree
+modifications to ggml travel as git patches
+(`third_party/ggml-patches/*.patch`, applied automatically by CMake at
+configure time) so a fresh clone reproduces the build exactly. The stack is
+three patches — `0001-ggml-generic-kernels` (kernels every model may
+execute), `0002-ggml-pi4-refiner-and-submconv` and
+`0003-ggml-pi4-refiner-pool-and-tc-bias` (both pi4-only, CUDA-only);
+`third_party/ggml-patches/README.md`
+maps the archived per-lever patch numbers that the reports still cite.
 
-The framework provides the **complete stack**—data processing, training, inference, and profiling—with a **modular design** that allows different 3D reconstruction models (VGGT, DUSt3R, MASt3R, MUSt3R, Pi3-X, and more) to be used interchangeably through a unified interface.
+## Model selection guide
 
-![Overview](./assets/teaser.png)
+Accuracy below is cpp f16 on the official MapAnything ETH3D protocol (130
+sets, seed 777, 2 views, Wx336, 2026-11-27) — full two-sided tables in
+[models/MODEL_CARDS.md](models/MODEL_CARDS.md):
 
-## cpp_ggml — Pure C++ (ggml) Inference
-
-[`cpp_ggml/`](cpp_ggml/) is a **pure C++ ggml inference stack** for eight
-feed-forward 3D-vision models with **zero PyTorch dependency at runtime**:
-VGGT-Omega (default), VGGT-1B, Pi3, Pi3X, Pi4, MapAnything, DUSt3R and
-MoGe-2 (monocular) — each
-verified against its official PyTorch implementation with the
-quantization x backend gate matrix (f16/q8_0 plus ONE measured K tier per
-model — q6_K or q5_K, chosen by official-protocol accuracy; pi4, vggt-1b and
-moge2 stop at q8_0 — x CPU/CUDA/Vulkan, **63/63 PASS on 2026-12-08**) and
-the official MapAnything ETH3D protocol
-(130 sets; cpp f16 within 1% of torch on depth / pointmaps / ATE for six
-models, 3.9% for pi3). MoGe-2 is monocular and therefore NOT on that
-multi-view protocol; it is gated and evaluated on the official MoGe harness
-instead (see below).
-
-**Cross-model accuracy** (official protocol, official torch side, 2026-11-27;
-all two-sided tables and every quant tier in
-[cpp_ggml/models/MODEL_CARDS.md](cpp_ggml/models/MODEL_CARDS.md)):
-
-| Model | pointmaps↓ | depth↓ | ATE↓ | rot°↓ | metric scale↓ | CUDA speedup (q8_0) |
+| Model | pointmaps↓ | depth↓ | ATE↓ | rot°↓ | metric scale↓ | speed vs official torch (CUDA P50) |
 |---|---|---|---|---|---|---|
-| **vggt-omega** (default) | **0.0302** | **0.0209** | **0.0066** | **0.68** | 0.762 | 0.88x |
-| pi4 | 0.0483 | 0.0371 | 0.0119 | 1.35 | 0.197 | 1.07x |
-| pi3x | 0.0533 | 0.0369 | 0.0162 | 2.11 | 0.251 | 1.39x |
-| mapanything | 0.0553 | 0.0469 | 0.0124 | 0.92 | **0.162** | 1.91x † |
-| vggt-1b | 0.0718 | 0.0510 | 0.0235 | 2.30 | 0.788 | 1.63x |
-| pi3 | 0.0721 | 0.0511 | 0.0192 | 2.02 | 0.733 | **2.06x** |
-| dust3r | 0.1008 | 0.1033 | 0.0509 | 2.77 | 0.897 | 1.71x |
+| **vggt-omega** (default) | **0.0301** | **0.0209** | **0.0066** | **0.66** | 0.762 | q8_0 0.88x (74 ms) |
+| pi4 | 0.0481 | 0.0368 | 0.0118 | 1.35 | 0.208 | q8_0 1.07x (171 ms) |
+| pi3x | 0.0535 | 0.0369 | 0.0163 | 2.16 | 0.251 | q8_0 1.39x (209 ms) |
+| mapanything | 0.0552 | 0.0469 | 0.0124 | 0.92 | **0.162** | q8_0 1.91x (130 ms, 2026-11-28 session) |
+| pi3 | 0.0695 | 0.0507 | 0.0184 | 1.34 | 0.733 | q8_0 2.06x (116 ms) |
+| vggt-1b | 0.0716 | 0.0509 | 0.0234 | 2.24 | 0.788 | q8_0 1.63x (180 ms) |
+| dust3r | 0.1009 | 0.1033 | 0.0510 | 2.75 | 0.898 | q8_0 **1.71x** (78 ms) |
 
-† mapanything's latency was re-measured on 2026-11-28 (q5_K tier added) under
-a heavier shared desktop load than the other rows; see `cpp_ggml/models/MODEL_CARDS.md` §1.1.
+- **vggt-omega (default)** — best accuracy across the board; the
+  256-text variant also emits language-aligned embeddings (`.text_embedding.bin`).
+- **pi4** — metric 4D geometry with point tracking (`--tracking`); the
+  smallest metric-scale GGUF (q8_0 0.89 GB).
+- **mapanything** — pick for metric scale and camera poses (metric_scale
+  0.162 far ahead; also the fastest large model on CUDA).
+- **dust3r** — pick for resource-constrained devices or maximum throughput
+  (pair-wise S=2 only; the family's mildest quantization degradation).
+- **pi3x** — balanced alternative with a pinned paper protocol.
+- **moge2** — the only MONOCULAR model (S=1): metric pointmap + depth +
+  validity mask + intrinsics from a single image. It is NOT in the table
+  above because that protocol (MapAnything ETH3D, 130 sets, 2 views) is
+  multi-view by construction; moge2 is evaluated on the OFFICIAL MoGe
+  harness instead (`--mg moge2`, 10 benchmarks, 7500 images) — see
+  [benchmarks/charts/moge2/moge2_report.md](benchmarks/charts/moge2/moge2_report.md).
+  CUDA **31.67 ms f16 / 29.16 ms q8_0** at 518x518 S=1 vs 45.07 ms official
+  torch fp32 (**1.42x / 1.55x**); Vulkan 57.4 / 56.7 ms; CPU 2.64 / 2.69 s vs
+  2.17 s torch (CUDA re-measured 2026-12-08 after the im2col / conv_transpose
+  kernels; Vulkan and CPU are unaffected by those CUDA-only levers).
 
-**Pick a model**: vggt-omega for best accuracy · mapanything for metric
-scale & poses · pi4 for metric 4D geometry and point tracking · dust3r for
-resource-constrained devices / throughput · pi3x for a balanced paper-pinned
-alternative · **moge2** for single-image metric geometry (the only
-monocular model: pointmap + depth + validity mask + intrinsics, no pose).
+Every model's f16, q8_0 and K tier passes the quantization x backend gate
+matrix on CPU/CUDA/Vulkan — **57/57 on 2026-11-28** (+ 3/3 for the
+mapanything q5_K tier added later that day) after the CPU encoder
+dequant-staging fix in `src/vggt_graph.cpp` (the three CPU cells that failed
+on 2026-11-27 — omega q8_0 depth, pi3 q5_K and pi3x q6_K local_points — now
+pass with the thresholds unchanged; root cause and the 11-27 -> 11-28 table in
+[benchmarks/results/gate_matrix.md](benchmarks/results/gate_matrix.md)).
+The 2026-12-08 re-run with moge2 added is **63/63 PASS** (the fleet log is a
+`.log`, which `.gitignore` excludes; moge2's own six cells — f16/q8_0 x
+CPU/CUDA/Vulkan — are the tracked copy in
+[benchmarks/results/moge2/gate_matrix_moge2_2026-12-08g.txt](benchmarks/results/moge2/gate_matrix_moge2_2026-12-08g.txt)).
+Each model ships ONE measured K tier (q6_K for omega/pi3x/dust3r, q5_K for
+pi3/mapanything; none below q8_0 for pi4/vggt-1b). No f32 GGUF is shipped by
+any model (all retired 2026-11-28).
+Charts and per-model numbers: [benchmarks/README.md](benchmarks/README.md).
 
-### MoGe-2 — the monocular model (`--models moge2`)
+Fleet charts (all seven under one protocol; reading guide and rank tables in
+[models/MODEL_CARDS.md](models/MODEL_CARDS.md) §1.2-1.3):
 
-`Ruicheng/moge-2-vitl` (DINOv2 ViT-L/14 encoder + ConvStack neck/heads +
-host-side intrinsics recovery). Gate 6/6 (f16/q8_0 x CPU/CUDA/Vulkan). It is
-evaluated on the **official MoGe harness** (`--mg moge2`, 10 benchmarks,
-7500 images, `resolution_level=9`) rather than the multi-view ETH3D protocol
-above, because it takes a single image. 518x518 S=1 latency: CUDA **31.67 ms
-f16 / 29.16 ms q8_0** vs 45.07 ms official torch fp32 (**1.42x / 1.55x**);
-Vulkan 57.4 / 56.7 ms; CPU 2.64 / 2.69 s vs 2.17 s torch. Full report:
-[cpp_ggml/benchmarks/charts/moge2/moge2_report.md](cpp_ggml/benchmarks/charts/moge2/moge2_report.md).
+![fleet accuracy vs latency](benchmarks/charts/fleet/accuracy_vs_latency.png)
 
-### Fleet comparison — all seven models under one protocol
+![fleet speedup vs torch](benchmarks/charts/fleet/speedup_vs_torch.png)
 
-![fleet accuracy vs latency](https://github.com/Asher-1/map-anything-ggml/raw/main/cpp_ggml/benchmarks/charts/fleet/accuracy_vs_latency.png)
+![fleet size vs accuracy](benchmarks/charts/fleet/size_vs_accuracy.png)
 
-*Accuracy vs CUDA latency (official ETH3D 130 sets, cpp side; filled = f16, ring = the shipped K tier, line = one model; a ring around a dot = both tiers equally fast, as for pi4 whose q8_0 buys no latency). Left-and-down wins; AUC@5 is the one higher-is-better panel.*
+Filled = f16, ring = the shipped K tier, line = one model (a ring around the
+dot = both tiers equally fast, as for pi4). omega leads every
+accuracy panel; omega is also the lowest absolute CUDA latency of the fleet
+(74 ms q8_0), dust3r second; pi4 trades CUDA
+latency (171 ms) for metric scale; pi3 is the
+largest speedup over its own baseline at 2.00x; omega is the only model slower
+than its own official baseline (0.82x on q6_K, 0.88x on q8_0). On CPU
+quantization does not speed anything up (q8_0 vs f16 -3.6%..+5.9%), it only shrinks the file.
 
-| Pick | Model | Why (from the chart) |
-|---|---|---|
-| Accuracy at any cost | **vggt-omega** | first on all five accuracy panels (depth 0.0209, ATE 0.0066, AUC@5 78.3) at 74 ms q8_0 |
-| Metric scale + speed | **mapanything** | best metric scale (0.161), ATE 0.0124, q8_0 130 ms = 1.85x torch |
-| Metric 4D + tracking | **pi4** | second on depth / ATE, metric scale 0.208, 0.89 GB q8_0 — but 171 ms |
-| Fastest absolute CUDA | **vggt-omega** / **dust3r** | 74 ms / 78 ms q8_0 (omega: best accuracy AND lowest latency — but 0.88x its own tiny 65 ms baseline) |
-| Throughput / CPU | **dust3r** | 78 ms CUDA (second after omega), 4.1 s CPU, 0.60 GB q6_K; pair-wise only, least accurate |
-| Balanced / paper-pinned | **pi3x** | pointmaps 0.0535, AUC@5 66.5 (second), 1.34x torch |
-
-![fleet speedup vs torch](https://github.com/Asher-1/map-anything-ggml/raw/main/cpp_ggml/benchmarks/charts/fleet/speedup_vs_torch.png)
-
-*Speed vs the official torch fp32 CUDA baseline (left) and absolute CPU latency (right). pi3 leads at 2.00x (q5_K; 2.06x on q8_0); omega is the only model slower than its official baseline (0.82x on q6_K, 0.88x on q8_0) — yet at 74 ms it is still the fleet's lowest absolute CUDA latency; its baseline is only 65 ms.*
-
-![fleet size vs accuracy](https://github.com/Asher-1/map-anything-ggml/raw/main/cpp_ggml/benchmarks/charts/fleet/size_vs_accuracy.png)
-
-*Quantization Pareto: q8_0 is 45%-72% of the f16 size (28%-55% smaller) at within-protocol-noise accuracy; the K tier trims a further 17%-35% for the five models that ship one.*
-
-Full reading guide, rank tables (all six metrics, every shipped tier x backend) and the per-card two-sided tables: [cpp_ggml/models/MODEL_CARDS.md](cpp_ggml/models/MODEL_CARDS.md) §1.2-1.3; raw numbers: [fleet_summary.md](cpp_ggml/benchmarks/charts/fleet/fleet_summary.md).
-
-Example charts (per-model latency bars, gate heatmaps, quantization
-Pareto, parity scatters and courtyard reconstructions — all of them in
-[cpp_ggml/benchmarks/README.md](cpp_ggml/benchmarks/README.md)):
-
-| vggt-omega latency | gate heatmap | courtyard recon |
-|---|---|---|
-| ![latency](https://github.com/Asher-1/map-anything-ggml/raw/main/cpp_ggml/benchmarks/charts/vggt-omega/e2e_latency_bar.png) | ![heatmap](https://github.com/Asher-1/map-anything-ggml/raw/main/cpp_ggml/benchmarks/charts/vggt-omega/pose_error_heatmap.png) | ![recon](https://github.com/Asher-1/map-anything-ggml/raw/main/cpp_ggml/benchmarks/charts/vggt-omega/recon_depth_comparison.png) |
-
-One command from a fresh clone (downloads checkpoints, converts to GGUF,
-builds the C++ runtime and runs inference):
-
-```bash
-./run_mapggml.sh demo --models 512            # vggt-omega, the default
-./run_mapggml.sh demo --models dust3r         # the throughput pick
-./run_mapggml.sh help                         # full model-selection guide
-```
-
-See [cpp_ggml/README.md](cpp_ggml/README.md) for the output contracts,
-quantization matrices and the porting notes.
-
-## Table of Contents
-
-- [Overview](#overview)
-- [cpp\_ggml — Pure C++ (ggml) Inference](#cpp_ggml--pure-c-ggml-inference)
-  - [MoGe-2 — the monocular model (`--models moge2`)](#moge-2--the-monocular-model---models-moge2)
-  - [Fleet comparison — all seven models under one protocol](#fleet-comparison--all-seven-models-under-one-protocol)
-- [Table of Contents](#table-of-contents)
-- [Quick Start](#quick-start)
-  - [Installation](#installation)
-  - [Image-Only Inference](#image-only-inference)
-  - [Multi-Modal Inference](#multi-modal-inference)
-  - [Running External Models](#running-external-models)
-    - [Available Models](#available-models)
-    - [Installation {#external-model-installation}](#installation-external-model-installation)
-    - [Quick Start Example {#external-model-quick-start}](#quick-start-example-external-model-quick-start)
-    - [Running Inference](#running-inference)
-    - [Unified Output Format](#unified-output-format)
-    - [Notes on Input Requirements](#notes-on-input-requirements)
-- [Interactive Demos](#interactive-demos)
-  - [Online Demo](#online-demo)
-  - [Local Gradio Demo](#local-gradio-demo)
-  - [Rerun Demo](#rerun-demo)
-  - [Demo Inference on COLMAP outputs](#demo-inference-on-colmap-outputs)
-- [Profiling](#profiling)
-  - [Profiling Results](#profiling-results)
-  - [Basic Profiling](#basic-profiling)
-  - [Comparing with External Models](#comparing-with-external-models)
-  - [Command-Line Arguments](#command-line-arguments)
-  - [Output Files](#output-files)
-- [COLMAP \& GSplat Support](#colmap--gsplat-support)
-  - [Exporting to COLMAP Format](#exporting-to-colmap-format)
-  - [Visualizing COLMAP Reconstruction in Rerun](#visualizing-colmap-reconstruction-in-rerun)
-  - [Integration with Gaussian Splatting](#integration-with-gaussian-splatting)
-- [Data Processing for Training \& Benchmarking](#data-processing-for-training--benchmarking)
-- [Training](#training)
-- [Benchmarking](#benchmarking)
-  - [Available Benchmarks](#available-benchmarks)
-- [Code License](#code-license)
-- [Models](#models)
-  - [🤗 Hugging Face Hub Models](#-hugging-face-hub-models)
-  - [🤗 Hugging Face Hub Models used for V1 Release in September 2025](#-hugging-face-hub-models-used-for-v1-release-in-september-2025)
-  - [Model Selection Guide](#model-selection-guide)
-  - [Optional Checkpoint Conversion](#optional-checkpoint-conversion)
-- [Building Blocks for MapAnything](#building-blocks-for-mapanything)
-  - [Related Research](#related-research)
-- [Acknowledgments](#acknowledgments)
-- [Citation](#citation)
-
-## Quick Start
-
-### Installation
+## Quick start
 
 ```bash
-git clone https://github.com/facebookresearch/map-anything.git
-cd map-anything
-
-# Create and activate conda environment
-conda create -n mapanything python=3.12 -y
-conda activate mapanything
-
-# Optional: Install torch, torchvision & torchaudio specific to your system
-# Install MapAnything
-pip install -e .
-
-# For all optional dependencies
-# This includes external model support (VGGT, VGGT-Omega, DUSt3R, MASt3R, MUSt3R, Pi3-X, DA3, etc.)
-# See "Running External Models" section for more details
-# See pyproject.toml for more details on installed packages
-pip install -e ".[all]"
-pre-commit install
+./run_mapggml.sh demo --models 512            # download -> convert -> build -> infer
+./run_mapggml.sh demo --models dust3r --dry-run   # print the whole chain first
+./run_mapggml.sh gate --models mapanything --quants f16
+./run_mapggml.sh bench --models pi3x --quants all
+./run_mapggml.sh help                          # subcommands + model selection guide
 ```
 
-Note that we don't pin a specific version of PyTorch or CUDA in our requirements. Please feel free to install PyTorch based on your specific system.
-
-### Image-Only Inference
-
-For metric 3D reconstruction from images without additional geometric inputs:
-
-```python
-# Optional config for better memory efficiency
-import os
-os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
-
-# Required imports
-import torch
-from mapanything.models import MapAnything
-from mapanything.utils.image import load_images
-
-# Get inference device
-device = "cuda" if torch.cuda.is_available() else "cpu"
-
-# Init model - This requires internet access or the huggingface hub cache to be pre-downloaded
-# For Apache 2.0 license model, use "facebook/map-anything-apache"
-model = MapAnything.from_pretrained("facebook/map-anything").to(device)
-
-# Load and preprocess images from a folder or list of paths
-images = "path/to/your/images/"  # or ["path/to/img1.jpg", "path/to/img2.jpg", ...]
-views = load_images(images)
-
-# Run inference
-predictions = model.infer(
-    views,                            # Input views
-    memory_efficient_inference=True,  # Trades off speed for more views (up to 2000 views on 140 GB). Trade off is negligible - see profiling section
-    minibatch_size=None,              # Minibatch size for memory-efficient inference (use 1 for smallest GPU memory consumption). Default is dynamic computation based on available GPU memory.
-    use_amp=True,                     # Use mixed precision inference (recommended)
-    amp_dtype="bf16",                 # bf16 inference (recommended; falls back to fp16 if bf16 not supported)
-    apply_mask=True,                  # Apply masking to dense geometry outputs
-    mask_edges=True,                  # Remove edge artifacts by using normals and depth
-    apply_confidence_mask=False,      # Filter low-confidence regions
-    confidence_percentile=10,         # Remove bottom 10 percentile confidence pixels
-    use_multiview_confidence=False,   # Enable multi-view depth consistency based confidence in place of learning-based one
-)
-
-# Access results for each view - Complete list of metric outputs
-for i, pred in enumerate(predictions):
-    # Geometry outputs
-    pts3d = pred["pts3d"]                     # 3D points in world coordinates (B, H, W, 3)
-    pts3d_cam = pred["pts3d_cam"]             # 3D points in camera coordinates (B, H, W, 3)
-    depth_z = pred["depth_z"]                 # Z-depth in camera frame (B, H, W, 1)
-    depth_along_ray = pred["depth_along_ray"] # Depth along ray in camera frame (B, H, W, 1)
-
-    # Camera outputs
-    ray_directions = pred["ray_directions"]   # Ray directions in camera frame (B, H, W, 3)
-    intrinsics = pred["intrinsics"]           # Recovered pinhole camera intrinsics (B, 3, 3)
-    camera_poses = pred["camera_poses"]       # OpenCV (+X - Right, +Y - Down, +Z - Forward) cam2world poses in world frame (B, 4, 4)
-    cam_trans = pred["cam_trans"]             # OpenCV (+X - Right, +Y - Down, +Z - Forward) cam2world translation in world frame (B, 3)
-    cam_quats = pred["cam_quats"]             # OpenCV (+X - Right, +Y - Down, +Z - Forward) cam2world quaternion in world frame (B, 4)
-
-    # Quality and masking
-    confidence = pred["conf"]                 # Per-pixel confidence scores (B, H, W)
-    mask = pred["mask"]                       # Combined validity mask (B, H, W, 1)
-    non_ambiguous_mask = pred["non_ambiguous_mask"]                # Non-ambiguous regions (B, H, W)
-    non_ambiguous_mask_logits = pred["non_ambiguous_mask_logits"]  # Mask logits (B, H, W)
-
-    # Scaling
-    metric_scaling_factor = pred["metric_scaling_factor"]  # Applied metric scaling (B,)
-
-    # Original input
-    img_no_norm = pred["img_no_norm"]         # Denormalized input images for visualization (B, H, W, 3)
-```
-
-### Multi-Modal Inference
-
-MapAnything supports flexible combinations of geometric inputs for enhanced metric reconstruction. Steps to try it out:
-
-**Initialize the model:**
-
-```python
-# Optional config for better memory efficiency
-import os
-os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
-
-# Required imports
-import torch
-from mapanything.models import MapAnything
-
-# Get inference device
-device = "cuda" if torch.cuda.is_available() else "cpu"
-
-# Init model - This requires internet access or the huggingface hub cache to be pre-downloaded
-# For Apache 2.0 license model, use "facebook/map-anything-apache"
-model = MapAnything.from_pretrained("facebook/map-anything").to(device)
-```
-
-**Initialize the inputs:**
-
-```python
-# MapAnything is extremely flexible and supports any combination of inputs.
-views_example = [
-    {
-        # View 0: Images + Calibration
-        "img": image, # (H, W, 3) - [0, 255]
-        "intrinsics": intrinsics, # (3, 3)
-    },
-    {
-        # View 1: Images + Calibration + Depth
-        "img": image, # (H, W, 3) - [0, 255]
-        "intrinsics": intrinsics, # (3, 3)
-        "depth_z": depth_z, # (H, W)
-        "is_metric_scale": torch.tensor([True], device=device), # (1,)
-    },
-    {
-        # View 2: Images + Calibration + Depth + Pose
-        "img": image, # (H, W, 3) - [0, 255]
-        "intrinsics": intrinsics, # (3, 3)
-        "depth_z": depth_z, # (H, W)
-        "camera_poses": camera_poses, # (4, 4) or tuple of (quats, trans) in OpenCV cam2world convention
-        "is_metric_scale": torch.tensor([True], device=device), # (1,)
-    },
-    ...
-]
-```
-
-Note that MapAnything expects the input camera poses to follow the OpenCV (+X - Right, +Y - Down, +Z - Forward) cam2world convention.
-
-<!-- TODO: We provide a helper function `mapanything.utils.geometry.convert_cam_convention` to convert from other conventions to OpenCV (see the function in [geometry utils](./mapanything/utils/geometry.py) for more details). -->
-
-<details>
-<summary>Expand to show more examples</summary>
-
-```python
-# Example 1: Images + Camera Intrinsics
-views_example = [
-    {
-        "img": image_tensor,  # (H, W, 3) - [0, 255]
-        "intrinsics": intrinsics_tensor,  # (3, 3)
-    },
-    ...
-]
-
-# Example 2: Images + Intrinsics + Depth
-views_example = [
-    {
-        "img": image_tensor, # (H, W, 3) - [0, 255]
-        "intrinsics": intrinsics_tensor, # (3, 3)
-        "depth_z": depth_tensor,  # (H, W)
-        "is_metric_scale": torch.tensor([True]), # (1,)
-    },
-    ...
-]
-
-# Example 3: Images + Intrinsics + Camera Poses
-views_example = [
-    {
-        "img": image_tensor, # (H, W, 3) - [0, 255]
-        "intrinsics": intrinsics_tensor, # (3, 3)
-        "camera_poses": pose_matrices,  # (4, 4) or tuple of (quats, trans) in OpenCV cam2world convention
-        "is_metric_scale": torch.tensor([True]), # (1,)
-    },
-    ...
-]
-
-# Example 4: Images + Ray Directions + Depth (alternative to intrinsics)
-views_example = [
-    {
-        "img": image_tensor, # (H, W, 3) - [0, 255]
-        "ray_directions": ray_dirs_tensor,  # (H, W, 3)
-        "depth_z": depth_tensor, # (H, W)
-    }
-    ...
-]
-
-# Example 5: Full Multi-Modal (Images + Intrinsics + Depth + Poses)
-views_example = [
-    {
-        "img": image_tensor, # (H, W, 3) - [0, 255]
-        "intrinsics": intrinsics_tensor, # (3, 3)
-        "depth_z": depth_tensor, # (H, W)
-        "camera_poses": pose_matrices, # (4, 4) or tuple of (quats, trans) in OpenCV cam2world convention
-        "is_metric_scale": torch.tensor([True]), # (1,)
-    }
-    ...
-]
-
-# Example 6: Adaptive Mixed Inputs
-views_example = [
-    {
-        # View 0: Images + Pose
-        "img": images, # (H, W, 3) - [0, 255]
-        "camera_poses": camera_poses, # (4, 4) or tuple of (quats, trans) in OpenCV cam2world convention
-    },
-    {
-        # View 1: Images + Calibration
-        "img": images, # (H, W, 3) - [0, 255]
-        "intrinsics": intrinsics, # (3, 3)
-    },
-    {
-        # View 2: Images + Calibration + Depth
-        "img": images, # (H, W, 3) - [0, 255]
-        "intrinsics": intrinsics, # (3, 3)
-        "depth_z": depth_z, # (H, W)
-        "is_metric_scale": torch.tensor([True], device=device), # (1,)
-    },
-    {
-        # View 3: Images + Calibration + Depth + Pose
-        "img": images, # (H, W, 3) - [0, 255]
-        "intrinsics": intrinsics, # (3, 3)
-        "depth_z": depth_z, # (H, W)
-        "camera_poses": camera_poses, # (4, 4) or tuple of (quats, trans) in OpenCV cam2world convention
-        "is_metric_scale": torch.tensor([True], device=device), # (1,)
-    },
-    ...
-]
-```
-</details>
-
-<br>
-
-**Run model inference:**
-
-```python
-from mapanything.utils.image import preprocess_inputs
-
-# Preprocess inputs to the expected format
-processed_views = preprocess_inputs(views_example)
-
-# Run inference with any combination of inputs
-predictions = model.infer(
-    processed_views,                  # Any combination of input views
-    memory_efficient_inference=True, # Trades off speed for more views (up to 2000 views on 140 GB). Trade off is negligible - see profiling section
-    minibatch_size=None,              # Minibatch size for memory-efficient inference (use 1 for smallest GPU memory consumption). Default is dynamic computation based on available GPU memory.
-    use_amp=True,                     # Use mixed precision inference (recommended)
-    amp_dtype="bf16",                 # bf16 inference (recommended; falls back to fp16 if bf16 not supported)
-    apply_mask=True,                  # Apply masking to dense geometry outputs
-    mask_edges=True,                  # Remove edge artifacts by using normals and depth
-    apply_confidence_mask=False,      # Filter low-confidence regions
-    confidence_percentile=10,         # Remove bottom 10 percentile confidence pixels
-    use_multiview_confidence=False,   # Enable multi-view depth consistency based confidence in place of learning-based one
-    # Control which inputs to use/ignore
-    # By default, all inputs are used when provided
-    # If is_metric_scale flag is not provided, all inputs are assumed to be in metric scale
-    ignore_calibration_inputs=False,
-    ignore_depth_inputs=False,
-    ignore_pose_inputs=False,
-    ignore_depth_scale_inputs=False,
-    ignore_pose_scale_inputs=False,
-)
-
-# Access results for each view - Complete list of metric outputs
-# Outputs are the same as above (image-only input case), but with additional inputs used
-```
-
-**Input requirements for `model.infer`:**
-- `img`: RGB images normalized according to `data_norm_type`
-- `data_norm_type`: Normalization type (must match model's encoder requirements)
-
-**Optional geometric inputs supported by `model.infer`:**
-- `intrinsics` OR `ray_directions`: Camera calibration (cannot provide both since they are redundant)
-- `depth_z`: Z-depth maps (requires calibration info)
-- `camera_poses`: OpenCV (+X - Right, +Y - Down, +Z - Forward) cam2world poses as 4×4 matrices or (quaternions, translations)
-- `is_metric_scale`: Whether inputs are in metric scale
-
-**Key constraints for `model.infer`:**
-- If `depth_z` is provided, must also provide `intrinsics` or `ray_directions`
-- If any view has `camera_poses`, the first view (reference) must also have them
-- Cannot provide both `intrinsics` and `ray_directions` simultaneously (they are redundant)
-
-The above constraints are enforced in the inference API. However, if desired, the underlying `model.forward` can support any arbitrary combination of inputs (a total of 64 configurations; without counting per view flexibility).
-
-### Running External Models
-
-The MapAnything codebase is **modular** — different 3D reconstruction models can be used interchangeably through a unified model factory interface. All model wrappers produce outputs in a **unified format** following MapAnything conventions (`pts3d`, `pts3d_cam`, `ray_directions`, `depth_along_ray`, `cam_trans`, `cam_quats`, `conf`, etc.). This enables fair comparison, benchmarking, and easy experimentation across methods.
-
-#### Available Models
-
-| Model Key | Description | Resolution | Data Norm Type | Install Extra |
-|-----------|-------------|------------|----------------|---------------|
-| `mapanything` | MapAnything | 518 | `dinov2` | (base) |
-| `mapanything_ablations` | MapAnything ablations | 518 | `dinov2` | (base) |
-| `modular_dust3r` | ModularDUSt3R | 512 | `dust3r` | (base) |
-| `vggt` | VGGT 1B | 518 | `identity` | (base) |
-| `vggt_omega` | VGGT-Omega 1B | 512 | `identity` | `vggt-omega` |
-| `dust3r` | DUSt3R + Global BA | 512 | `dust3r` | `dust3r` |
-| `mast3r` | MASt3R + SGA | 512 | `dust3r` | `mast3r` |
-| `moge` | MoGe | 518 | `identity` | (base) |
-| `must3r` | MUSt3R | 512 | `dust3r` | `must3r` |
-| `pi3` | π³ | 518 | `identity` | (base) |
-| `pi3x` | π³-X | 518 | `identity` | `pi3` |
-| `pow3r` | Pow3R | 512 | `dust3r` | `pow3r` |
-| `pow3r_ba` | Pow3R + BA | 512 | `dust3r` | `pow3r` |
-| `anycalib` | AnyCalib | - | - | `anycalib` |
-| `da3` | Depth Anything 3 | 504 | `dinov2` | `depth-anything-3` |
-
-#### Installation {#external-model-installation}
-
-Install optional dependencies for external models:
+`demo` performs the whole chain automatically (submodules are initialized on
+demand; missing python deps are named explicitly). Manual steps:
 
 ```bash
-# Install specific external model dependencies
-pip install -e ".[dust3r]"           # DUSt3R
-pip install -e ".[mast3r]"           # MASt3R
-pip install -e ".[pi3]"              # π³-X (note: π³ base works without this)
-pip install -e ".[pow3r]"            # Pow3R
-pip install -e ".[anycalib]"         # AnyCalib
-pip install -e ".[must3r]"           # MUSt3R
-pip install -e ".[vggt-omega]"       # VGGT-Omega
-pip install -e ".[depth-anything-3]" # Depth Anything 3
-
-# Or install all external model dependencies
-pip install -e ".[all]"
+python3 scripts/download_pytorch_ckpts.py --only <model>   # official ckpt(s)
+python3 scripts/convert_<model>_to_gguf.py <ckpt> models/gguf/<stem>.gguf --outtype f16
+cmake -B build-cpu && cmake --build build-cpu -j           # or use the launcher
 ```
 
-#### Quick Start Example {#external-model-quick-start}
+Each model directory under `models/MODEL_CARDS.md` documents its ckpt,
+default resolution, use cases and the official-protocol artifacts.
 
-**Example 1: Using `init_model_from_config` (recommended)**
-
-```python
-from mapanything.models import init_model_from_config
-
-# Initialize model by name - handles Hydra config composition automatically
-# Options are based on configs available in configs/model
-# The model is returned on the specified device
-model = init_model_from_config("vggt", device="cuda")
-
-# Other examples:
-# model = init_model_from_config("vggt_omega", device="cuda")
-# model = init_model_from_config("pi3x", device="cuda")
-# model = init_model_from_config("da3_nested", device="cuda")
-# Note: For MUSt3R and VGGT-Omega, the values in configs/machine/default.yaml need to be populated to enable checkpoint loading
-# model = init_model_from_config("must3r", device="cuda")
-```
-
-**Example 2: Using `model_factory` directly**
-
-```python
-from mapanything.models import model_factory, get_available_models
-
-# List all available models
-print(get_available_models())
-# ['mapanything', 'mapanything_ablations', 'modular_dust3r', 'anycalib',
-#  'da3', 'dust3r', 'mast3r', 'moge', 'must3r', 'pi3', 'pi3x', 'pow3r',
-#  'pow3r_ba', 'vggt', 'vggt_omega']
-
-# Initialize external model
-# Requires passing in additional model config arguments as kwargs
-# model = model_factory("model_name", **model_config_kwargs)
-model = model_factory("vggt", name="vggt", torch_hub_force_reload=False)
-model = model.to("cuda")
-```
-
-#### Running Inference
-
-All model wrappers follow the same `forward()` interface. The model expects a list of view dictionaries as input and returns a list of prediction dictionaries:
-
-```python
-import torch
-from mapanything.utils.image import load_images
-
-# Load and preprocess images from a folder
-# This handles resizing and normalization based on model requirements
-views = load_images(
-    folder_or_list="path/to/images",  # Folder path or list of image paths
-    resolution_set=518,               # Model-specific resolution (see table above)
-    norm_type="dinov2",               # Model-specific normalization (see table above)
-    patch_size=14,
-)
-
-# Run inference
-model.eval()
-with torch.no_grad():
-    with torch.autocast("cuda"):
-        predictions = model(views)
-
-# predictions is a list of dicts, one per input view
-# See the Unified Output Format section below for more details
-```
-
-Each input view dictionary must contain at minimum an `img` tensor of shape `(B, 3, H, W)` with the appropriate normalization applied. The `load_images` utility handles this preprocessing automatically. For more advanced inference patterns including loss computation and device handling, see the `loss_of_one_batch_multi_view` function in `mapanything/utils/inference.py`.
-
-#### Unified Output Format
-
-All model wrappers produce outputs in a consistent format:
-
-| Output Key | Description |
-|------------|-------------|
-| `pts3d` | 3D points in world coordinates |
-| `pts3d_cam` | 3D points in camera coordinates |
-| `ray_directions` | Ray directions in camera frame |
-| `depth_along_ray` | Depth along ray |
-| `cam_trans` | Camera translation (cam2world) |
-| `cam_quats` | Camera quaternion (cam2world) |
-| `conf` | Per-pixel confidence scores |
-
-This unified output format allows:
-- Fair comparison between methods
-- Easy swapping of models for experimentation
-- Consistent downstream processing pipelines
-
-#### Notes on Input Requirements
-
-Different models have different input requirements:
-
-**Resolution - Longest Side**:
-- 518px: MapAnything, VGGT, MoGe, Pi3, Pi3X
-- 512px: VGGT-Omega, DUSt3R, MASt3R, MUSt3R, Pow3R
-- 504px: Depth Anything 3
-
-**Data Normalization (`data_norm_type`)**:
-- `dinov2`: MapAnything, Depth Anything 3
-- `identity`: VGGT, VGGT-Omega, MoGe, Pi3, Pi3X
-- `dust3r`: DUSt3R, MASt3R, MUSt3R, Pow3R
-
-For training and fine-tuning external models, see the [Training README](train.md) for detailed instructions.
-
-## Interactive Demos
-
-We provide multiple interactive demos to try out MapAnything!
-
-### Online Demo
-
-Try our online demo without installation: [🤗 Hugging Face Demo](https://huggingface.co/spaces/facebook/map-anything)
-
-### Local Gradio Demo
-
-We provide a script to launch our Gradio app. The interface and GUI mirrors our [online demo](https://huggingface.co/spaces/facebook/map-anything) where you can upload images/videos, run reconstruction and interactively view them. You can launch this using:
+## Inference
 
 ```bash
-# Install requirements for the app
-pip install -e ".[gradio]"
+# Raw frames (S*3*H*W float32, torch (S,3,H,W) layout, [0,1]) — parity path
+./build-cpu/bin/vggt-cli --model models/gguf/vggt-omega-1b-512-f16.gguf \
+  --bin frames.bin --H 512 --W 512 --S 2 --out-prefix /tmp/out
 
-# Launch app locally
-python scripts/gradio_app.py
+# Image input (official "balanced" preprocessing; --image-size per model;
+# --resize-mode balanced|max_size)
+./build-cpu/bin/vggt-cli --model models/gguf/vggt-omega-1b-416-reproduce-f16.gguf \
+  --images a.jpg --images b.jpg --image-size 416 --out-prefix /tmp/out
+
+# --timing: JSON phase breakdown on stderr, mirrored to <prefix>.meta.json
 ```
 
-<details>
-<summary>Expand to preview the Gradio demo interface</summary>
+Output files are dispatched by the GGUF architecture into **four contract
+families** (file names identical within a family; see
+`src/cli.cpp` header):
 
-![Gradio Interface Preview](./assets/gradio_example.png)
-</details>
+- vggt family: `.pose.bin` (Sx9 trans|quat|fov), `.depth.bin`,
+  `.depth_conf.bin` (+ vggt-1b: `.points.bin`/`.points_conf.bin`; + omega
+  text: `.text_embedding.bin`);
+- pi3 family: `.pose.bin` (row-major c2w 4x4 stack, translation at flat
+  3/7/11), `.pose_raw.bin`, `.local_points.bin`, `.conf.bin`, `.depth.bin`
+  (= local_points camera-z), `.points.bin` (+ mapanything:
+  `.mask.bin`, `.scale.bin`);
+- dust3r family: `.local_points.bin` (both views in view1's frame),
+  `.conf.bin`, `.depth.bin`, `.points.bin`.
+- **monocular family** (moge2): `.local_points.bin` (metric camera-frame
+  pointmap rebuilt by force_projection), `.depth.bin` (camera-z),
+  `.mask.bin` (binary sigmoid > 0.5 validity), `.intrinsics.bin`
+  (NORMALIZED 3x3: fx/fy relative to W/H, cx = cy = 0.5),
+  `.scale.bin` (exp of the scale head); `meta.json` records
+  `layout.pose = "none"`. `--out-size <H> <W>` resizes the head output to
+  the ORIGINAL image size (that is what the official `infer()` does), so the
+  dense outputs may live at a resolution that differs from the encoder
+  input — `meta.json`'s `layout.depth = "S,<oH>,<oW>"` carries the actual
+  geometry.
 
-### Rerun Demo
+Package into the official demo's `predictions.npz` contract with
+`scripts/make_predictions_npz.py --prefix /tmp/out`.
 
-We provide a demo script for interactive 3D visualization of metric reconstruction results using [Rerun](https://rerun.io/).
+## Parity methodology
+
+Debug dump switch: `MAPGGML_DUMP_STAGE=/dir vggt-cli ...` dumps selected
+intermediate nodes as raw f32 bins; pair with the per-model
+`scripts/{spy,dump}_torch_*.py` for same-location torch references.
+
+Token export (production builds, no dump flags needed):
+`RuntimeOptions::expose_tokens = true` fills `VGGTOutputs::cached_tokens`
+with the aggregator's cached-layer outputs — per layer {2*embed_dim, Nagg,
+S} f32, blocks appended in cached_layer_idx order — plus
+`VGGTOutputs::patch_token_start` (camera/register rows ahead of the patch
+rows). This is the seam token-consuming models (QuerySplat-style decoders)
+build their graphs on.
+
+**Memory-order rules for parity** (every false positive so far came from
+these):
+
+- a ggml ne `{a,b,c,d}` dump is numpy `reshape(d,c,b,a)` (ne[0] fastest);
+- torch `(B, nh, T, dh)` and ggml `{dh, nh, T, B}` dumps are memory-identical;
+- `ggml_flash_attn_ext` returns ne `{dh, nh, T, B}`; reshaping to
+  `{dim, T, B}` gives head-major token vectors — do **not** permute again.
+
+One-click gates:
 
 ```bash
-# Terminal 1: Start the Rerun server
-rerun --serve --port 2004 --web-viewer-port 2006
-
-# Terminal 2: Run MapAnything demo
-python scripts/demo_images_only_inference.py \
-    --image_folder /path/to/your/images \
-    --viz \
-    --save_glb \
-    --output_path /path/to/output.glb
-
-# Terminal 3 or Local Machine: Open web viewer at http://127.0.0.1:2006 (You might need to port forward if using a remote server)
+scripts/e2e_gate.sh --quant f16            # omega self-contained (auto torch ref)
+scripts/e2e_gate_matrix.sh <arch>          # pi3/pi3x/mapanything/vggt/dust3r
+scripts/cmp_gate_matrix.py <arch> <prefix> f16 [ref] [S H W]
 ```
 
-Additional options:
-- `--apache`: Use the Apache 2.0 licensed model
-- `--video_viz_for_rerun`: Enable video-style visualization with time indexing
-- `--log_only_imgs_for_rerun_cams`: Log only images for Rerun cameras (skip depth/mask)
+Gate thresholds are calibrated per model to its own noise floor (see the
+comments in `cmp_gate_matrix.py`); all thresholds carry >= 1.7x headroom at
+f16.
 
-Optionally, if rerun is installed locally, local rerun viewer can be spawned using: `rerun --connect rerun+http://127.0.0.1:2004/proxy`.
+## Quantization matrix (vggt-omega 512x512x2, CUDA parity med_rel; gate 2026-11-28)
 
-### Demo Inference on COLMAP outputs
+| Format | File size | pose med_rel | depth med_rel | gate (CPU / CUDA / Vulkan) |
+|-------|-----------|--------------|---------------|--------------------------|
+| f16 | 2.29 GB | 0.00042 | 0.00314 | PASS / PASS / PASS |
+| q8_0 | 1.32 GB | 0.00115 | 0.00802 | PASS / PASS / PASS (CPU depth 0.00544, see below) |
+| q6_K | 1.05 GB | 0.00480 | 0.01930 | PASS / PASS / PASS |
 
-We provide a demo script to run MapAnything inference on COLMAP outputs. The script runs MapAnything in MVS mode by default (using COLMAP calibration and poses as input). Use the `--help` flag for more info.
+Since 2026-10-17 F16-stored weights are staged as F32 on every backend, so
+the f16 GGUF is the accuracy tier (the f32 GGUF was retired 2026-11-28 —
+a 2x-size numeric duplicate; it was last gated on 2026-09-30: PASS on all
+three backends). Real-data
+verdict on the official ETH3D 130 sets (2026-11-27): **q6_K matches torch f32
+depth AbsRel (0.02084 vs 0.02087) and beats it on ATE (0.00655 vs 0.00657)** —
+the ~1 GB sweet spot; q8_0 stays within 1.5% relative and is the fastest
+tier (74 ms vs f16 111 ms on CUDA). The q8_0 CPU gate cell failed on the
+2026-11-27 teaser frames (depth 0.01707 vs threshold 0.015): the cause was
+ggml-cpu quantizing the ACTIVATIONS under quantized weights (Q8_0 blocks for
+q8_0, Q8_K for K-quants), not the conv routing; since 2026-11-28 the CPU
+backend stages the encoder's quantized weights as F32 at load
+(`cpu_dequant_prefixes()` in `src/vggt_graph.cpp`, `MAPGGML_CPU_NATIVE_QUANT=1`
+restores the old path) and the cell reads 0.00544. q5_K was removed for
+omega on 2026-09-30 (dominated by q6_K); pi3x and dust3r followed on
+2026-10-01.
+The final rule is ONE measured K tier per model: pi3 keeps q5_K (its best
+pointmaps/ATE/rotation tier on 2026-11-27). On 2026-11-28 the K tiers that
+were best on no headline metric were retired: **mapanything q6_K** (f16 wins
+depth/ATE/pointmaps/scale, q8_0 wins AUC@5/rotation) and **vggt-1b q5_K**
+(best pointmaps/ATE, worst depth/AUC@5/rotation) — vggt-1b now stops at
+q8_0, like pi4 (q6_K / q5_K fail the gate 0/3 each); mapanything ships q5_K instead
+(added later the same day: a size tier at 0.90 GB = 68% of q8_0, best on no
+headline metric, depth within 1.7% of f16).
 
-```bash
-# Terminal 1: Start the Rerun server
-rerun --serve --port 2004 --web-viewer-port 2006
+q4_K was removed (2026-09-18): its 4.5-bit SNR doubles the pose error vs
+q5_K while saving only 13% size — not a valid Pareto point. Per-model
+quantization degradation tables live in
+[benchmarks/results/gate_matrix.md](benchmarks/results/gate_matrix.md).
 
-# Terminal 2: Run MapAnything inference on COLMAP output folder
-python scripts/demo_inference_on_colmap_outputs.py \
-    --colmap_path /path/to/your/colmap_output \
-    --viz
+## Known numeric differences (not bugs)
 
-# Terminal 3 or Local Machine: Open web viewer at http://127.0.0.1:2006 (You might need to port forward if using a remote server)
+Per-op parity all passes (conv/ln/lin/rope/FA/mlp single-op max diff
+3e-3~4e-5 with f32 weights). Remaining final-output differences come from
+**floating-point summation order** (ggml blocked mul_mat, FA online-softmax
+chunking vs torch's order): single-layer FA diff ~4e-5, amplified through 24
+transformer layers to ~0.8% mean on features, while the pose head (global
+pooling) barely notices (pose 0.0007). f32 and f16 weights produce nearly
+identical final outputs, proving this is not a quantization issue.
+
+## Porting notes (hard-won)
+
+1. `ggml_flash_attn_ext` output ne is `{dh,nh,T,B}`, see above;
+2. CPU mul_mat with f16 weights x f32 activations misbehaves for some shapes
+   -> lin() casts to f32 and flattens to 2-D;
+3. Linear bias must be an explicit `ggml_add` (ggml has no fused bias);
+4. RoPE row layout `[Ah16|Aw16|Ah16|Aw16]` (cos first half = second half);
+   special-token rows are identity (cos=1/sin=0) guaranteed by host tables;
+5. the vggt backbone is per-frame attention (S as batch); only inter_frame
+   is cross-frame;
+6. `ggml_reshape_2d/4d` on contiguous tensors are pure aliases; ne products
+   must match memory (64x16x1029 = 1053696 — do not eyeball it);
+7. `ggml_gallocr` never reuses/frees memory of nodes marked with
+   `ggml_set_output`; the intermediate-dump mechanism relies on this;
+8. **strided views cannot be read via `ggml_backend_tensor_get` directly**
+   (CPU get is a linear memcpy) — materialize with `ggml_cont` first;
+9. CUDA unary/concat kernels require contiguous inputs; CUDA cpy does not
+   support K-quant->f32 casts, so K-quant weights go through mul_mat's
+   native quantized vec_dot path;
+10. dust3r-style DPT must crop refinenet4's output to tap2's grid (odd
+    patch grids, e.g. 336/16=21, otherwise hit `ggml_add` can_repeat
+    asserts).
+
+## Documentation map
+
+- [FEATURE_PARITY_AUDIT.md](FEATURE_PARITY_AUDIT.md) — feature-parity audit
+  vs the official repos + the cross-model metric comparison + the open-items
+  list (vggt-1b TrackHead is the next milestone candidate);
+- [benchmarks/README.md](benchmarks/README.md) — per-model charts, tables
+  and the horizontal comparison;
+- [models/MODEL_CARDS.md](models/MODEL_CARDS.md) — all seven models in one
+  document: ckpt, GGUF tiers and sizes, official-protocol accuracy, latency,
+  gate status and figures (mirrored as the HuggingFace model-card README);
+- [AGENTS.md](AGENTS.md) — extension guide for adding new models
+  (ten-step checklist, iron rules, pitfalls);
+- [benchmarks/RESULTS.md](benchmarks/RESULTS.md) — historical optimization
+  records.
+
+## C API for host-application integration (ACloudViewer AICore)
+
+`include/mapggml/capi.h` is the integration surface: a pure C ABI that
+mirrors the AICore plugin contract (see ACloudViewer's
+`.agents/skills/acloudviewer-aicore-plugin/SKILL.md`) — opaque contexts,
+explicit options handles, typed results with release functions,
+thread-local `last_error`, borrowed stride-aware image views, and no
+environment variables. One context serves all six architectures (the GGUF
+`general.architecture` key dispatches internally).
+
+```c
+#include "mapggml/capi.h"
+
+mapggml_options* o = mapggml_options_new();
+mapggml_options_set_device(o, "auto");          // cpu|cuda|vulkan|metal|auto
+void* ctx = mapggml_load("models/gguf/mapanything-f16.gguf", o);
+mapggml_options_free(o);
+
+mapggml_result r;
+mapggml_run_images(ctx, views, n_views, &r);    // borrowed RGB8/RGBA8/... views
+// or the bit-exact parity path:
+// mapggml_run_frames(ctx, frames_f32, n, h, w, &r);
+// r.pose / r.depth / r.local_points / r.points / r.mask / r.scale —
+// family-specific fields are documented in capi.h; free with
+mapggml_result_free(&r);
+mapggml_ctx_free(ctx);
 ```
 
-Additional options:
-- `--apache`: Use the Apache 2.0 licensed model
-- `--stride N`: Load every Nth image (default: 1)
-- `--ext .bin/.txt`: COLMAP file extension (default: .bin)
-- `--ignore_calibration_inputs`: Ignore COLMAP calibration (use only images and poses)
-- `--ignore_pose_inputs`: Ignore COLMAP poses (use only images and calibration)
-- `--save_colmap`: Export results in COLMAP format
-- `--save_glb`: Save reconstruction as GLB file
-- `--output_directory`: Output directory for COLMAP or GLB exports (default: colmap_mapanything_output)
-- `--verbose`: Enable verbose loading output
-
-Optionally, if rerun is installed locally, local rerun viewer can be spawned using: `rerun --connect rerun+http://127.0.0.1:2004/proxy`.
-
-## Profiling
-
-Profile GPU memory usage and inference speed of MapAnything across different view counts. The profiling script supports comparison with external models and outputs both JSON results and visualizations.
-
-### Profiling Results
-
-MapAnything achieves the best speed and memory profile compared to existing methods, enabling efficient inference across a wide range of view counts.
-
-<table>
-<tr>
-<td><img src="./assets/profiling_memory.png" alt="Memory Profiling" width="100%"></td>
-<td><img src="./assets/profiling_speed.png" alt="Speed Profiling" width="100%"></td>
-</tr>
-<tr>
-<td align="center"><b>Peak GPU Memory vs Number of Views</b></td>
-<td align="center"><b>Inference Speed vs Number of Views</b></td>
-</tr>
-</table>
-
-**Note on Memory Efficient Mode:** MapAnything (Mem Efficient) in the plots refers to using `memory_efficient_inference=True` with mini batch size 1 in the `.infer()` and `.forward()` calls. This mode trades off speed for reduced memory consumption, enabling inference on a larger number of views (up to 2000 views on 140 GB). As seen in the plots, the speed trade off is negligible.
-
-### Basic Profiling
-
-```bash
-# Profile MapAnything (default and memory-efficient modes)
-python scripts/profile_memory_runtime.py \
-    --output_dir /path/to/results
-
-# Profile with a specific checkpoint
-python scripts/profile_memory_runtime.py \
-    --output_dir /path/to/results \
-    --mapanything_checkpoint /path/to/checkpoint.pth
-
-# Use Apache 2.0 licensed model
-python scripts/profile_memory_runtime.py \
-    --output_dir /path/to/results \
-    --apache
-```
-
-### Comparing with External Models
-
-External models are loaded using their Hydra config files from `configs/model/<model_name>.yaml`. Make sure the required dependencies are installed (see [Running External Models](#running-external-models)).
-
-```bash
-# Compare MapAnything with external models
-python scripts/profile_memory_runtime.py \
-    --output_dir /path/to/results \
-    --external_models vggt vggt_omega pi3x must3r
-
-# Custom view counts
-python scripts/profile_memory_runtime.py \
-    --output_dir /path/to/results \
-    --num_views 2 4 8 16 32 64
-```
-
-**Available external models:** `vggt`, `pi3`, `pi3x`, `dust3r`, `mast3r`, `must3r`, `pow3r`, `pow3r_ba`, `da3`, `da3_nested`, `moge_1`, `moge_2`
-
-### Command-Line Arguments
-
-| Argument | Description | Default |
-|----------|-------------|---------|
-| `--output_dir` | Directory to save results | Required |
-| `--num_views` | List of view counts to profile | 2 4 8 16 24 32 50 100 200 500 1000 |
-| `--external_models` | External model names to compare | None |
-| `--mapanything_checkpoint` | Path to MapAnything checkpoint | None (uses HuggingFace) |
-| `--apache` | Use Apache 2.0 licensed model | False |
-| `--warmup_runs` | Number of warmup iterations | 3 |
-| `--timed_runs` | Number of timed iterations | 5 |
-| `--skip_mem_efficient` | Skip memory-efficient mode profiling | False |
-
-### Output Files
-
-The script generates the following outputs in the specified directory:
-
-- `profiling_results.json`: Raw profiling data with memory and timing statistics
-- `profiling_memory.png`: Plot of peak GPU memory usage vs number of views
-- `profiling_speed.png`: Plot of inference frequency (Hz) vs number of views
-
-## COLMAP & GSplat Support
-
-MapAnything predictions can be exported to COLMAP format for use with Gaussian Splatting and other downstream applications.
-
-### Exporting to COLMAP Format
-
-MapAnything's predictions can directly be converted to COLMAP format by using:
-
-```bash
-# Install requirements for this specific demo
-pip install -e ".[colmap]"
-
-# Export MapAnything predictions to COLMAP format
-python scripts/demo_colmap.py --images_dir=/YOUR/IMAGES_DIR/ --output_dir=/YOUR/OUTPUT_DIR/
-
-# With custom voxel fraction (default: 0.01 = 1% of IQR-based scene extent)
-python scripts/demo_colmap.py --images_dir=/YOUR/IMAGES_DIR/ --output_dir=/YOUR/OUTPUT_DIR/ --voxel_fraction=0.002
-
-# With explicit voxel size in meters (overrides --voxel_fraction)
-python scripts/demo_colmap.py --images_dir=/YOUR/IMAGES_DIR/ --output_dir=/YOUR/OUTPUT_DIR/ --voxel_size=0.01
-
-# Use Apache 2.0 licensed model
-python scripts/demo_colmap.py --images_dir=/YOUR/IMAGES_DIR/ --output_dir=/YOUR/OUTPUT_DIR/ --apache
-
-# Also save dense reconstruction as GLB file
-python scripts/demo_colmap.py --images_dir=/YOUR/IMAGES_DIR/ --output_dir=/YOUR/OUTPUT_DIR/ --save_glb
-
-# Skip Point2D backprojection for faster export
-python scripts/demo_colmap.py --images_dir=/YOUR/IMAGES_DIR/ --output_dir=/YOUR/OUTPUT_DIR/ --skip_point2d
-```
-
-The output is a self-contained COLMAP reconstruction with processed images (at model inference resolution) and camera parameters:
-
-```
-OUTPUT_DIR/
-├── images/           # Processed images (matching intrinsics resolution)
-│   ├── img1.jpg
-│   └── img2.jpg
-└── sparse/
-    ├── cameras.bin
-    ├── images.bin
-    ├── points3D.bin
-    └── points.ply
-```
-
-### Visualizing COLMAP Reconstruction in Rerun
-
-You can visualize the exported COLMAP reconstruction using Rerun:
-
-```bash
-# Terminal 1: Start the Rerun server
-rerun --serve --port 2004 --web-viewer-port 2006
-
-# Terminal 2: Visualize the COLMAP reconstruction
-python scripts/visualize_colmap_format_in_rerun.py --scene_dir=/YOUR/OUTPUT_DIR/ --connect
-
-# With images and keypoints
-python scripts/visualize_colmap_format_in_rerun.py --scene_dir=/YOUR/OUTPUT_DIR/ --show_images --show_keypoints --connect
-
-# Filter noisy points (by track length, primarily useful for traditional SfM outputs)
-python scripts/visualize_colmap_format_in_rerun.py --scene_dir=/YOUR/OUTPUT_DIR/ --filter --min_track_length=4 --connect
-
-# Terminal 3 or Local Machine: Open web viewer at http://127.0.0.1:2006
-```
-
-Optionally, if Rerun is installed locally, the local Rerun viewer can be spawned using: `rerun --connect rerun+http://127.0.0.1:2004/proxy`.
-
-### Integration with Gaussian Splatting
-
-The exported COLMAP files can be directly used with [gsplat](https://github.com/nerfstudio-project/gsplat) for Gaussian Splatting training. Install `gsplat` following their official instructions (we recommend `gsplat==1.3.0`):
-
-An example command to train the model is:
-```
-cd <path_to_gsplat>
-python examples/simple_trainer.py  default --data_factor 1 --data_dir /YOUR/OUTPUT_DIR/ --result_dir /YOUR/RESULT_DIR/
-```
-
-## Data Processing for Training & Benchmarking
-
-We provide details in the [Data Processing README](data_processing/README.md).
-
-## Training
-
-We provide comprehensive training instructions, scripts, and configurations to reproduce MapAnything and train custom models. See [Training README](train.md) for detailed training instructions, including:
-- Data setup and processing for all 13 training datasets used in the paper
-- Quick start examples with memory optimization tips
-- All main model and ablation training scripts from the paper
-- Fine-tuning support for other geometry estimation models like MoGe-2, VGGT, VGGT-Omega, π³ showcasing the modularity of our framework
-
-## Benchmarking
-
-We provide comprehensive benchmarking scripts and instructions for evaluating MapAnything across multiple tasks and datasets. All original bash scripts used for benchmarking are available in the `/bash_scripts/benchmarking/` folder.
-
-### Available Benchmarks
-
-1. **Dense Up-to-N-View Reconstruction Benchmark**
-   See [Dense Up-to-N-View Benchmark README](benchmarking/dense_n_view/README.md) for detailed instructions on evaluating dense multi-view metric reconstruction.
-
-2. **Single-View Image Calibration Benchmark**
-   See [Calibration Benchmark README](benchmarking/calibration/README.md) for detailed instructions on evaluating camera intrinsic prediction from single images.
-
-3. **RobustMVD Benchmark**
-   See [RMVD Benchmark README](benchmarking/rmvd_mvs_benchmark/README.md) for detailed instructions on using the RobustMVD benchmark.
-
-## Code License
-
-This code is licensed under an open-source [Apache 2.0 license](LICENSE).
-
-## Models
-
-We release **two variants** of the pre-trained MapAnything models on Hugging Face Hub, each with different licensing based on the underlying training datasets:
-
-### 🤗 Hugging Face Hub Models
-
-1. **[facebook/map-anything](https://huggingface.co/facebook/map-anything)** (CC-BY-NC 4.0 License)
-2. **[facebook/map-anything-apache](https://huggingface.co/facebook/map-anything-apache)** (Apache 2.0 License)
-
-### 🤗 Hugging Face Hub Models used for V1 Release in September 2025
-
-1. **[facebook/map-anything-v1](https://huggingface.co/facebook/map-anything-v1)** (CC-BY-NC 4.0 License)
-2. **[facebook/map-anything-apache-v1](https://huggingface.co/facebook/map-anything-apache-v1)** (Apache 2.0 License)
-
-### Model Selection Guide
-
-- **For Research & Academic Use**: Use `facebook/map-anything` for the best performance
-- **For Commercial Use**: Use `facebook/map-anything-apache` for commercial-friendly licensing
-
-Both models support the same API and functionality. The only difference is the training data composition and resulting license terms. Please see our paper for detailed information about the specific datasets used in each model variant.
-
-### Optional Checkpoint Conversion
-
-The MapAnything training/benchmarking framework expects trained checkpoints in a specific format with a `model` key. The HuggingFace checkpoints can be easily converted to the expected format using:
-
-```bash
-# Convert default CC-BY-NC model
-python scripts/convert_hf_to_benchmark_checkpoint.py \
-    --output_path checkpoints/facebook_map-anything.pth
-
-# Convert Apache 2.0 model for commercial use
-python scripts/convert_hf_to_benchmark_checkpoint.py \
-    --apache \
-    --output_path checkpoints/facebook_map-anything-apache.pth
-```
-
-## Building Blocks for MapAnything
-
-UniCeption & WorldAI (WAI) Data are two crucial building blocks and have been developed for ease of use by the community:
-
-🌍 [UniCeption](https://github.com/castacks/UniCeption/tree/main) is a library which contains modular, config-swappable components for assembling end-to-end networks.
-
-🌍 [WAI](./data_processing/README.md) is a unified data format for all things 3D, 4D & Spatial AI. It enables easy, scalable and reproducible data processing.
-
-We strongly encourage the community to build on top of the tools and submit PRs! This also enables us to release stronger models (both apache and research use) as the community adds more datasets to WAI and builds on top of UniCeption/MapAnything.
-
-### Related Research
-
-Check out our related work which also use UniCeption & WAI:
-
-🚀 [UFM: A Simple Path towards Unified Dense Correspondence with Flow](https://uniflowmatch.github.io/)
-
-🚀 [FlowR: Flowing from Sparse to Dense 3D Reconstructions](https://tobiasfshr.github.io/pub/flowr/)
-
-## Acknowledgments
-
-We thank the following projects for their open-source code: [DUSt3R](https://github.com/naver/dust3r), [MASt3R](https://github.com/naver/mast3r), [RayDiffusion](https://github.com/jasonyzhang/RayDiffusion), [MoGe](https://github.com/microsoft/moge), [VGGSfM](https://github.com/facebookresearch/vggsfm), [VGGT](https://github.com/facebookresearch/vggt), [MaRePo](https://github.com/nianticlabs/marepo), and [DINOv2](https://github.com/facebookresearch/dinov2).
-
-## Citation
-
-If you find our repository useful, please consider giving it a star ⭐ and citing our paper in your work:
-
-```bibtex
-@inproceedings{keetha2026mapanything,
-  title={{MapAnything}: Universal Feed-Forward Metric {3D} Reconstruction},
-  author={Nikhil Keetha and Norman M\"{u}ller and Johannes Sch\"{o}nberger and Lorenzo Porzi and Yuchen Zhang and Tobias Fischer and Arno Knapitsch and Duncan Zauss and Ethan Weber and Nelson Antunes and Jonathon Luiten and Manuel Lopez-Antequera and Samuel Rota Bul\`{o} and Christian Richardt and Deva Ramanan and Sebastian Scherer and Peter Kontschieder},
-  booktitle={International Conference on 3D Vision (3DV)},
-  year={2026},
-  organization={IEEE}
-}
-```
+Integration notes:
+
+- `mapggml_image_view` is layout-compatible with AICore's
+  `aicore_image_view` (field-by-field conversion in the host adapter).
+- `mapggml_patch_size` / `mapggml_default_image_size` let the host pick a
+  patch-aligned input size; the checkpoint's own mean/std normalization is
+  the graph's first op, so callers feed [0,1] pixels.
+- Result fields are architecture-dependent (dust3r has no pose; the text
+  embedding only exists on the omega text variant) — branch on
+  `r.architecture`; every field's semantics is documented in the header.
+- Contexts are not thread-safe: serialize `run_*` calls per context.
+- A resolution change rebuilds the runtime (weights re-stage); keeping the
+  input geometry across calls reuses everything.
+
+Contract test: `build-cpu/bin/test_capi <model.gguf>` (options NULL-safety,
+device enumeration, load-error path, frames-vs-image-view bit equality at
+the nominal resolution, and multi-run bit-identical stability).

@@ -1,25 +1,28 @@
 [submodule "ggml"]
-	path = cpp_ggml/third_party/ggml
+	path = third_party/ggml
 	url = https://github.com/ggml-org/ggml
 	shallow = true
-[submodule "cpp_ggml/third_party/vggt-omega-src"]
-	path = cpp_ggml/third_party/vggt-omega-src
+[submodule "third_party/vggt-omega-src"]
+	path = third_party/vggt-omega-src
 	url = https://github.com/facebookresearch/vggt-omega.git
-[submodule "cpp_ggml/third_party/pi3-src"]
-	path = cpp_ggml/third_party/pi3-src
+[submodule "third_party/pi3-src"]
+	path = third_party/pi3-src
 	url = https://github.com/yyfz/Pi3.git
 	shallow = true
-[submodule "cpp_ggml/third_party/vggt-src"]
-	path = cpp_ggml/third_party/vggt-src
+[submodule "third_party/vggt-src"]
+	path = third_party/vggt-src
 	url = https://github.com/facebookresearch/vggt.git
 	shallow = true
-[submodule "cpp_ggml/third_party/dust3r-src"]
-	path = cpp_ggml/third_party/dust3r-src
+[submodule "third_party/dust3r-src"]
+	path = third_party/dust3r-src
 	url = https://github.com/naver/dust3r.git
 	shallow = true
-[submodule "cpp_ggml/third_party/pi4-src"]
-	path = cpp_ggml/third_party/pi4-src
+[submodule "third_party/pi4-src"]
+	path = third_party/pi4-src
 	url = https://github.com/yyfz/Pi4
-[submodule "cpp_ggml/third_party/moge-src"]
-	path = cpp_ggml/third_party/moge-src
+[submodule "third_party/moge-src"]
+	path = third_party/moge-src
 	url = https://github.com/microsoft/MoGe.git
+[submodule "third_party/mapanything-src"]
+	path = third_party/mapanything-src
+	url = https://github.com/facebookresearch/map-anything

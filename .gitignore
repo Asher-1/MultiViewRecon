@@ -177,9 +177,9 @@ cython_debug/
 *.gguf
 *.pt
 *.bin
-cpp_ggml/build-*
-cpp_ggml/models/pytorch/
-cpp_ggml/models/gguf/
+build-*
+models/pytorch
+models/gguf
 *.pt
 *.gguf
 *.json

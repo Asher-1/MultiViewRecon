@@ -1,19 +1,19 @@
-# AGENTS.md — cpp_ggml multi-model end-to-end inference: extension guide and iron rules
+# AGENTS.md — MultiViewRecon multi-model end-to-end inference: extension guide and iron rules
 
 > Audience: AI agents / developers extending this repo with new models
 > (the VGGT paradigm: DINOv2-style encoder + globally-attentive decoder +
 > multiple output heads) into ggml C++ end-to-end inference.
 > This file records only **field-proven** rules; implementation details live
-> in `cpp_ggml/FEATURE_PARITY_AUDIT.md` (alignment status and the
+> in `FEATURE_PARITY_AUDIT.md` (alignment status and the
 > cross-model metric table), and the per-model `benchmarks/results/*/`
 > reports.
 
 ---
 
-## 0. Five iron rules (violating any of them means redoing the work)
+## 0. Six iron rules (violating any of them means redoing the work)
 
 1. **Every change to third_party/ggml must go through a git patch**
-   (`cpp_ggml/third_party/ggml-patches/NNNN-*.patch`, applied idempotently
+   (`third_party/ggml-patches/NNNN-*.patch`, applied idempotently
    at CMake configure time by `scripts/apply_ggml_patches.sh`).
    Hand-editing the vendored ggml sources is forbidden. Since 2026-12-08
    the stack is SEVEN patches — `0001-ggml-generic-kernels` (kernels every
@@ -73,6 +73,24 @@
    identity-probe support; a self-contradiction like "corr ~0 but the final
    corr is 0.9999" means the comparison script's layout is wrong, not the
    model.
+6. **`third_party/mapanything-src` is upstream and is never hand-edited
+   either** — local changes travel as
+   `third_party/mapanything-patches/NNNN-*.patch`, applied idempotently by
+   `scripts/apply_mapanything_patches.sh`. Since 2026-12-08 the stack is ONE
+   patch (`0001-mapanything-local-delta`, 5 files, +7/-9: the upstream
+   `np.linalg.linalg.svd` typo in `align()`, plus the `--output_dir` default
+   that points at `<repo-root>/data/`). A NEW change is appended as
+   `0002-*.patch`. The two patch stacks fail DIFFERENTLY on purpose: the ggml
+   applier treats "neither direction applies" as applied-but-superseded
+   (its patches edit each other's lines), the mapanything applier treats it
+   as a hard error (its patches never stack, so it means the submodule is at
+   the wrong commit).
+   Layout note (2026-12-08): this repo is the former `cpp_ggml/` directory of
+   `map-anything-ggml` promoted to the repository root. The python framework
+   is no longer part of the repo — it is the `mapanything-src` submodule — so
+   in the scripts `REPO` and `CPP` both resolve to THIS root, and every
+   `import mapanything` goes through `third_party/mapanything-src` (either an
+   explicit `sys.path.insert` or `PYTHONPATH`).
 
 ---
 

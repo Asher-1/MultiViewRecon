@@ -1,0 +1,71 @@
+diff --git a/benchmarking/calibration/README.md b/benchmarking/calibration/README.md
+index 9f7424e..d1aa7b8 100644
+--- a/benchmarking/calibration/README.md
++++ b/benchmarking/calibration/README.md
+@@ -12,8 +12,7 @@ Download and extract the pre-processed WAI format benchmarking data directly fro
+ 
+ ```bash
+ python data_processing/download_and_extract_benchmarking_data.py \
+-    --download --extract \
+-    --output_dir "<your_data_dir>/map-anything-benchmarking-dataset"
++    --download --extract    # defaults to <repo>/data/map-anything-benchmarking
+ ```
+ 
+ The downloaded data includes test splits for ETH3D, ScanNet++V2, and TartanAirV2-WB in WAI format. Run with `--help` for additional options.
+diff --git a/benchmarking/dense_n_view/README.md b/benchmarking/dense_n_view/README.md
+index 9fb1035..8667de4 100644
+--- a/benchmarking/dense_n_view/README.md
++++ b/benchmarking/dense_n_view/README.md
+@@ -13,8 +13,7 @@ Download and extract the pre-processed WAI format benchmarking data directly fro
+ 
+ ```bash
+ python data_processing/download_and_extract_benchmarking_data.py \
+-    --download --extract \
+-    --output_dir "<your_data_dir>/map-anything-benchmarking-dataset"
++    --download --extract    # defaults to <repo>/data/map-anything-benchmarking
+ ```
+ 
+ The downloaded data includes test splits for ETH3D, ScanNet++V2, and TartanAirV2-WB in WAI format. Run with `--help` for additional options.
+diff --git a/data_processing/README.md b/data_processing/README.md
+index 03c5c06..ba466b1 100644
+--- a/data_processing/README.md
++++ b/data_processing/README.md
+@@ -52,8 +52,7 @@ The benchmarking data (555 GB in total) as scene-wise zipfiles is hosted at [Hug
+ 
+ ```bash
+ python data_processing/download_and_extract_benchmarking_data.py \
+-    --download --extract \
+-    --output_dir "<your_data_dir>/map-anything-benchmarking-dataset"
++    --download --extract    # defaults to <repo>/data/map-anything-benchmarking
+ ```
+ 
+ Run with `--help` for additional options (e.g., `--delete-zips` to remove zip files after extraction, `--extract_dir` to specify a different extraction directory).
+diff --git a/data_processing/download_and_extract_benchmarking_data.py b/data_processing/download_and_extract_benchmarking_data.py
+index 193b9db..7c65187 100644
+--- a/data_processing/download_and_extract_benchmarking_data.py
++++ b/data_processing/download_and_extract_benchmarking_data.py
+@@ -140,8 +140,9 @@ def get_parser():
+     parser.add_argument(
+         "--output_dir",
+         type=str,
+-        required=True,
+-        help="Target directory for downloaded data",
++        default=str(Path(__file__).resolve().parents[3] / "data" / "map-anything-benchmarking"),
++        help="Target directory for downloaded data (default: <repo-root>/data/"
++             "map-anything-benchmarking)",
+     )
+     parser.add_argument(
+         "--extract_dir",
+diff --git a/mapanything/utils/metrics.py b/mapanything/utils/metrics.py
+index 4e23123..17376b7 100644
+--- a/mapanything/utils/metrics.py
++++ b/mapanything/utils/metrics.py
+@@ -175,7 +175,7 @@ def align(model, data):
+     W = np.zeros((3, 3))
+     for column in range(model.shape[1]):
+         W += np.outer(model_zerocentered[:, column], data_zerocentered[:, column])
+-    U, d, Vh = np.linalg.linalg.svd(W.transpose())
++    U, d, Vh = np.linalg.svd(W.transpose())
+     S = np.matrix(np.identity(3))
+     if np.linalg.det(U) * np.linalg.det(Vh) < 0:
+         S[2, 2] = -1

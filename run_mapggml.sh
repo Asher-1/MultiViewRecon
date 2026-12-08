@@ -7,7 +7,7 @@
 #
 # MODEL SELECTION GUIDE (accuracy measured on the official MapAnything
 # ETH3D protocol, 130 sets, seed 777 — see
-# cpp_ggml/FEATURE_PARITY_AUDIT.md §6 for the full table):
+# FEATURE_PARITY_AUDIT.md §6 for the full table):
 #   vggt-omega  DEFAULT (512). Best accuracy across the board: pointmaps
 #               0.0302, z_depth 0.0208, ATE 0.0065, rot 0.56°, AUC5 79.2
 #               (official reference: 79.53). Also the best-quantization
@@ -45,7 +45,7 @@
 #
 # Shared parameters (all subcommands; recommended defaults):
 #   --backend auto|cpu|cuda|vulkan|metal   backend selection (default auto)
-#   --build-dir DIR                        build dir (default cpp_ggml/build-<backend>)
+#   --build-dir DIR                        build dir (default build-<backend>)
 #   --jobs N                               parallel build jobs (default nproc)
 #   --models LIST                          model aliases, space/comma separated:
 #                                          512 416 text        (vggt-omega variants)
@@ -90,7 +90,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CPP="$REPO_ROOT/cpp_ggml"
+CPP="$REPO_ROOT"
 
 # ----------------------------- defaults (recommended) ------------------------
 CMD="${1:-demo}"; shift || true
@@ -158,7 +158,7 @@ info() { echo "[run_mapggml] $*"; }
 #             (vggt_omega/vggt: pose_enc(S,9)+depth+depth_conf;
 #              pi3/pi3x/mapanything: pose(S,16 c2w row-major)+local_points
 #              +conf+points(+scale))
-#   ckpt_rel= path under cpp_ggml/models/pytorch/ (what download fetches)
+#   ckpt_rel= path under models/pytorch/ (what download fetches)
 #   res     = default inference resolution (also the parity-frame resolution)
 ALL_MODELS="512 416 text vggt-1b pi3 pi3x mapanything dust3r pi4 moge2"
 model_info() {
@@ -260,14 +260,24 @@ check_submodules() {
       pi4-src)  [[ -f "$CPP/third_party/pi4-src/pi4/models/pi4.py" ]] || missing=1 ;;
       moge-src) [[ -f "$CPP/third_party/moge-src/moge/model/v2.py" \
                     && -f "$CPP/third_party/moge-src/moge/scripts/eval_baseline.py" ]] || missing=1 ;;
+      mapanything-src) [[ -f "$CPP/third_party/mapanything-src/mapanything/models/mapanything/model.py" ]] || missing=1 ;;
       *) [[ -n "$(ls -A "$CPP/third_party/$need" 2>/dev/null)" ]] || missing=1 ;;
     esac
   fi
-  [[ $missing -eq 0 ]] && return 0
-  local args=(submodule update --init --recursive --depth 1)
-  [[ -n "$need" ]] && args+=("cpp_ggml/third_party/$need")
-  info "initializing git submodule ${need:+($need)}..."
-  run git -C "$REPO_ROOT" "${args[@]}"
+  [[ $missing -eq 0 ]] || {
+    local args=(submodule update --init --recursive --depth 1)
+    [[ -n "$need" ]] && args+=("third_party/$need")
+    info "initializing git submodule ${need:+($need)}..."
+    run git -C "$REPO_ROOT" "${args[@]}"
+  }
+  # mapanything-src carries a local delta (third_party/mapanything-patches);
+  # apply it idempotently whenever that submodule is in play, so the python
+  # side always sees the patched tree without a manual step.
+  if [[ "$need" == "mapanything-src" ]]; then
+    bash "$CPP/scripts/apply_mapanything_patches.sh" >/dev/null \
+      || die "failed to apply the mapanything-src local delta (see third_party/mapanything-patches/README.md)"
+  fi
+  return 0
 }
 
 cmd_download() {
@@ -467,15 +477,20 @@ gen_torch_ref() {  # $1=family $2=ref $3=frames $4=res $5=S
           "${MAPGGML_PYTHON:-python3}" "$CPP/scripts/spy_torch_pi4.py" \
           "$frames" "$res" "$res" "$s" "$ref";;
     mapanything)
+      # mapanything itself is the third_party/mapanything-src submodule (the
+      # spy inserts it on sys.path itself) plus its local delta patch
+      check_submodules mapanything-src
       run env PYTHONPATH="${pypath}." python3 "$CPP/scripts/spy_torch_mapanything.py" \
           "$frames" "$res" "$res" "$s" "$ref";;
     dust3r)
       run env PYTHONPATH="${pypath}." python3 "$CPP/scripts/spy_torch_dust3r.py" \
           "$frames" "$res" "$res" "$s" "$ref";;
     moge2)
-      # official MoGe sources come from the moge-src git submodule (the spy
-      # itself uses the repo's vendored mapanything/models/external/moge)
+      # official MoGe sources come from the moge-src git submodule; the spy
+      # imports MoGeModel from mapanything-src's vendored external/moge, so
+      # both submodules must be present (plus the mapanything delta patch)
       check_submodules moge-src
+      check_submodules mapanything-src
       run env PYTHONPATH="${pypath}." python3 "$CPP/scripts/spy_torch_moge2.py" \
           "$frames" "$res" "$res" "$s" "$ref";;
     vggt)
@@ -483,7 +498,7 @@ gen_torch_ref() {  # $1=family $2=ref $3=frames $4=res $5=S
       # as vggt-omega-src / pi3-src; see .gitmodules)
       check_submodules vggt-src
       [[ -f "$CPP/third_party/vggt-src/vggt/models/vggt.py" ]] \
-        || die "vggt-src submodule not available. Fix: git submodule update --init --depth 1 cpp_ggml/third_party/vggt-src — or point VGGT_SRC at an existing checkout"
+        || die "vggt-src submodule not available. Fix: git submodule update --init --depth 1 third_party/vggt-src — or point VGGT_SRC at an existing checkout"
       run env PYTHONPATH="${pypath}." python3 "$CPP/scripts/dump_torch_vggt.py" \
           "$frames" "$res" "$res" "$s" "$ref";;
     *) die "no torch-reference generator for family: $family";;
