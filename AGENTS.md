@@ -939,6 +939,23 @@ all of the above ─────────────────────
 ## 8. Integrated models and current status (accuracy/latency re-measured 2026-11-27 — mapanything latency 2026-11-28, gate re-run 2026-11-28 after the CPU encoder dequant-staging fix: 57/57 PASS + 3/3 for the mapanything q5_K tier added later that day, thresholds unchanged; per-lever history of pi4 in its row)
 
 | Model | gate | official bench | paper protocol | recon/charts | speed vs official |
+51. **A per-checkpoint noise floor is not an integration bug — prove it by
+    ELIMINATING, not by arguing** (moge3, 2026-12-08). moge3's Vulkan f16 gate
+    floor came out 3.6x moge2's (0.00683 vs 0.00190) on the SAME build, same
+    frames, same graph shape. Three cheap controls settled it in one session:
+    (a) a new output branch cannot be the cause if it never feeds the metric —
+    binary-patching the GGUF's `has_normal_head` bool to false (ONE byte, every
+    tensor kept) reproduced local_points / depth / scale BIT-IDENTICALLY;
+    (b) build an f32 GGUF of BOTH checkpoints: moge3 stays at 0.00678 while
+    moge2 gives 0.00180, so the backend's f32 shaders are fine and the floor
+    tracks the WEIGHTS; (c) if the QUANTIZED tier is MORE accurate than f16/f32
+    (Vulkan q8_0 0.00263 vs f16 0.00683), the cause is a shader-path difference
+    (quantized matmul vs f32 GEMM), not precision loss. Then calibrate the new
+    model its OWN thresholds instead of inheriting a sibling's — and re-check
+    any placeholder floor while you are there: moge3's normal gate had been
+    `0.050 * scale`, two orders of magnitude too loose to ever catch a
+    regression.
+
 |---|---|---|---|---|---|
 | vggt-omega | 9/9 (2026-11-28, f16/q8_0/q6_K x 3 backends on the teaser frames; q8_0 CPU depth 0.01707 FAIL -> 0.00544 after the CPU encoder dequant staging, thresholds untouched, pitfall #45; q6_K CPU depth 0.02623 < 0.035) + 256-text (cos 1.0); f32 GGUF retired 11-28 | ✅ 130 sets (2026-11-27: AUC@5 78.31 vs official 79.53; 13-set 512/416/256-text matrix re-run, `results/eval_eth3d_matrix.md`) | — (no paper protocol) | ✅ (2026-11-27) | CUDA q8_0 0.88x (strong official baseline; shared desktop load) |
 | vggt-1b | 6/6 (f16/q8_0 x 3 backends, 2026-11-28; q8_0 CPU depth 0.01852 vs thr 0.022 = the tightest fleet margin) (+points output); q5_K retired 11-28 (best pointmaps/ATE by 0.02%/6% over f16, worst depth/AUC@5/rotation); q6_K removed 10-01 | ✅ 130 sets (518x336 since 2026-11-27; the 09-20 f16 table was 512x336) | — | ✅ (2026-11-27) | CUDA q8_0 1.63x / Vulkan 1.46x |
