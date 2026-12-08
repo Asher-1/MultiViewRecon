@@ -10,8 +10,9 @@
 > f32 GGUF (the six older models' and pi4's) was retired on 2026-11-28
 > (numeric duplicates at 2x size), together with the mapanything q6_K /
 > vggt-1b q5_K tiers; mapanything ships q5_K since the same day (a size tier,
-> §3.7) — local and on HuggingFace `Asher-1/multi_view_recon` (27 files:
-> 25 GGUFs, README, .gitattributes).
+> §3.7) — local and on HuggingFace `Asher-1/multi_view_recon` (29 files:
+> 27 GGUFs, README, .gitattributes; the count was 25 GGUFs until moge2's two
+> files were published on 2026-12-08).
 >
 > **Data dates: accuracy 2026-11-27 (mapanything q5_K 2026-11-28), gate matrix
 > 2026-11-28 (57/57 fleet PASS + 3/3 for the mapanything q5_K tier added later
@@ -813,7 +814,10 @@ f16 is within 0.1% of torch on every depth / cloud metric
 - **Use cases**: single-image metric geometry — metric pointmap, metric depth,
   validity mask and camera FOV from one image
 - **GGUF**: f16 0.70 GB / q8_0 0.41 GB (576 tensors: 147 F16 + 429 F32 in f16;
-  147 Q8_0 + 429 F32 in q8_0). **No K tier** — q8_0 is the size tier.
+  147 Q8_0 + 429 F32 in q8_0). **No K tier** — q8_0 is the size tier. Both files
+  are on HuggingFace `Asher-1/multi_view_recon` (`moge2-f16.gguf`,
+  `moge2-q8_0.gguf`, published 2026-12-08 via `scripts/upload_gguf_to_hf.py`;
+  the repo went from 25 to 27 GGUFs).
 - **Gate** (2026-12-08, **6/6 PASS**; `benchmarks/results/moge2/gate_matrix_moge2_2026-12-08g.txt`,
   fleet log `results/gate_matrix_fleet_2026-12-08g.log` = 63/63):
 
