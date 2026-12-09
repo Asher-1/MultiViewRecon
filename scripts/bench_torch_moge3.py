@@ -15,6 +15,7 @@ to 'exp' because v3 hard-codes it and its model_config omits the key.
 `params_M` therefore counts the model that actually runs (no refiner), which
 is what the cpp side loads too.
 """
+import argparse
 import json
 import os
 import sys
@@ -30,10 +31,23 @@ from mapanything.models.external.moge.models.v2 import MoGeModel  # noqa: E402
 H, W = 518, 518
 CKPT = os.environ.get("MOGE3_CKPT",
                       os.path.join(ROOT, "models", "pytorch", "moge3", "model.pt"))
-OUT = sys.argv[1] if len(sys.argv) > 1 else "/tmp/bench_torch_moge3.json"
-WARMUP, REPEATS = 3, 10
 
-dev = torch.device("cuda")
+_ap = argparse.ArgumentParser()
+_ap.add_argument("out", nargs="?", default="/tmp/bench_torch_moge3.json")
+_ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"],
+                 help="the CPU arm exists so a CPU-vs-CPU ratio can be "
+                      "computed; a CUDA number may never be divided by a CPU "
+                      "one")
+_ap.add_argument("--warmup", type=int, default=None,
+                 help="default 3 on cuda, 1 on cpu (the repo convention)")
+_ap.add_argument("--repeats", type=int, default=None,
+                 help="default 10 on cuda, 3 on cpu (the repo convention)")
+_a = _ap.parse_args()
+OUT = _a.out
+WARMUP = _a.warmup if _a.warmup is not None else (3 if _a.device == "cuda" else 1)
+REPEATS = _a.repeats if _a.repeats is not None else (10 if _a.device == "cuda" else 3)
+
+dev = torch.device(_a.device)
 ck = torch.load(CKPT, map_location="cpu", weights_only=True)
 mc = dict(ck["model_config"])
 mc.pop("refiner", None)
@@ -53,6 +67,13 @@ frames = frames.reshape(1, H, W, 3)          # (S, H, W, 3) already mean/std app
 x = torch.from_numpy(frames).permute(0, 3, 1, 2).contiguous().to(dev)  # (S,3,H,W)
 
 
+def sync():
+    # A CPU run has no CUDA stream to wait on, and calling the CUDA sync anyway
+    # would silently time something other than the arm being measured.
+    if dev.type == "cuda":
+        torch.cuda.synchronize()
+
+
 def one():
     # MUST match scripts/spy_torch_moge3.py (the gate reference): the default
     # resolution_level=9 resolves to num_tokens=3600 and RESIZES the image,
@@ -65,14 +86,14 @@ def one():
 
 for _ in range(WARMUP):
     one()
-torch.cuda.synchronize()
+sync()
 
 ts = []
 for _ in range(REPEATS):
-    torch.cuda.synchronize()
+    sync()
     t0 = time.perf_counter()
     one()
-    torch.cuda.synchronize()
+    sync()
     ts.append((time.perf_counter() - t0) * 1000.0)
 
 ts_sorted = sorted(ts)
@@ -82,7 +103,7 @@ nparam = sum(p.numel() for p in model.parameters()) / 1e6
 
 res = {
     "harness": "torch-official-moge3-stageA",
-    "device": "cuda",
+    "device": _a.device,
     "weight_dtype": "fp32",
     "refine_steps": 0,
     "H": H, "W": W, "S": 1,

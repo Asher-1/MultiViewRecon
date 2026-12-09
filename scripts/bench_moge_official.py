@@ -3,26 +3,45 @@
 the torch baseline and the C++ (ggml) runtime, on the same protocol.
 
 Usage:
-  python3 scripts/bench_moge_official.py --side both --subset 20
-  python3 scripts/bench_moge_official.py --side both            # full 10 sets
+  python3 scripts/bench_moge_official.py --arch moge2 --side both --subset 20
+  python3 scripts/bench_moge_official.py --arch moge2 --side both      # full 10 sets
+  python3 scripts/bench_moge_official.py --arch moge3 --side both      # full 9 sets
 
 PROTOCOL (identical on both sides — see
 benchmarks/baselines/mapggml_cpp_moge2.py for the details)
 ------------------------------------------------------------------------
-* metric suite: `--mg moge2` (the pre-MoGe-3 suite: global + metric groups,
-  per-segment `points_local_moge2`, boundary F1 at radii 1/2/3).
-* benchmark set: `configs/eval/moge2.json` (10 sets, 7500 images) with the
-  `data/eval/<name>` paths rewritten to this repo's `data/eval/`.
+* metric suite / benchmark set / torch baseline version all come from `--arch`:
+    moge2 -> `--mg moge2`, `configs/eval/moge2.json` (10 sets), `--version v2`
+    moge3 -> `--mg moge3`, `configs/eval/moge3.json` (9 sets),  `--version v3`
+             `--refine_steps 0` (the shipped Stage-A tier; the refiner is not
+             in the GGUF, so any non-zero value would compare against a model
+             the cpp side does not implement)
+  The two suites are NOT interchangeable: `moge3` swaps `points_local_moge2`
+  for the high-frequency `depth_local`/`points_local` groups and reports
+  boundary F1 at radius 1 only.
+* moge3.json drops GSO/DDAD and adds Synth4K. Benchmarks with no local
+  `data/eval/<name>` directory are SKIPPED with a warning (Synth4K is not
+  shipped here); asking for one explicitly via `--benchmarks` is an error
+  instead, so a typo can never silently shrink the run.
 * resolution: the OFFICIAL `resolution_level` -> `num_tokens` mapping
-  (`min_tokens + level/9 * (max_tokens - min_tokens)`, 1200..3600 for
-  moge-2-vitl). `--num-tokens` overrides it; use the SAME value for both sides
-  or the two runs are not comparable.
-* checkpoint: the LOCAL `models/pytorch/moge2/model.pt` — the very file
+  (`min_tokens + level/9 * (max_tokens - min_tokens)`, 1200..3600 for BOTH
+  moge-2-vitl and moge-3-vitl). `--num-tokens` overrides it; use the SAME
+  value for both sides or the two runs are not comparable.
+* checkpoint: the LOCAL `models/pytorch/<arch>/model.pt` — the very file
   the converter consumed, so both sides provably read the same weights (the
   official baseline's default for v2 is `Ruicheng/moge-2-vitl-normal`, which
-  this GGUF is not).
+  this GGUF is not; for v3 `--pretrained` is mandatory upstream anyway).
 * `--subset N` keeps every N-th sample of every benchmark (the official
   `EvalDataLoaderPipeline` option); use it for the smoke run.
+
+INTERPRETER
+-----------
+`moge_env.resolve()` picks ONE interpreter for BOTH sides. For moge3 it must
+carry `flex_gemm` (v3.py imports it at module scope even at refine_steps=0),
+which on this machine means a different torch than moge2 uses — see
+`scripts/moge_env.py`. Using a single interpreter for both sides is deliberate:
+the harness's own `compute_metrics` then runs identical code on both arms, so a
+torch-version difference can never masquerade as a model difference.
 
 Outputs: `<out-dir>/<side>_<tag>.json` plus a merged `compare.json` with the
 per-benchmark torch-vs-cpp deltas.
@@ -35,6 +54,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import moge_env  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[1]
 CPP = REPO
 MOGE_SRC = CPP / "third_party" / "moge-src"
@@ -43,28 +65,45 @@ TORCH_BASELINE = MOGE_SRC / "baselines" / "moge.py"
 CPP_BASELINE = CPP / "benchmarks" / "baselines" / "mapggml_cpp_moge2.py"
 DATA_ROOT = REPO / "data" / "eval"
 
+# Per-arch protocol. `flex_gemm` is what the torch baseline's module import
+# needs on top of the harness's own requirements (CUDA torch + utils3d_moge).
+ARCH = {
+    "moge2": {"config": "moge2", "mg": "moge2", "version": "v2",
+              "refine_steps": None, "flex_gemm": False,
+              "gguf": "moge2-f16.gguf"},
+    "moge3": {"config": "moge3", "mg": "moge3", "version": "v3",
+              "refine_steps": 0, "flex_gemm": True,
+              "gguf": "moge3-f16.gguf"},
+}
 
-def build_config(subset, benchmarks):
-    cfg = json.loads((MOGE_SRC / "configs" / "eval" / "moge2.json").read_text())
-    out = {}
+
+def build_config(subset, benchmarks, config_name):
+    cfg = json.loads((MOGE_SRC / "configs" / "eval" / f"{config_name}.json").read_text())
+    out, skipped = {}, []
     for name, b in cfg.items():
         if benchmarks and name not in benchmarks:
             continue
+        path = (DATA_ROOT / name).resolve()
+        if not path.is_dir():
+            if benchmarks:
+                raise SystemExit(f"benchmark {name!r} requested explicitly but "
+                                 f"{path} does not exist")
+            skipped.append(name)
+            continue
         b = dict(b)
-        b["path"] = str((DATA_ROOT / name).resolve())
+        b["path"] = str(path)
         if subset:
             b["subset"] = subset
         out[name] = b
+    if skipped:
+        print(f"WARNING: skipping {len(skipped)} benchmark(s) with no local data: "
+              f"{', '.join(skipped)}", flush=True)
     if not out:
         raise SystemExit(f"no benchmark matched {benchmarks}")
-    return out
+    return out, skipped
 
 
-def run_side(side, args, cfg_path, out_path, log_path):
-    # MAPGGML_PYTHON points at a CUDA-torch interpreter: the official harness
-    # calls torch.cuda.synchronize() unconditionally, so a CPU-only torch cannot
-    # run it at all (same convention as run_mapggml.sh's pi4 spy).
-    py = os.environ.get("MAPGGML_PYTHON", sys.executable)
+def run_side(side, args, cfg_path, out_path, log_path, spec, py, shim):
     cmd = [py, str(EVAL_SCRIPT),
            "--baseline", str(TORCH_BASELINE if side == "torch"
                              else CPP_BASELINE),
@@ -73,9 +112,11 @@ def run_side(side, args, cfg_path, out_path, log_path):
            "--mg", args.mg,
            "--ngpu", "1"]
     if side == "torch":
-        cmd += ["--", "--version", "v2",
+        cmd += ["--", "--version", spec["version"],
                 "--pretrained", args.pretrained,
                 "--resolution_level", str(args.resolution_level)]
+        if spec["refine_steps"] is not None:
+            cmd += ["--refine_steps", str(spec["refine_steps"])]
         if args.num_tokens:
             cmd += ["--num_tokens", str(args.num_tokens)]
         if args.fp16:
@@ -89,7 +130,9 @@ def run_side(side, args, cfg_path, out_path, log_path):
         if args.f32_accuracy:
             cmd += ["--f32-accuracy"]
     env = dict(os.environ)
-    env["PYTHONPATH"] = f"{MOGE_SRC}:{env.get('PYTHONPATH', '')}".rstrip(":")
+    parts = [str(MOGE_SRC)] + ([shim] if shim else []) + \
+            ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
+    env["PYTHONPATH"] = ":".join(parts)
     env.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
     print(f"== {side} ==\n+ {' '.join(cmd)}", flush=True)
     if args.dry_run:
@@ -122,18 +165,22 @@ def flatten(d):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--arch", default="moge2", choices=sorted(ARCH),
+                    help="selects the metric suite, benchmark config and the "
+                         "torch baseline version/refine_steps together — they "
+                         "are one protocol, not three independent knobs")
     ap.add_argument("--side", default="both",
                     choices=["torch", "cpp", "both"])
     ap.add_argument("--subset", type=int, default=0,
                     help="keep every N-th sample (0 = full)")
     ap.add_argument("--benchmarks", default="",
                     help="comma-separated subset of the config's names")
-    ap.add_argument("--mg", default="moge2")
+    ap.add_argument("--mg", default=None,
+                    help="metric groups; default comes from --arch")
     ap.add_argument("--resolution-level", type=int, default=9)
     ap.add_argument("--num-tokens", type=int, default=0,
                     help="override the resolution_level mapping (0 = official)")
-    ap.add_argument("--pretrained",
-                    default=str(CPP / "models" / "pytorch" / "moge2" / "model.pt"),
+    ap.add_argument("--pretrained", default=None,
                     help="local ckpt path or HF repo id. Defaults to the LOCAL "
                          "checkpoint the converter consumed, so both sides "
                          "provably read the same weights (the official "
@@ -143,9 +190,11 @@ def main():
                     help="torch side: use_fp16 (the official default is off "
                          "here so both sides run fp32 math)")
     ap.add_argument("--cli", default=str(CPP / "build-cuda" / "bin" / "vggt-cli"))
-    ap.add_argument("--gguf", default=str(CPP / "models" / "gguf" / "moge2-f16.gguf"))
+    ap.add_argument("--gguf", default=None,
+                    help="default: models/gguf/<arch>-f16.gguf")
     ap.add_argument("--f32-accuracy", action="store_true")
-    ap.add_argument("--out-dir", default=str(CPP / "benchmarks" / "results" / "moge2"))
+    ap.add_argument("--out-dir", default=None,
+                    help="default: benchmarks/results/<arch>")
     ap.add_argument("--tag", default="")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--merge-only", action="store_true",
@@ -156,14 +205,46 @@ def main():
                          "so re-running it would only burn GPU time.")
     args = ap.parse_args()
 
+    spec = ARCH[args.arch]
+    # Derive AFTER parsing so an explicit flag always wins over the arch default.
+    args.mg = args.mg or spec["mg"]
+    args.pretrained = args.pretrained or str(
+        CPP / "models" / "pytorch" / args.arch / "model.pt")
+    args.gguf = args.gguf or str(CPP / "models" / "gguf" / spec["gguf"])
+    args.out_dir = args.out_dir or str(CPP / "benchmarks" / "results" / args.arch)
+    # Absolutize every path handed to a child process: the harness runs with
+    # `cwd=third_party/moge-src`, so a relative `--gguf models/gguf/x.gguf`
+    # resolves against the SUBMODULE and `vggt-cli --serve` dies with an empty
+    # response — a failure that names no path and costs a full run to diagnose.
+    for attr in ("pretrained", "gguf", "cli", "out_dir"):
+        setattr(args, attr, str(Path(getattr(args, attr)).resolve()))
+
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     tag = args.tag or (f"subset{args.subset}" if args.subset else "full")
-    cfg = build_config(args.subset,
-                       [b for b in args.benchmarks.split(",") if b])
+    cfg, skipped = build_config(args.subset,
+                                [b for b in args.benchmarks.split(",") if b],
+                                spec["config"])
     cfg_path = out_dir / f"config_{tag}.json"
     cfg_path.write_text(json.dumps(cfg, indent=2))
     print(f"config -> {cfg_path} ({len(cfg)} benchmark(s), subset={args.subset})")
+    if skipped:
+        # A sidecar, not a config key: the harness reads the config as a bare
+        # {benchmark: cfg} map, so the omission has to be recorded out-of-band
+        # or it would silently vanish from the report's provenance.
+        (out_dir / f"config_{tag}.skipped.txt").write_text(
+            f"arch={args.arch} config={spec['config']}\n"
+            f"skipped (no local data/eval/<name>): {', '.join(skipped)}\n")
+
+    # Resolve the interpreter ONCE, for both sides. Skipped under --merge-only
+    # and --dry-run so a pure re-merge never depends on the GPU env.
+    py = shim = None
+    if not args.merge_only:
+        py, shim = moge_env.resolve(need_flex_gemm=spec["flex_gemm"],
+                                    moge_src=str(MOGE_SRC),
+                                    version=spec["version"])
+        print(f"interpreter: {py}" + (f"  (+shim {shim})" if shim else ""),
+              flush=True)
 
     results = {}
     if args.merge_only:
@@ -176,7 +257,7 @@ def main():
         for side in (["torch", "cpp"] if args.side == "both" else [args.side]):
             out_path = out_dir / f"{side}_{tag}.json"
             rc = run_side(side, args, cfg_path, out_path,
-                          out_dir / f"{side}_{tag}.log")
+                          out_dir / f"{side}_{tag}.log", spec, py, shim)
             if rc == 0 and out_path.exists():
                 results[side] = json.loads(out_path.read_text())
 

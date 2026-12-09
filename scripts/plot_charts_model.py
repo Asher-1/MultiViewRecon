@@ -36,18 +36,21 @@ QUANT_ORDER = ["f32", "f16", "q8_0", "q6_K", "q5_K"]
 SHIPPED = {"vggt_omega": ["f16", "q8_0", "q6_K"], "pi3": ["f16", "q8_0", "q5_K"],
            "pi3x": ["f16", "q8_0", "q6_K"], "vggt": ["f16", "q8_0"],
            "mapanything": ["f16", "q8_0", "q5_K"], "dust3r": ["f16", "q8_0", "q6_K"],
-           "pi4": ["f16", "q8_0"], "moge2": ["f16", "q8_0"]}
+           "pi4": ["f16", "q8_0"], "moge2": ["f16", "q8_0"],
+           "moge3": ["f16", "q8_0"]}
 QCOLOR = {"f32": "#8c564b", "f16": "#ff7f0e", "q8_0": "#2ca02c",
           "q6_K": "#9467bd", "q5_K": "#d62728"}
 GGUF_RES = {"vggt_omega": 512, "pi3": 518, "pi3x": 518, "vggt": 518,
-            "mapanything": 518, "dust3r": 512, "pi4": 512, "moge2": 518}
-# views each arch is gated/benched at. Everything except MoGe-2 is multi-view
-# (S=2); MoGe-2 is MONOCULAR, so its latency JSONs carry S=1 and must not be
-# filtered out by the S=2 baseline rule below.
-ARCH_S = {"moge2": 1}
+            "mapanything": 518, "dust3r": 512, "pi4": 512, "moge2": 518,
+            "moge3": 518}
+# views each arch is gated/benched at. Everything except the MoGe family is
+# multi-view (S=2); MoGe-2 / MoGe-3 are MONOCULAR, so their latency JSONs carry
+# S=1 and must not be filtered out by the S=2 baseline rule below.
+ARCH_S = {"moge2": 1, "moge3": 1}
 GGUF_STEM = {"vggt_omega": "vggt-omega", "pi3": "pi3", "pi3x": "pi3x",
              "vggt": "vggt-1b", "mapanything": "mapanything",
-             "dust3r": "dust3r", "pi4": "pi4", "moge2": "moge2"}
+             "dust3r": "dust3r", "pi4": "pi4", "moge2": "moge2",
+             "moge3": "moge3"}
 # gguf filename stem differs from the results/charts dir name for omega
 # (files are vggt-omega-1b-512-<q>.gguf, dirs are vggt-omega/)
 GGUF_FILE = {"vggt_omega": "vggt-omega-1b-512"}
@@ -160,7 +163,51 @@ def chart_pareto(gate, acc_key, sizes, out, arch):
     return True
 
 
+def check_cpp_prefix(cpp_prefix, arch):
+    """Refuse a parity scatter built from another model's dump.
+
+    `e2e_gate_matrix.sh` writes EVERY cell to the SAME `/tmp/gate_matrix/out`
+    prefix, so a stale path silently yields a plausible-looking scatter of the
+    wrong model. Observed 2026-12-09: regenerating moge2's chart from that
+    prefix produced local_points corr 0.97108 and depth corr **-0.44055**,
+    because the prefix had been overwritten by a moge3 q8_0 Vulkan cell. The
+    dump sizes matched (both 1x518x518x3), so `reshape` cannot catch it — the
+    CLI's own `meta.json` can.
+    """
+    for cand in (f"{cpp_prefix}.meta.json", f"{cpp_prefix}/meta.json"):
+        p = Path(cand)
+        if not p.exists():
+            continue
+        meta = json.loads(p.read_text())
+        model = Path(meta.get("model", "")).name
+        stem = model[:-len(".gguf")] if model.endswith(".gguf") else model
+        expected = GGUF_FILE.get(arch, GGUF_STEM[arch])
+        if not (stem == expected or stem.startswith(expected + "-")):
+            raise SystemExit(
+                f"{p} says this dump is {stem!r}, which is not {arch} "
+                f"(expected a stem starting with {expected!r}). The parity "
+                f"scatter would compare the wrong model — re-run the CLI for "
+                f"{arch} f16 CUDA and pass that prefix.")
+        quant = stem[len(expected):].lstrip("-")
+        if quant and quant != "f16":
+            raise SystemExit(
+                f"{p} says this dump is {stem!r} ({quant}), but the scatter's "
+                f"title asserts cpp f16. Regenerate with the f16 GGUF or fix "
+                f"the title before trusting the figure.")
+        backend = meta.get("backend", "")
+        if backend and not backend.startswith("CUDA"):
+            print(f"WARNING: {p} reports backend {backend!r} while the "
+                  f"scatter title says CUDA.", flush=True)
+        return
+    # No meta.json (older dumps / hand-made prefixes): say so rather than
+    # silently trusting the path.
+    print(f"WARNING: no meta.json next to {cpp_prefix}; cannot verify that the "
+          f"dump really is {arch} f16 CUDA.", flush=True)
+
+
 def chart_parity(torch_prefix, cpp_prefix, spec_t, spec_c, out, arch):
+    check_cpp_prefix(cpp_prefix, arch)
+
     def lt(p, shape=None):
         a = np.fromfile(p, dtype=np.float32)
         return a.reshape(shape) if shape else a
@@ -261,6 +308,17 @@ SPECS = {
         [("local_points", (1, 518, 518, 3)), ("depth", (1, 518, 518))],
         [("local_points", (1, 518, 518, 3)), ("depth", (1, 518, 518))],
         "local_points", "local_points"),
+    # moge3: moge2's contract PLUS the normal head. The normal parity panel is
+    # valid because spy_torch_moge3.py masks its `normal` dump exactly the way
+    # the C++ CLI does (zeros outside the mask) — the raw official
+    # `apply_mask=False` output is NOT masked, so comparing that against
+    # `.normal.bin` would score deliberate zeros against real unit vectors.
+    "moge3": (
+        [("local_points", (1, 518, 518, 3)), ("depth", (1, 518, 518)),
+         ("normal", (1, 518, 518, 3))],
+        [("local_points", (1, 518, 518, 3)), ("depth", (1, 518, 518)),
+         ("normal", (1, 518, 518, 3))],
+        "local_points", "local_points"),
 }
 
 
@@ -268,10 +326,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--arch", required=True,
                     choices=["vggt_omega", "pi3", "pi3x", "vggt",
-                             "mapanything", "dust3r", "pi4", "moge2"],
+                             "mapanything", "dust3r", "pi4", "moge2", "moge3"],
                     help="results/charts directory stem (vggt = vggt-1b; "
                              "vggt_omega = the 512 flagship, gates at 512; "
-                             "dust3r runs at 512; moge2 is monocular S=1)")
+                             "dust3r runs at 512; moge2/moge3 are monocular "
+                             "S=1)")
     ap.add_argument("--results", default="")
     ap.add_argument("--out", default="")
     ap.add_argument("--gate-log", default="",

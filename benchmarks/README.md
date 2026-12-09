@@ -114,6 +114,8 @@ Source table: [charts/fleet/fleet_summary.md](charts/fleet/fleet_summary.md)
 | [mapanything](charts/mapanything/mapanything_report.md) | ![lat](charts/mapanything/e2e_latency_bar.png) | ![hm](charts/mapanything/pose_error_heatmap.png) | ![qp](charts/mapanything/quant_pareto_3d.png) | ![ps](charts/mapanything/parity_scatter.png) | ![rc](charts/mapanything/recon_depth_comparison.png) |
 | [dust3r](charts/dust3r/dust3r_report.md) | ![lat](charts/dust3r/e2e_latency_bar.png) | ![hm](charts/dust3r/pose_error_heatmap.png) | ![qp](charts/dust3r/quant_pareto_3d.png) | ![ps](charts/dust3r/parity_scatter.png) | ![rc](charts/dust3r/recon_depth_comparison.png) |
 | [pi4](charts/pi4/pi4_report.md) | ![lat](charts/pi4/e2e_latency_bar.png) | ![hm](charts/pi4/pose_error_heatmap.png) | ![qp](charts/pi4/quant_pareto_3d.png) | ![ps](charts/pi4/parity_scatter.png) | ![rc](charts/pi4/recon_depth_comparison.png) |
+| [moge2](charts/moge2/moge2_report.md) | ![lat](charts/moge2/e2e_latency_bar.png) | ![hm](charts/moge2/pose_error_heatmap.png) | ![qp](charts/moge2/quant_pareto_3d.png) | ![ps](charts/moge2/parity_scatter.png) | ![rc](charts/moge2/recon_depth_comparison.png) |
+| [moge3](charts/moge3/moge3_report.md) | ![lat](charts/moge3/e2e_latency_bar.png) | ![hm](charts/moge3/pose_error_heatmap.png) | ![qp](charts/moge3/quant_pareto_3d.png) | ![ps](charts/moge3/parity_scatter.png) | ![rc](charts/moge3/recon_depth_comparison.png) |
 
 Each linked report contains: the gate matrix table, the official-protocol
 two-sided metric table, the courtyard reconstruction figures

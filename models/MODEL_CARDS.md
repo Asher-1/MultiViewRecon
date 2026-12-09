@@ -1079,11 +1079,67 @@ f16 is within 0.1% of torch on every depth / cloud metric
   not a speedup path for either model** (0.85-0.90x), consistent with the
   historical moge2 CPU numbers — the value there is deployment without torch,
   not latency.
-- **NOT yet done** (so this card is not a finished integration by the repo's
-  own five-piece standard): the official MoGe harness
-  (`scripts/bench_moge_official.py`) and the real-scene reconstruction
-  comparison have not been run for moge3, and no report/charts exist under
-  `benchmarks/charts/moge3/`.
+- **Official MoGe harness** (`scripts/bench_moge_official.py --arch moge3`,
+  2026-12-09): the **moge3** suite (`--mg moge3`) over
+  `configs/eval/moge3.json` — 8 of its 9 benchmarks, 5462 images (Synth4K has
+  no local `data/eval/Synth4K`; both sides see the same 8 sets, so this is a
+  data gap and not a protocol difference). Both sides run the official
+  `moge/scripts/eval_baseline.py` at `resolution_level=9` (3600 base tokens —
+  `num_tokens_range` 1200..3600, identical to moge-2-vitl), the official
+  `round()` patch grid, `apply_mask=False`, and **`refine_steps=0` on the torch
+  side** so the reference is the model the GGUF actually implements. Results
+  (CUDA, both shipped tiers; the q8_0 arm re-runs only the cpp side and merges
+  against the unchanged `torch_full.json`, since the torch reference is
+  quant-independent):
+
+| tier | rows | median \|Δ\| | p95 \|Δ\| | worst \|Δ\| | rows > 1e-2 |
+|---|---|---|---|---|---|
+| f16 | 141 | 7.18e-5 | 8.16e-3 | 0.06500 (Sintel `fov_x` deviation) | **6** |
+| q8_0 | 141 | 1.05e-4 | 2.69e-2 | 0.10878 (Spring `fov_x` deviation) | **15** |
+
+  **Every f16 row over 1e-2 is `fov_x`** (3 deviation + 3 mae) — the same
+  chaotic-metric family moge2 shows, where the host-side focal/shift solve
+  amplifies input noise. At q8_0, 14 of 15 are `fov_x`; the one exception is
+  `KITTI / depth_metric / delta1` (torch 0.56495, cpp f16 0.56217, cpp q8_0
+  0.54951), which degrades monotonically and is consistent with the
+  global-`metric_scale` amplification of RESULTS §12.7 — a mechanism-consistent
+  reading, not a proven root cause (no per-sample diagnostic was run for
+  moge3). moge2's own q8_0 full run measured median 1.40e-4 / max 0.12514 / 19
+  rows over 1e-2, so moge3's q8_0 tier is in the same band and marginally
+  tighter. A `--subset 20` smoke run also flagged one
+  `iBims-1 depth_metric delta1` row at -0.0174 that did NOT survive the full
+  run, i.e. it was subset noise.
+- **The normal head cannot be covered by the official harness, by construction.**
+  The `normal` metric group needs `pred['normal']` AND `gt['normal']`; no entry
+  in `configs/eval/moge3.json` sets a `normal` GT filename, and the official
+  torch baseline never returns `pred['normal']` either. Adding it would mean
+  editing the upstream submodule. Normal parity is therefore established by the
+  gate matrix above and by the reconstruction comparison below — not by the
+  official metric table.
+- **Real-scene reconstruction** (`scripts/compare_reconstruction_moge.py
+  --arch moge3`): 5 configurations — teaser 518, NYUv2 518 square, NYUv2
+  native 624x464, ETH3D native 2048x1365, KITTI native 1242x375 — each with
+  depth / mask / point-cloud / **normal** figures plus a metrics table. f16
+  depth med_rel 0.00005-0.00300 and normal med_rel 0.00044-0.00263 (normal
+  cosine >= 0.999997); q8_0 depth 0.00042-0.03064 and normal 0.00219-0.00933
+  (cosine >= 0.999970). The teaser q8_0 cell (depth 0.0306) is the same
+  `metric_scale`-amplified input-dependent effect documented for moge2 in
+  RESULTS §12.7, at a smaller magnitude than moge2's 0.0727.
+- **Charts + report**: `benchmarks/charts/moge3/` (4 statistical charts, 20
+  reconstruction figures, `moge3_report.md` assembled by
+  `scripts/gen_moge3_report.py`).
+- **Interpreter note**: the moge3 reference needs `flex_gemm` (Triton), because
+  `moge/model/v3.py` imports it at MODULE scope even at `refine_steps=0`. No
+  interpreter here has CUDA torch + `utils3d_moge` + `flex_gemm` together, so
+  `scripts/moge_env.py` resolves one and symlinks the pure-python
+  `utils3d_moge` / `pipeline` packages into a shim dir. Both sides of a run use
+  the SAME interpreter, so `compute_metrics` executes identical code on both
+  arms. The v3 path therefore runs under torch 2.7.1+cu126 while moge2's runs
+  under torch 2.6.0+cu124 — a cross-version difference that measured 2.8e-8 max
+  on a shared subset in an earlier session.
+- **Still NOT done**: Stage B/C (the `Sparse3DUNet` refiner). See
+  [`MoGe-3_EVALUATION.md`](../MoGe-3_EVALUATION.md) §8 for the five items that
+  gate it.
 
 ## 4. Quantization formats and the gate
 

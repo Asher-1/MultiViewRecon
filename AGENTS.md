@@ -956,6 +956,26 @@ all of the above ─────────────────────
     `0.050 * scale`, two orders of magnitude too loose to ever catch a
     regression.
 
+52. **A shared /tmp output prefix turns a "regenerated" chart into a lie —
+    verify the dump's PROVENANCE, not its shape** (moge3, 2026-12-09).
+    `e2e_gate_matrix.sh` writes EVERY cell to the SAME `/tmp/gate_matrix/out`
+    prefix, so a path that held moge2 f16 CUDA an hour ago holds whatever the
+    last cell wrote. Regenerating moge2's parity scatter from it produced
+    local_points corr 0.97108 and depth corr **-0.44055** — a figure that
+    reads as a catastrophic regression and is really a moge3 q8_0 Vulkan dump
+    scored against moge2's torch reference. The decisive detail: the two dumps
+    are the SAME SIZE (both 1x518x518x3), so `np.fromfile().reshape` raises
+    nothing and every downstream size assertion passes. Fix:
+    `plot_charts_model.py::check_cpp_prefix` reads the CLI's own
+    `<prefix>.meta.json` and refuses a dump whose gguf stem is not this arch,
+    or whose quant is not the f16 the scatter's title asserts (a backend
+    mismatch only warns, since the panels stay meaningful). Generalize: when
+    several producers share one scratch path, the consumer must validate
+    provenance — which model, which tier — because size and dtype are not
+    identity. Corollary: after a bad regeneration, `git restore <chart>`
+    immediately; the wrong figure is otherwise one `git add -A` away from
+    being committed as a measured result.
+
 |---|---|---|---|---|---|
 | vggt-omega | 9/9 (2026-11-28, f16/q8_0/q6_K x 3 backends on the teaser frames; q8_0 CPU depth 0.01707 FAIL -> 0.00544 after the CPU encoder dequant staging, thresholds untouched, pitfall #45; q6_K CPU depth 0.02623 < 0.035) + 256-text (cos 1.0); f32 GGUF retired 11-28 | ✅ 130 sets (2026-11-27: AUC@5 78.31 vs official 79.53; 13-set 512/416/256-text matrix re-run, `results/eval_eth3d_matrix.md`) | — (no paper protocol) | ✅ (2026-11-27) | CUDA q8_0 0.88x (strong official baseline; shared desktop load) |
 | vggt-1b | 6/6 (f16/q8_0 x 3 backends, 2026-11-28; q8_0 CPU depth 0.01852 vs thr 0.022 = the tightest fleet margin) (+points output); q5_K retired 11-28 (best pointmaps/ATE by 0.02%/6% over f16, worst depth/AUC@5/rotation); q6_K removed 10-01 | ✅ 130 sets (518x336 since 2026-11-27; the 09-20 f16 table was 512x336) | — | ✅ (2026-11-27) | CUDA q8_0 1.63x / Vulkan 1.46x |

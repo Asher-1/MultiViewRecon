@@ -30,6 +30,31 @@
 > Stages B and C below remain UNSTARTED, and the five open questions in §8 that
 > concern the refiner still have to be answered before either begins.
 
+> **SECOND STATUS UPDATE (2026-12-09): the five-piece suite is now COMPLETE for
+> Stage A.** The three missing pieces above are done:
+>
+> - **Official MoGe harness** (`--arch moge3`, `--mg moge3`,
+>   `configs/eval/moge3.json`, 8 of 9 benchmarks / 5462 images — Synth4K has no
+>   local data): 141 metric rows, median |Δ| 7.18e-5, p95 8.16e-3, worst
+>   0.06500, and **all 6 rows over 1e-2 are `fov_x`**, the same chaotic-metric
+>   family moge2 shows.
+> - **Real-scene reconstruction**: 5 geometries x 4 figures including the new
+>   normal map; f16 normal cosine >= 0.999997.
+> - **Charts + report**: `benchmarks/charts/moge3/` +
+>   `scripts/gen_moge3_report.py`.
+>
+> Two things this evaluation did not anticipate, both now recorded in
+> RESULTS.md §14: the reference interpreter problem (v3 imports `flex_gemm` at
+> MODULE scope even at `refine_steps=0`, and no interpreter here has CUDA
+> torch + `utils3d_moge` + `flex_gemm` — `scripts/moge_env.py` shims the
+> pure-python gap), and the fact that the **`normal` metric group is
+> structurally unusable in the official harness** (no benchmark in `moge3.json`
+> ships a GT normal map, and the official torch baseline never returns
+> `pred['normal']`), so normal parity rests on the gate matrix and the
+> reconstruction comparison instead.
+>
+> Stages B and C remain UNSTARTED; §8's refiner questions still gate them.
+
 Date: 2026-12-08. Scope: decide whether and how to add
 `Ruicheng/moge-3-vitl` / `Ruicheng/moge-3-vitg` to the registry. This document
 changes no code; it records what the upstream actually does, what the existing

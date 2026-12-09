@@ -1410,3 +1410,154 @@ which needs a new ggml op and is not attempted in this round.
 `verify_ggml_patch_stack.sh` replays 0001-0007 from HEAD byte-identically
 (`RESULT: PASS`), and neither 0006 nor 0007 changes any earlier patch's
 per-patch reverse-check status (measured before/after on a temp worktree).
+
+---
+
+## 14. 2026-12-09 — MoGe-3 completes the five-piece suite
+
+Stage A (`refine_steps=0`) shipped on 2026-12-08 with the gate matrix green but
+only two of the five pieces. This round adds the official-protocol bench, the
+real-scene reconstruction comparison and the charts/report, and fixes two
+tooling defects found on the way.
+
+### 14.1 Official MoGe harness (`--mg moge3`, 8 benchmarks, 5462 images, two-sided)
+
+`scripts/bench_moge_official.py --arch moge3 --side both`, f16 CUDA. Both arms
+run the official `moge/scripts/eval_baseline.py` at `resolution_level=9`
+(3600 base tokens — `num_tokens_range` 1200..3600, identical to moge-2-vitl),
+the official `round()` patch grid, `apply_mask=False`, and **`refine_steps=0`
+on the torch side** so the reference is the model the GGUF actually implements.
+
+| | rows | median \|Δ\| | p95 \|Δ\| | worst \|Δ\| | rows > 1e-2 |
+|---|---|---|---|---|---|
+| moge3 f16 CUDA | 141 | 7.18e-5 | 8.16e-3 | 0.06500 | **6** |
+| moge3 q8_0 CUDA | 141 | 1.05e-4 | 2.69e-2 | 0.10878 | **15** |
+
+The q8_0 arm re-runs ONLY the cpp side and merges against the unchanged
+`torch_full.json` — the torch reference is quant-independent, so re-running it
+would only burn GPU time. moge2's own q8_0 full run measured median 1.40e-4 /
+max 0.12514 / 19 rows over 1e-2, so moge3's q8_0 tier is in the same band and
+marginally tighter.
+
+All six f16 rows over 1e-2 are `fov_x` (3 deviation + 3 mae), worst at
+Sintel / deviation (torch 3.79429 vs cpp 3.72930). That is the same
+chaotic-metric family moge2 shows (§12.4): the host-side focal/shift solve
+amplifies input noise, so a tiny point-map difference moves the recovered FOV.
+At q8_0, 14 of the 15 rows over 1e-2 are `fov_x`; the **one exception** is
+`KITTI / depth_metric / delta1` (torch 0.56495, cpp f16 0.56217, cpp q8_0
+0.54951), which degrades monotonically f16 -> q8_0 and is consistent with the
+global-`metric_scale` amplification documented for moge2 in §12.7 — a single
+unnormalized scalar whose relative error transfers 1:1 into every pixel. No
+per-sample diagnostic was run for moge3 (moge2's was
+`scripts/diag_moge2_teaser.py`), so this is a mechanism-consistent reading, not
+a proven root cause. The `--subset 20` smoke had also flagged one
+`iBims-1 depth_metric delta1` row at -0.0174 that does **not** reproduce on the
+full run, i.e. it was subset noise — a good argument for not calibrating on a
+smoke run.
+
+`configs/eval/moge3.json` lists 9 benchmarks. Synth4K (3840x2160) has no local
+`data/eval/Synth4K`, so the run covers the other 8. Both arms see exactly the
+same 8 sets, so this is a data gap and not a protocol difference; the driver
+records it in `config_<tag>.skipped.txt`.
+
+**The `normal` metric group is structurally unusable here.** `compute_metrics`
+needs `pred['normal']` AND `gt['normal']`; no entry in `moge3.json` sets a
+`normal` GT filename, and the official torch baseline never returns
+`pred['normal']` either. Supplying either would mean editing the upstream
+submodule. Normal parity is therefore established by the gate matrix and the
+reconstruction comparison, not by the official table.
+
+### 14.2 The reference interpreter: `flex_gemm` at module scope
+
+`moge/model/v3.py` imports `flex_gemm` (Triton) at MODULE scope through
+`moge/model/modules/sparse_unet.py` — even at `refine_steps=0`, where the
+refiner is never built and no Triton kernel runs. No interpreter on this
+machine has CUDA torch + `utils3d_moge` + `flex_gemm` together:
+
+| interpreter | torch | cuda | utils3d_moge | flex_gemm |
+|---|---|---|---|---|
+| `~/.venvs/moge-cuda` | 2.6.0+cu124 | yes | yes | no |
+| `~/anaconda3/envs/python3.13` | 2.7.1+cu126 | yes | no | yes |
+| `/usr/bin/python3` | (cpu) | no | yes | no |
+
+`scripts/moge_env.py` resolves one interpreter for BOTH arms and symlinks the
+missing pure-python packages into a shim dir. Symlinking the package ALONE is
+load-bearing: prepending the donor's whole site-packages shadows the target's
+own `torch` and the import dies with *"PyTorch has loaded the `torch/_C` folder
+of the PyTorch repository rather than the C extensions"*. Using a single
+interpreter for both arms is deliberate — `compute_metrics` then executes
+identical code on both sides, so a torch-version difference cannot masquerade
+as a model difference. The v3 path runs under torch 2.7.1+cu126 while moge2's
+runs under 2.6.0+cu124; a cross-version comparison on a shared subset measured
+2.8e-8 max in an earlier session.
+
+### 14.3 Reconstruction across five geometries (CUDA)
+
+`compare_reconstruction_moge.py --arch moge3`, five configurations, four
+figures each (depth / mask / point cloud / **normal**).
+
+| geometry | f16 depth med_rel | f16 normal med_rel | f16 normal cos | q8_0 depth med_rel | q8_0 normal cos |
+|---|---|---|---|---|---|
+| NYUv2 518 square | 0.00005 | 0.00044 | 1.000000 | 0.00042 | 0.999995 |
+| teaser 518 | 0.00038 | 0.00085 | 1.000000 | 0.03064 | 0.999991 |
+| NYUv2 native 624x464 | 0.00161 | 0.00082 | 1.000000 | 0.00139 | 0.999996 |
+| ETH3D native 2048x1365 | 0.00300 | 0.00113 | 0.999999 | 0.00817 | 0.999996 |
+| KITTI native 1242x375 | 0.00058 | 0.00263 | 0.999997 | 0.00237 | 0.999970 |
+
+Normal metrics are computed **only where both masks are valid**: torch leaves
+`normal` unmasked at `apply_mask=False` (the `torch.where` lives inside the
+`apply_mask` branch) while the C++ CLI writes zeros outside the mask, so a
+full-frame comparison would score a serialization choice rather than the
+model. The teaser q8_0 cell (depth 0.0306) is the same `metric_scale`-amplified
+input-dependent effect documented for moge2 in §12.7, at a smaller magnitude
+than moge2's 0.0727.
+
+### 14.4 Speed (518x518 S=1, P50)
+
+Same-session pairs only; CUDA/Vulkan warmup 3 / repeats 10, CPU warmup 1 /
+repeats 3.
+
+| backend | model | cpp f16 | cpp q8_0 | torch | f16 | q8_0 |
+|---|---|---|---|---|---|---|
+| CUDA | moge2 (control) | 32.7 | 30.1 | 38.03 | 1.16x | 1.26x |
+| CUDA | **moge3** | **38.0** | **35.4** | **39.95** | **1.05x** | **1.13x** |
+| Vulkan | moge2 (control) | 74.9 | 74.5 | — | — | — |
+| Vulkan | **moge3** | **89.5** | **88.2** | — | — | — |
+| CPU | **moge3** | **2630.4** | **2627.2** | **2348.41** | **0.89x** | **0.89x** |
+
+The normal head costs the cpp side more than it costs torch: +5.3 ms in cpp
+(32.7 → 38.0) against +1.92 ms in torch (38.03 → 39.95), i.e. the cpp ConvStack
+head is ~2.8x the torch head's cost. That is why moge3's CUDA ratio trails
+moge2's, and it is a straightforward optimization target. CPU is not a
+speedup path for either model.
+
+moge2's headline **1.42x / 1.55x** is from its own session against a 45.52 ms
+torch arm; this session's moge2 control measures 1.16x / 1.26x. Only
+same-session ratios are comparable, so the report quotes this session's pair.
+
+### 14.5 Two tooling defects found while closing the suite
+
+**A shared `/tmp` prefix made a regenerated chart a lie.**
+`e2e_gate_matrix.sh` writes EVERY cell to the SAME `/tmp/gate_matrix/out`
+prefix. Regenerating moge2's parity scatter from that path produced
+local_points corr 0.97108 and depth corr **-0.44055** — because the prefix had
+been overwritten by a moge3 q8_0 Vulkan cell. The two dumps are the same size
+(both 1x518x518x3), so `np.fromfile().reshape` raised nothing and every
+downstream assertion passed. `plot_charts_model.py::check_cpp_prefix()` now
+reads the CLI's own `<prefix>.meta.json` and refuses a dump whose gguf stem is
+not this arch, or whose quant is not the f16 the title asserts. The bad
+regeneration was reverted with `git restore`; `benchmarks/charts/moge2/` is
+clean. Recorded as AGENTS.md pitfall #52.
+
+**A relative `--gguf` killed a 20-minute run in 2 seconds.** The harness runs
+with `cwd=third_party/moge-src`, so `--gguf models/gguf/moge3-q8_0.gguf`
+resolved against the SUBMODULE and `vggt-cli --serve` exited with an empty
+response — an error that names no path. The driver now absolutizes
+`--pretrained` / `--gguf` / `--cli` / `--out-dir` before handing them to a
+child process.
+
+### 14.6 What is still open
+
+Stage B/C — the `Sparse3DUNet` depth refiner — is not started. The five items
+that gate it are in `MoGe-3_EVALUATION.md` §8; the two that Stage A resolved
+(the checkpoint layout and the z-domain cap) are marked there.

@@ -2,6 +2,81 @@
 
 All notable changes to MultiViewRecon will be documented in this file.
 
+## [Unreleased] — MoGe-3 completes the five-piece suite; a chart-provenance guard (2026-12-09)
+
+### Added
+- **Official MoGe harness for moge3.** `scripts/bench_moge_official.py` grows
+  `--arch {moge2,moge3}`, which selects the metric suite, the benchmark config
+  and the torch baseline version/refine_steps TOGETHER — they are one protocol,
+  not three independent knobs. moge3 runs `--mg moge3` +
+  `configs/eval/moge3.json` + `--version v3 --refine_steps 0`. Benchmarks with
+  no local `data/eval/<name>` are skipped with a warning and recorded in a
+  `config_<tag>.skipped.txt` sidecar; naming one explicitly via `--benchmarks`
+  is an error instead, so a typo can never silently shrink a run. moge2's
+  invocation is unchanged.
+- **`scripts/moge_env.py`.** Resolves ONE interpreter + PYTHONPATH for both
+  sides of an official run. The v3 path needs `flex_gemm` (Triton) because
+  `moge/model/v3.py` imports it at MODULE scope even at `refine_steps=0`, and
+  no interpreter here has CUDA torch + `utils3d_moge` + `flex_gemm` together.
+  The pure-python `utils3d_moge` / `pipeline` packages are symlinked ALONE into
+  a shim dir — prepending the donor's whole site-packages shadows the target's
+  own `torch` and dies with "PyTorch has loaded the `torch/_C` folder ... rather
+  than the C extensions". The harness's real import chain is then probed and
+  any further pure-python gap shimmed, so a missing dependency surfaces once
+  instead of once per bench attempt. `flex_gemm`, `torch`, `numpy` and friends
+  are on a never-shim list.
+- **`scripts/gen_moge3_report.py`.** A separate generator rather than a flag on
+  `gen_moge2_report.py`: moge2's generator carries three moge2-only
+  investigations (the `fov_x` solver root cause, the teaser `metric_scale`
+  decomposition, the scale-head quantization probe) that have no moge3
+  counterpart and would read as fabricated under a moge3 heading.
+- **Normal-map figures and metrics** in `compare_reconstruction_moge.py`
+  (`--arch moge3`): a `recon_normal_comparison*.png` per configuration plus
+  `normal med_rel` / `normal cos` columns, both restricted to pixels valid on
+  BOTH sides — torch leaves `normal` unmasked at `apply_mask=False` while the
+  C++ CLI writes zeros outside the mask, so a full-frame comparison would score
+  a serialization choice rather than the model.
+- **`bench_torch_moge3.py --device cpu`**, so a CPU-vs-CPU ratio can be
+  computed; the CUDA sync is now guarded, since a CPU run has no CUDA stream to
+  wait on.
+
+### Fixed
+- **`plot_charts_model.py` could chart the wrong model.** `e2e_gate_matrix.sh`
+  writes every cell to the SAME `/tmp/gate_matrix/out` prefix, so a stale path
+  silently produced a parity scatter of whatever the last cell wrote —
+  regenerating moge2's chart that way gave local_points corr 0.97108 and depth
+  corr **-0.44055** from a moge3 q8_0 Vulkan dump. The dump sizes matched (both
+  1x518x518x3), so `reshape` raised nothing. `check_cpp_prefix()` now reads the
+  CLI's own `<prefix>.meta.json` and refuses a dump whose gguf stem is not this
+  arch, or whose quant is not the f16 the title asserts. See AGENTS.md pitfall
+  #52.
+- **A malformed markdown header** in the moge3 reconstruction tables: appending
+  the normal columns with `header[:-1] + " normal ..."` fused `mask px` and
+  `normal med_rel` into one column.
+
+### Verified
+- **Official MoGe harness, moge3 f16 CUDA**: 141 metric rows over 8 benchmarks
+  / 5462 images, median |delta| 7.18e-5, p95 8.16e-3, worst 0.06500 (Sintel
+  `fov_x` deviation). **All 6 rows over 1e-2 are `fov_x`** (3 deviation + 3
+  mae) — the same chaotic-metric family as moge2.
+- **Real-scene reconstruction**: 5 configurations x 4 figures. f16 depth
+  med_rel 0.00005-0.00300, normal med_rel 0.00044-0.00263, normal cosine
+  >= 0.999997.
+- **Same-session CPU pair** for moge3: torch 2348.41 ms vs cpp 2630.4 / 2627.2
+  ms -> 0.89x / 0.89x. CPU is not a speedup path, consistent with moge2.
+- moge2's committed `parity_scatter.png` was restored after the bad
+  regeneration; `git status` on `benchmarks/charts/moge2/` is clean.
+
+### Still open
+- Synth4K (the 9th benchmark in `configs/eval/moge3.json`) has no local
+  `data/eval/Synth4K`, so the run covers the other 8. Both sides see the same
+  sets, so this is a data gap and not a protocol difference.
+- The `normal` metric group is structurally unusable in the official harness:
+  no benchmark in `moge3.json` ships a GT normal map, and the official torch
+  baseline never returns `pred['normal']`.
+- Stage B/C (the `Sparse3DUNet` refiner) is still not started — see
+  `MoGe-3_EVALUATION.md` §8.
+
 ## [Unreleased] — MoGe-3 Stage A: the normal head ships, the refiner does not (2026-12-08)
 
 ### Added
