@@ -205,6 +205,8 @@ int main(int argc, char** argv) {
     std::string resize_mode = "balanced";  // official default ("balanced"|"max_size")
     int repeats = 1, warmup = 0, cpu_threads = 0;
     bool timing = false;
+    bool cuda_tf32 = false;   // opt back into TF32 tensor-core F32 GEMMs
+bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
     RuntimeOptions ropts;
 
     for (int i = 1; i < argc; i++) {
@@ -240,11 +242,16 @@ int main(int argc, char** argv) {
         else if (a == "--query-frame")
             ropts.query_frame = std::stoi(next("--query-frame"));
         else if (a == "--f32-accuracy") {
-            // parity mode: exact-F32 attention + no TF32 (CUDA); the flash
-            // K/V F16 conversion otherwise seeds chaotic drift on quantized
-            // tiers through deep decoder stacks (pi4 teaser q8_0 case).
+            // parity mode: exact-F32 attention on CUDA; the flash K/V F16
+            // conversion otherwise seeds chaotic drift on quantized tiers
+            // through deep decoder stacks (pi4 teaser q8_0 case). Costs
+            // ~1.65x latency (moge3 p50 45.5 -> 74.1 ms), so it stays
+            // opt-in. TF32 is a separate knob and is already off by
+            // default (see --cuda-tf32).
             ropts.f32_accuracy = true;
         }
+        else if (a == "--cuda-tf32") cuda_tf32 = true;
+        else if (a == "--vk-coopmat2") vk_coopmat2 = true;
         else if (a == "--threads") cpu_threads = std::stoi(next("--threads"));
         else if (a == "--repeats") repeats = std::stoi(next("--repeats"));
         else if (a == "--warmup") warmup = std::stoi(next("--warmup"));
@@ -256,8 +263,8 @@ int main(int argc, char** argv) {
                     "                [--image-size 512] [--resize-mode balanced|max_size] "
                     "[--out-prefix p] "
                     "[--timing] [--warmup n] [--repeats n] [--threads n]\n"
-                    "                [--f32-accuracy] [--f16-act] [--tracking] [--query-frame n] "
-                    "[--out-size h w] [--bin-list list.txt] [--serve] "
+                    "                [--f32-accuracy] [--cuda-tf32] [--vk-coopmat2] [--f16-act] [--tracking] "
+                    "[--query-frame n] [--out-size h w] [--bin-list list.txt] [--serve] "
                     "[--dump-dir d] [--dot graph.dot]\n");
             return 0;
         }
@@ -274,14 +281,17 @@ int main(int argc, char** argv) {
     }
 
     const double t0 = steady_ms();
-    // The backend accuracy profiles (exact-F32 cuBLAS instead of TF32, the
-    // Vulkan fp16/coopmat shader disable) follow --f32-accuracy exactly like
-    // the graph-level flag: the default binary keeps the TF32 / Vulkan fp16
-    // paths every published latency table and gate threshold was measured on.
+    // TF32 tensor-core F32 GEMMs are off by default: perf-neutral on this
+    // model set and 1.2-2.9x better against the CPU floor on the gate
+    // metrics (see BackendOptions::cuda_tf32). --cuda-tf32 opts back in for
+    // A/B runs. The Vulkan fp16/coopmat shader disable still follows
+    // --f32-accuracy; --vk-coopmat2 re-enables the (slower AND less accurate)
+    // NV_coopmat2 path for control arms.
     BackendOptions bopts;
     bopts.device = "auto";
     bopts.cpu_threads = cpu_threads;
-    bopts.cuda_f32_accuracy = ropts.f32_accuracy;
+    bopts.cuda_tf32 = cuda_tf32;
+    bopts.vk_coopmat2 = vk_coopmat2;
     bopts.vulkan_f32_accuracy = ropts.f32_accuracy;
     Backend be = init_backend(bopts);
     log_info("backend: %s", be.name.c_str());
@@ -342,6 +352,31 @@ int main(int argc, char** argv) {
                 dump(sc, ".scale.bin");
             }
             if (!o.normal.empty()) dump(o.normal, ".normal.bin");
+            // MoGe-3 refiner (Stage B): per-step logz in / residual / refined
+            // at the POINTS-HEAD resolution, which is where the refiner lives
+            // (592x592 on the 518x518 gate frame, not the 518x518 output).
+            // The gate's refiner-only rows read exactly these names; with
+            // refiner_steps == 0 nothing is written, so the Stage-A contract
+            // is byte-identical.
+            if (o.refiner_steps > 0 && o.refiner_h > 0 && o.refiner_w > 0) {
+                const size_t per = (size_t)S * o.refiner_h * o.refiner_w;
+                auto slice = [&](const std::vector<float>& v, int k) {
+                    std::vector<float> s;
+                    const size_t lo = (size_t)k * per;
+                    if (v.size() < lo + per) return s;
+                    s.assign(v.begin() + lo, v.begin() + lo + per);
+                    return s;
+                };
+                for (int k = 0; k < o.refiner_steps; k++) {
+                    const std::string tag = std::to_string(k + 1);
+                    auto in = slice(o.refiner_logz_in, k);
+                    auto res = slice(o.refiner_out_logz, k);
+                    auto ref = slice(o.refiner_logz_refined, k);
+                    if (!in.empty()) dump(in, ".logz_in_step" + tag + ".bin");
+                    if (!res.empty()) dump(res, ".out_logz_step" + tag + ".bin");
+                    if (!ref.empty()) dump(ref, ".logz_refined_step" + tag + ".bin");
+                }
+            }
         } else if (model->meta.architecture == "dust3r") {
             // pair-wise family (M5): the model has NO pose head (dust3r's
             // poses come from the out-of-network global-alignment optimizer,
@@ -607,11 +642,11 @@ int main(int argc, char** argv) {
                 : (is_pi3 ? "S,16" : "S,9");
         fprintf(f,
                 "{\"backend\":\"%s\",\"model\":\"%s\",\"S\":%d,\"H\":%d,"
-                "\"W\":%d,\"image_size\":%d,"
+                "\"W\":%d,\"image_size\":%d,\"refine_steps\":%d,"
                 "\"layout\":{\"pose\":\"%s\",\"depth\":\"S,%d,%d\","
                 "\"pts\":\"S,%d,%d,3\"},\"timing_ms\":{%s}}\n",
                 be.name.c_str(), model_path.c_str(), S, H, W, image_size,
-                pose_layout, oH, oW, oH, oW, tj.c_str());
+                out.refiner_steps, pose_layout, oH, oW, oH, oW, tj.c_str());
         fclose(f);
     }
     return 0;

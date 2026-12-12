@@ -26,10 +26,10 @@ index 8f9e8a5..4da0da0 100644
  }
  #endif
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index 0774ac0..b5a5af0 100644
+index 0f0c53f..f942bf7 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
-@@ -41,6 +41,7 @@
+@@ -42,6 +42,7 @@
  #include "ggml-cuda/pool2d.cuh"
  #include "ggml-cuda/pool1d.cuh"
  #include "ggml-cuda/quantize.cuh"
@@ -37,7 +37,7 @@ index 0774ac0..b5a5af0 100644
  #include "ggml-cuda/rope.cuh"
  #include "ggml-cuda/roll.cuh"
  #include "ggml-cuda/scale.cuh"
-@@ -2102,6 +2103,11 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+@@ -2229,6 +2230,11 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
                      ggml_cuda_submconv_tc(ctx, dst);
                      break;
                  }
@@ -49,39 +49,6 @@ index 0774ac0..b5a5af0 100644
                  return false;
              }
          case GGML_OP_ARGMAX:
-@@ -5222,14 +5228,30 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
-                 // mapggml: the tagged fused submconv kernels are
-                 // supported (x F16 {Ci,N}, idx I32 {N*27}, w F32 {27*Ci,Co};
-                 // the tc variant takes x F16 {Ci,N+1} with a sentinel zero
--                // row and w F16)
-+                // row and w F16). patch 0003: the tc node may carry an
-+                // optional src[3] F32 bias, and the fused refiner pool node
-+                // (x F16/F32 {C,cap+1}, 8 x I32 {n_out} index inputs) is
-+                // supported too.
-                 ggml_custom_op_params p;
-                 memcpy(&p, op->op_params, sizeof(p));
-                 if (p.fun == ggml_cuda_submconv_tc_fun) {
-                     return op->type == GGML_TYPE_F32 &&
-                            op->src[0] != nullptr && op->src[0]->type == GGML_TYPE_F16 &&
-                            op->src[1] != nullptr && op->src[1]->type == GGML_TYPE_I32 &&
--                           op->src[2] != nullptr && op->src[2]->type == GGML_TYPE_F16;
-+                           op->src[2] != nullptr && op->src[2]->type == GGML_TYPE_F16 &&
-+                           (op->src[3] == nullptr || op->src[3]->type == GGML_TYPE_F32);
-+                }
-+                if (p.fun == ggml_cuda_refiner_pool_fun) {
-+                    if (op->type != GGML_TYPE_F32 || op->src[0] == nullptr ||
-+                        (op->src[0]->type != GGML_TYPE_F16 && op->src[0]->type != GGML_TYPE_F32)) {
-+                        return false;
-+                    }
-+                    for (int i = 1; i < 9; i++) {
-+                        if (op->src[i] == nullptr || op->src[i]->type != GGML_TYPE_I32) {
-+                            return false;
-+                        }
-+                    }
-+                    return true;
-                 }
-                 return p.fun == ggml_cuda_submconv_fun &&
-                        op->type == GGML_TYPE_F32 &&
 diff --git a/src/ggml-cuda/refiner_pool.cu b/src/ggml-cuda/refiner_pool.cu
 new file mode 100644
 index 0000000..4f324a4

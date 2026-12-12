@@ -113,11 +113,18 @@ int main(int argc, char** argv) {
                     std::memcmp(r1.pose, r2.pose,
                                 (size_t)S * r1.pose_stride * sizeof(float)) ==
                         0);
+    // A family that legitimately has no depth buffer must FAIL here, not
+    // crash: the old unconditional memcmp dereferenced two NULL pointers
+    // (pi3 leaves VGGTOutputs::depth empty and capi.cpp did not apply the
+    // local_points camera-z fallback that cli.cpp has).
+    const bool depth_present = r1.depth != nullptr && r2.depth != nullptr;
     const bool depth_same =
+        depth_present &&
         std::memcmp(r1.depth, r2.depth,
                     (size_t)S * H * W * sizeof(float)) == 0;
     check(pose_same && depth_same,
-          "multi-run bit-identical (static-input regression)");
+          "multi-run bit-identical (static-input regression)",
+          depth_present ? "" : "depth is NULL");
 
     // ---- image-view path: the SAME pixels as the frames path, re-encoded
     // through the u8 funnel (RGB8) for both views. Global attention makes
@@ -150,7 +157,7 @@ int main(int argc, char** argv) {
     std::memset(&r3, 0, sizeof(r3));
     rc = mapggml_run_images(ctx, views, 2, &r3);
     check(rc == 0, "run_images", rc != 0 ? mapggml_last_error() : "");
-    if (rc == 0 && r1.pose && r3.pose) {
+    if (rc == 0 && r1.pose && r3.pose && r1.depth && r3.depth) {
         // The image-view path re-encodes the SAME source pixels through the
         // u8 funnel and the balanced resize; at the nominal (patch-aligned)
         // resolution the geometry is identical, so the depth fields must
@@ -191,6 +198,7 @@ int main(int argc, char** argv) {
           "arch=" + arch);
     check(r1.depth != nullptr, "depth present");
     const bool finite_depth = [&] {
+        if (!r1.depth) return false;
         for (size_t i = 0; i < (size_t)S * H * W; i++)
             if (!std::isfinite(r1.depth[i])) return false;
         return true;

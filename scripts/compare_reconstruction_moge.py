@@ -257,6 +257,14 @@ def main():
                          "ratios can share benchmarks/charts/<arch>/")
     ap.add_argument("--cli",
                     default=str(CPP / "build-cuda" / "bin" / "vggt-cli"))
+    ap.add_argument("--vulkan-cli",
+                    default=str(CPP / "build-vulkan" / "bin" / "vggt-cli"),
+                    help="second cpp arm, run for the SAME quants, so the "
+                         "Vulkan backend's accuracy is visible in the figure "
+                         "instead of only in the gate matrix. Skipped with a "
+                         "notice when the binary is absent.")
+    ap.add_argument("--no-vulkan", action="store_true",
+                    help="CUDA-only table (the pre-2026-12-10 layout)")
     ap.add_argument("--out-dir", default=None,
                     help="default: benchmarks/charts/<arch>")
     args = ap.parse_args()
@@ -288,6 +296,15 @@ def main():
         cpp_in, cpp_res, cpp_out = image, (args.res, args.res), None
         geometry = f"square {args.res}x{args.res} (S=1)"
 
+    # A second cpp arm on the SAME frames/quants. The gate matrix already
+    # measures Vulkan, but a reader of the figure had no way to see it: the
+    # charts were CUDA-only, so "Vulkan accuracy" was a number in a log rather
+    # than a panel next to the torch reference.
+    vk_cli = None if args.no_vulkan else args.vulkan_cli
+    if vk_cli and not Path(vk_cli).exists():
+        print(f"skip the Vulkan arm: {vk_cli} missing")
+        vk_cli = None
+
     for q in QUANTS:
         gguf = CPP / "models" / "gguf" / (args.arch + "-" + q + ".gguf")
         if not gguf.exists():
@@ -295,6 +312,9 @@ def main():
             continue
         runs[q] = run_cpp(args.cli, str(gguf), cpp_in, cpp_res[0],
                           out_size=cpp_out)
+        if vk_cli:
+            runs[q + " (vulkan)"] = run_cpp(vk_cli, str(gguf), cpp_in,
+                                            cpp_res[0], out_size=cpp_out)
 
     ref = runs["torch"]
     has_normal = ref[4] is not None
@@ -377,7 +397,8 @@ def main():
     md = ["# " + args.arch + " reconstruction comparison", "",
           "- image: `" + args.image + "`",
           "- geometry: " + geometry,
-          "- cli: `" + args.cli + "`",
+          "- cli: `" + args.cli + "`"
+          + ("" if not vk_cli else "\n- cli (vulkan arm): `" + vk_cli + "`"),
           "- torch: official `moge.model."
           + ("v3" if args.arch == "moge3" else "v2")
           + ".MoGeModel` (fp32, apply_mask=False"

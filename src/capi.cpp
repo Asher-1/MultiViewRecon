@@ -95,7 +95,20 @@ void assemble_result(const GGUFModel& model, const VGGTOutputs& o, int S,
         out->pose = dup(o.pose_enc);
         out->pose_stride = 9;
     }
-    out->depth = dup(o.depth);
+    // Depth. The pi3 family (pi3 / pi3x) has NO dedicated depth head — the
+    // contract in capi.h is "camera-frame z of the local points", and
+    // Pi3Impl::run() therefore leaves VGGTOutputs::depth empty. cli.cpp
+    // applies exactly this fallback when it writes .depth.bin; without it
+    // here every host-side depth read saw a NULL pointer (test_capi's
+    // multi-run memcmp crashed inside __memcmp with both operands NULL).
+    if (o.depth.empty() && !o.local_points.empty()) {
+        const size_t n = o.local_points.size() / 3;
+        std::vector<float> dz(n);
+        for (size_t i = 0; i < n; i++) dz[i] = o.local_points[3 * i + 2];
+        out->depth = dup(dz);
+    } else {
+        out->depth = dup(o.depth);
+    }
     // vggt family depth_conf vs pi3/dust3r conf — both land in `conf` with
     // the semantics documented in capi.h
     out->conf = dup(o.depth_conf.empty() ? o.conf : o.depth_conf);
@@ -200,6 +213,9 @@ void* mapggml_load(const char* gguf_path, const mapggml_options* opts) {
         bopts.device = c->opts.device;
         bopts.cpu_threads = c->opts.threads;
         bopts.vulkan_f32_accuracy = c->opts.f32_accuracy != 0;
+        // f32_accuracy = 0 means "no accuracy profile", which also restores
+        // TF32 tensor-core F32 GEMMs. The default (1) leaves them disabled,
+        // matching BackendOptions and the CLI.
         bopts.cuda_f32_accuracy = c->opts.f32_accuracy != 0;
         c->backend = init_backend(bopts);
         c->model = load_gguf(gguf_path);
@@ -281,15 +297,19 @@ int mapggml_run_images(void* ctx, const mapggml_image_view* views,
             set_last_error("image preprocessing failed");
             return -1;
         }
-        {  // DEBUG: solid-color check — first 4 values of each channel plane
+        {  // solid-color sanity: first pixels of each channel plane. Index
+           // every probe through H/W — the row-517 probe used to be hardcoded
+           // and read past the end of `frames` for any image_size < 518.
             const size_t HW = (size_t)H * W;
+            const size_t y_mid = (size_t)(H / 2) * W;
+            const size_t y_last = (size_t)(H - 1) * W;
             char buf[220];
             std::snprintf(
                 buf, sizeof(buf),
-                "DEBUG y0x0=%.4f y1x0=%.4f y100x0=%.4f y517x0=%.4f "
+                "preproc H=%d W=%d y0x0=%.4f y1x0=%.4f ymidx0=%.4f ylastx0=%.4f "
                 "c1y0x0=%.4f c2y0x0=%.4f",
-                frames[0], frames[HW + W], frames[(size_t)100 * W],
-                frames[(size_t)517 * W], frames[HW], frames[2 * HW]);
+                H, W, frames[0], frames[HW + W], frames[y_mid], frames[y_last],
+                frames[HW], frames[2 * HW]);
             log_info("%s", buf);
         }
         return run_common(c, frames, n_views, H, W, steady_ms() - t0, t0,

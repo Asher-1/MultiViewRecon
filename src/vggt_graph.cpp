@@ -44,6 +44,9 @@
 #include <algorithm>
 #include <map>
 #include <vector>
+#include <cerrno>
+#include <cstdio>
+#include <filesystem>
 
 namespace mapggml {
 
@@ -64,6 +67,32 @@ namespace {
 
 constexpr float kEpsLN = 1e-5f;     // torch nn.LayerNorm default (all LNs here)
 constexpr float kFovMin = 0.01f;    // camera activation fov = relu(x) + 0.01
+
+#ifdef MAPGGML_ENABLE_DUMP
+// Every stage dump goes through this helper. The old sites called fopen()
+// directly, which made a missing dump directory indistinguishable from a
+// real result: fopen returns NULL, most sites logged "dumped" anyway and two
+// of them dereferenced the NULL FILE*. The directory is created here and
+// only a write that actually landed on disk is reported as dumped.
+bool dump_write(const std::string& path, const void* data, size_t nbytes) {
+    std::error_code ec;
+    const std::filesystem::path parent =
+        std::filesystem::path(path).parent_path();
+    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+    FILE* fp = fopen(path.c_str(), "wb");
+    if (!fp) {
+        log_error("dump: cannot open %s: %s", path.c_str(), strerror(errno));
+        return false;
+    }
+    const size_t nw = fwrite(data, 1, nbytes, fp);
+    const bool ok = nw == nbytes && fclose(fp) == 0;
+    if (!ok) {
+        log_error("dump: short write on %s (%zu of %zu bytes)", path.c_str(),
+                  nw, nbytes);
+    }
+    return ok;
+}
+#endif
 
 // Exact (non-flash) attention over contiguous {dh, T, nh, B} q/k/v: identical
 // math to ggml_flash_attn_ext (scale -> softmax over keys -> weighted V sum)
@@ -332,6 +361,14 @@ struct VGGTRuntime::Impl : IGraphBuilder {
         // activation casts outweigh the matmul gain at these shapes. Kept
         // F32 activations; only the weights stay F16 on GPU backends.
         ggml_tensor* r = ggml_mul_mat(ctx, w32, x2);  // {Cout, kn}
+        // See vk_f16_acc32(): ggml-vulkan picks the FP16-accumulate pipeline
+        // for an F16 src0 unless op_params[0] says otherwise, and a 1024/4096
+        // wide inner product does not survive FP16 accumulation.
+        if (vk_f16_acc32() && be.name.rfind("Vulkan", 0) == 0 &&
+            w32->type == GGML_TYPE_F16 &&
+            getenv("MAPGGML_NO_VK_F16_ACC32") == nullptr) {
+            ggml_prec_set_acc(r, GGML_PREC_F32);
+        }
         ggml_tensor* out = ggml_reshape_4d(ctx, r, w32->ne[1], x->ne[1],
                                            x->ne[2], x->ne[3]);
         if (b) {
@@ -427,6 +464,25 @@ struct VGGTRuntime::Impl : IGraphBuilder {
         q = ggml_cont(ctx, ggml_permute(ctx, q, 0, 2, 1, 3));  // {dh, T, nh, B}
         k = ggml_cont(ctx, ggml_permute(ctx, k, 0, 2, 1, 3));
         v = ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3));
+        // NOTE (2026-12-10b, FALSIFIED, not shipped): casting K/V to F16 here
+        // on Vulkan was measured three ways and the three disagree, which is
+        // the point of the record. tests/vk_ops_bench.cpp section J (5 rounds,
+        // PRODUCTION KHR_coopmat, the whole cast+flash chain) gave 1.173-1.194x
+        // = 0.713-0.797 ms over the 24 real nodes, bit-identical output; the
+        // GGML_VK_PERF_LOGGER profile agreed (FLASH_ATTN_EXT 24 x 225.724 ->
+        // 24 x 189.952 us = -858.5 us). The 5-round alternating end-to-end A/B
+        // then gave median delta +0.040 ms (ALLON minus F16N, per-round
+        // +0.07/-0.03/+0.04/+0.07/-0.11), i.e. NOTHING outside the 0.1 ms
+        // round-to-round noise.
+        //
+        // Why the two per-op views over-predict: GGML_VK_PERF_LOGGER times
+        // every node with its own sync, which destroys the command-buffer
+        // overlap the production path has, so a change that removes 858 us of
+        // GPU-busy time can still free no wall-clock time at all. A microbench
+        // that puts N independent copies in one graph has the same blind spot
+        // from the other side. The end-to-end A/B is the only measurement that
+        // sees the real schedule, so it is the one that decides. AGENTS.md
+        // pitfall #59.
 #ifdef MAPGGML_ENABLE_DUMP
         static bool dbg_attn = !MAP_DUMP_ACTIVE();
         ggml_tensor* v_p = v;
@@ -542,7 +598,8 @@ struct VGGTRuntime::Impl : IGraphBuilder {
     // (measured 2026-10-17: tokens median|d| 4.7e-3 -> 1e-5 vs torch).
     ggml_tensor* conv_2d_f32(ggml_context* ctx, ggml_tensor* w_,
                              ggml_tensor* in, int s0, int s1, int p0,
-                             int p1, int d0 = 1, int d1 = 1) const {
+                             int p1, int d0 = 1, int d1 = 1,
+                             bool tail_reshape = false) const {
         ggml_tensor* w32 = w_;
         if (w_->type == GGML_TYPE_F16 && be.name == "CPU") {
             w32 = ggml_cast(ctx, w_, GGML_TYPE_F32);
@@ -557,6 +614,17 @@ struct VGGTRuntime::Impl : IGraphBuilder {
                             w32->ne[0] * w32->ne[1] * w32->ne[2], w32->ne[3]));
         r = ggml_reshape_4d(ctx, r, im2col->ne[1], im2col->ne[2],
                             im2col->ne[3], w32->ne[3]);
+        // Opt-in (moge's CPU path only, 2026-12-11): the S == 1 flat layout of
+        // the permuted view already IS the cont's output, so the cont is a pure
+        // copy. tests/cpu_ops_bench.cpp section E4 measures the 62 conv-output
+        // tails at 14.4-15.1 ms weighted on this box with the dst bytes
+        // IDENTICAL on all five shapes. The default stays the cont so every
+        // other model's graph is literally unchanged.
+        if (tail_reshape && im2col->ne[3] == 1 &&
+            getenv("MAPGGML_NO_CONV_TAIL_RESHAPE") == nullptr) {
+            return ggml_reshape_4d(ctx, r, im2col->ne[1], im2col->ne[2],
+                                   w32->ne[3], 1);
+        }
         return ggml_cont(ctx, ggml_permute(ctx, r, 0, 1, 3, 2));
     }
 
@@ -1038,9 +1106,7 @@ struct VGGTRuntime::Impl : IGraphBuilder {
         if (MAP_DUMP_ACTIVE()) {
             std::string d(MAP_DUMP_DIR());
             auto save = [&](const std::string& f, const std::vector<float>& v) {
-                FILE* fp = fopen((d + "/" + f).c_str(), "wb");
-                fwrite(v.data(), 4, v.size(), fp);
-                fclose(fp);
+                dump_write(d + "/" + f, v.data(), v.size() * sizeof(float));
             };
             save("cpp_rope_cos_bb.bin", host_cos_bb);
             save("cpp_rope_sin_bb.bin", host_sin_bb);
@@ -1113,6 +1179,31 @@ struct VGGTRuntime::Impl : IGraphBuilder {
     virtual std::vector<const char*> f16_native_prefixes() const {
         return {};
     }
+
+    // Vulkan: force FP32 accumulation on mul_mats whose src0 is F16 (default
+    // false, so every model that does not override it keeps the upstream
+    // behaviour).
+    //
+    // ROOT CAUSE of the 2026-12-10b gate failure, found by reading
+    // ggml_vk_get_mul_mat_mat_f16acc():
+    //     if (src0_type == GGML_TYPE_F16)
+    //         return prec == GGML_PREC_DEFAULT && device->fp16 &&
+    //                !(device->coopmat_support && !device->coopmat_acc_f16_support);
+    // On this box fp16=1 and coopmat_acc_f16_support=1, so the F16-weight GEMM
+    // is dispatched to the **f16acc** pipeline variant — FP16 accumulation over
+    // a 1024/4096-wide inner product. The shader generator emits ACC_TYPE=float
+    // by DEFAULT, but that is the OTHER variant; assuming the default from the
+    // generator alone is exactly the mistake that shipped a 2-cell gate FAIL.
+    //
+    // CUDA does not have this problem because ggml patch 0005 (MAPGGML_F16_GEMM_ACC32)
+    // forces CUBLAS_COMPUTE_32F. ggml_prec_set_acc(r, GGML_PREC_F32) is the
+    // public-API equivalent on Vulkan: it writes op_params[0], which
+    // ggml_vk_get_mul_mat_mat_pipeline_map() reads as `prec`, and
+    // `prec == GGML_PREC_DEFAULT` then fails, so f16acc becomes false.
+    //
+    // MAPGGML_NO_VK_F16_ACC32 is the same-binary A/B control arm
+    // (set-but-empty also disables, pitfall #30c).
+    virtual bool vk_f16_acc32() const { return false; }
 
     // CPU-parity hook: tensor-name prefixes whose QUANTIZED weights are
     // staged as F32 on the CPU backend (default = the shared DINOv2
@@ -1235,8 +1326,27 @@ struct VGGTRuntime::Impl : IGraphBuilder {
             for (const char* p : f16_weight_prefixes()) f16w.emplace_back(p);
         // MAPGGML_NO_F16NATIVE is the control arm for the F16-NATIVE linear
         // staging (same unset-is-on semantics as above).
+        //
+        // 2026-12-10b: the CUDA-only gate was the ROOT CAUSE of the moge2/moge3
+        // Vulkan/CUDA gap. f16_native_prefixes() lists the 147 GGUF-F16 encoder
+        // linears, but Vulkan never reached this branch, so every one of them
+        // was widened to F32 and ran mul_mat_f32_f32, while CUDA ran h16816gemm.
+        // tests/vk_ops_bench.cpp section F, 5 rounds under the PRODUCTION
+        // backend options (KHR_coopmat): 12.490-12.561 ms weighted for the F32
+        // weights against 9.109-9.149 ms for F16 weights = 1.37-1.38x, win
+        // 3.347-3.451 ms over the real 96/24/24/4/1 node counts. The profile
+        // rows those cover are 16835.9 us of the 52902.8 us total (31.8%).
+        //
+        // Precision is not a guess here: ggml-vulkan's shader generator emits
+        // ACC_TYPE=float by default (vulkan-shaders-gen.cpp base_dict["ACC_TYPE"]
+        // = f16acc ? "float16_t" : "float", and f16acc is a SEPARATE opt-in
+        // variant), so the F16 operands still accumulate in FP32 — the same
+        // property ggml patch 0005 buys on CUDA. What changes is that src0 is
+        // read as F16 and src1 is rounded to F16 for the coopmat path, which
+        // is exactly what CUDA's h16816gemm already does; the gate is the
+        // arbiter and is re-run in full with the thresholds untouched.
         std::vector<std::string> f16n;
-        if (be.name.rfind("CUDA", 0) == 0 &&
+        if ((be.name.rfind("CUDA", 0) == 0 || be.name.rfind("Vulkan", 0) == 0) &&
             getenv("MAPGGML_NO_F16NATIVE") == nullptr) {
             if (const char* e = getenv("MAPGGML_F16NATIVE_PREFIXES")) {
                 // attribution probe: comma-separated prefixes, "none" = off
@@ -1292,8 +1402,8 @@ struct VGGTRuntime::Impl : IGraphBuilder {
                             &n_f16w, &n_f16n](const std::string& name,
                                              ggml_type t, int64_t ne0) {
             if (t == GGML_TYPE_F16) {
-                // keep the GGUF's F16 where the model asks for it (CUDA only:
-                // f16n is empty elsewhere, so CPU/Vulkan keep widening).
+                // keep the GGUF's F16 where the model asks for it (CUDA and
+                // Vulkan: f16n is empty elsewhere, so CPU keeps widening).
                 if (ne0 >= 64 && f16n_hit(name)) {
                     n_f16n++;
                     return GGML_TYPE_F16;
@@ -1547,9 +1657,8 @@ struct VGGTRuntime::Impl : IGraphBuilder {
             if (MAP_DUMP_ACTIVE()) {
                 std::string f = std::string(MAP_DUMP_DIR()) + "/cpp_uv" +
                                 std::to_string(i) + ".bin";
-                FILE* fp = fopen(f.c_str(), "wb");
-                fwrite(host_uv_dp[i].data(), 4, host_uv_dp[i].size(), fp);
-                fclose(fp);
+                dump_write(f, host_uv_dp[i].data(),
+                           host_uv_dp[i].size() * sizeof(float));
             }
 #endif
         }
@@ -1586,17 +1695,17 @@ struct VGGTRuntime::Impl : IGraphBuilder {
             std::vector<float> tmp(ggml_nelements(dbg_nodes[i]));
             ggml_backend_tensor_get(dbg_nodes[i], tmp.data(), 0,
                                     tmp.size() * sizeof(float));
-            FILE* fp = fopen(dbg_names[i].c_str(), "wb");
-            if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
-            log_info("dumped %s", dbg_names[i].c_str());
+            if (dump_write(dbg_names[i], tmp.data(),
+                           tmp.size() * sizeof(float)))
+                log_info("dumped %s", dbg_names[i].c_str());
         }
         for (size_t i = 0; i < dbg_nodes_late.size(); i++) {
             std::vector<float> tmp(ggml_nelements(dbg_nodes_late[i]));
             ggml_backend_tensor_get(dbg_nodes_late[i], tmp.data(), 0,
                                     tmp.size() * sizeof(float));
-            FILE* fp = fopen(dbg_names_late[i].c_str(), "wb");
-            if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
-            log_info("dumped %s", dbg_names_late[i].c_str());
+            if (dump_write(dbg_names_late[i], tmp.data(),
+                           tmp.size() * sizeof(float)))
+                log_info("dumped %s", dbg_names_late[i].c_str());
         }
         if (MAP_DUMP_ACTIVE()) {
             const char* dump_dir = MAP_DUMP_DIR();
@@ -1604,10 +1713,9 @@ struct VGGTRuntime::Impl : IGraphBuilder {
             std::vector<float> tmpP((size_t)C * P * S);
             ggml_backend_tensor_get(out_patches, tmpP.data(), 0,
                                     tmpP.size() * sizeof(float));
-            FILE* fp = fopen(f.c_str(), "wb");
-            fwrite(tmpP.data(), 4, tmpP.size(), fp);
-            fclose(fp);
-            log_info("dumped %s", f.c_str());
+            if (dump_write(f, tmpP.data(), tmpP.size() * sizeof(float)))
+                log_info("dumped %s", f.c_str());
+            int dumped_layers = 0;
             for (int i = 0; i < 4; i++) {
                 std::vector<float> tmpI((size_t)2 * C * Nagg * S);
                 ggml_backend_tensor_get(inter_nodes[i], tmpI.data(), 0,
@@ -1615,11 +1723,10 @@ struct VGGTRuntime::Impl : IGraphBuilder {
                 std::string fi = std::string(dump_dir) + "/cpp_inter" +
                                  std::to_string(m->meta.cached_layer_idx[i]) +
                                  ".bin";
-                FILE* fpi = fopen(fi.c_str(), "wb");
-                fwrite(tmpI.data(), 4, tmpI.size(), fpi);
-                fclose(fpi);
+                if (dump_write(fi, tmpI.data(), tmpI.size() * sizeof(float)))
+                    dumped_layers++;
             }
-            log_info("dumped cached layers");
+            log_info("dumped %d of 4 cached layers", dumped_layers);
         }
 #endif
 
@@ -2630,22 +2737,21 @@ struct VGGTRuntime::VGGTImpl : VGGTRuntime::Impl {
             std::vector<float> tmp(ggml_nelements(dbg_nodes[i]));
             ggml_backend_tensor_get(dbg_nodes[i], tmp.data(), 0,
                                     tmp.size() * sizeof(float));
-            FILE* fp = fopen(dbg_names[i].c_str(), "wb");
-            if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
+            dump_write(dbg_names[i], tmp.data(), tmp.size() * sizeof(float));
         }
         for (size_t i = 0; i < dbg_nodes_late.size(); i++) {
             std::vector<float> tmp(ggml_nelements(dbg_nodes_late[i]));
             ggml_backend_tensor_get(dbg_nodes_late[i], tmp.data(), 0,
                                     tmp.size() * sizeof(float));
-            FILE* fp = fopen(dbg_names_late[i].c_str(), "wb");
-            if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
+            dump_write(dbg_names_late[i], tmp.data(),
+                       tmp.size() * sizeof(float));
         }
         if (dbg_all_tok) {
             std::vector<float> tmp(ggml_nelements(dbg_all_tok));
             ggml_backend_tensor_get(dbg_all_tok, tmp.data(), 0,
                                     tmp.size() * sizeof(float));
-            FILE* fp = fopen((std::string(MAP_DUMP_DIR()) + "/vg_all_tokens.bin").c_str(), "wb");
-            if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
+            dump_write(std::string(MAP_DUMP_DIR()) + "/vg_all_tokens.bin",
+                       tmp.data(), tmp.size() * sizeof(float));
         }
 #endif
         out.pose_enc.resize((size_t)9 * S);
@@ -2810,6 +2916,27 @@ struct VGGTRuntime::Pi3Impl : VGGTRuntime::VGGTImpl {
     ggml_tensor* out_local = nullptr;    // {W, H, 3, S} local point map
     ggml_tensor* out_confp = nullptr;    // {W, H, 1, S} raw conf logits
     ggml_tensor* out_pose_raw = nullptr; // {12, 1, S} fc_t | fc_rot
+
+    // ggml 0.27.0 added a TILED CPU matmul (GGML_CPU_TILED_MM, ON by default)
+    // that changes the K-quant accumulation order. Measured 2026-12-12, one
+    // session, CPU, 518x518 S=2, pi3 q5_K: local_points med_rel 0.05739
+    // (vec_dot) -> 0.06667 (tiled) against the 0.06 gate — the ONLY cell of
+    // the 69-cell fleet matrix that crosses its floor — while the same tier is
+    // 1.30x FASTER with tiled (10112 -> 7780 ms). This tier therefore keeps
+    // the pre-0.27 vec_dot path. Everything else keeps tiled: pi3 q8_0 is
+    // 1.07x faster with an unchanged gate (0.00608), and pi3x q6_K even
+    // IMPROVES with it (local_points 0.01886 -> 0.01005) — hence the
+    // architecture check, since Pi3XImpl inherits this hook. A
+    // GGML_CPU_TILED_MM exported by the caller wins (setenv overwrite = 0).
+    void configure_backend_env() const override {
+        if (be.name == "CPU" && m->meta.architecture == "pi3" &&
+            m->meta.dtype == "q5_K") {
+            setenv("GGML_CPU_TILED_MM", "0", 0);
+            log_info("pi3 q5_K on CPU: GGML_CPU_TILED_MM=0 (the 0.27.0 tiled "
+                     "matmul moves this tier's local_points floor 0.05739 -> "
+                     "0.06667, over its 0.06 gate)");
+        }
+    }
 
     // TransformerDecoder: Linear project + head_depth BlockRope + Linear out.
     // Per-frame layout ({D, N, S}, T = N, B = S).
@@ -3101,8 +3228,7 @@ log_info("pi3: graph allocation done, uploading static inputs");
             std::vector<float> tmp(ggml_nelements(dbg_nodes[i]));
             ggml_backend_tensor_get(dbg_nodes[i], tmp.data(), 0,
                                     tmp.size() * sizeof(float));
-            FILE* fp = fopen(dbg_names[i].c_str(), "wb");
-            if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
+            dump_write(dbg_names[i], tmp.data(), tmp.size() * sizeof(float));
         }
 #endif
         // dense outputs are patch-aligned (Wp*14, Hp*14)
@@ -3550,8 +3676,7 @@ log_info("mapanything: graph allocation done, uploading static inputs");
             std::vector<float> tmp(ggml_nelements(dbg_nodes[i]));
             ggml_backend_tensor_get(dbg_nodes[i], tmp.data(), 0,
                                     tmp.size() * sizeof(float));
-            FILE* fp = fopen(dbg_names[i].c_str(), "wb");
-            if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
+            dump_write(dbg_names[i], tmp.data(), tmp.size() * sizeof(float));
         }
 #endif
         // dense outputs {W, H, ch, S} -> (S, H, W, ch) row-major
@@ -4127,8 +4252,7 @@ log_info("dust3r: graph allocation done, uploading static inputs");
             std::vector<float> tmp(ggml_nelements(dbg_nodes[i]));
             ggml_backend_tensor_get(dbg_nodes[i], tmp.data(), 0,
                                     tmp.size() * sizeof(float));
-            FILE* fp = fopen(dbg_names[i].c_str(), "wb");
-            if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
+            dump_write(dbg_names[i], tmp.data(), tmp.size() * sizeof(float));
         }
 #endif
         out.out_h = H;   // dust3r DPT emits the FULL input resolution
@@ -4672,8 +4796,7 @@ log_info("pi3x: graph allocation done, uploading static inputs");
             std::vector<float> tmp(ggml_nelements(dbg_nodes[i]));
             ggml_backend_tensor_get(dbg_nodes[i], tmp.data(), 0,
                                     tmp.size() * sizeof(float));
-            FILE* fp = fopen(dbg_names[i].c_str(), "wb");
-            if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
+            dump_write(dbg_names[i], tmp.data(), tmp.size() * sizeof(float));
         }
 #endif
         const int Ho = H, Wo = W;
@@ -9756,9 +9879,8 @@ bool VGGTRuntime::Pi4Impl::run_tracker(VGGTOutputs& out) {
 #ifdef MAPGGML_ENABLE_DUMP
     auto p4_dump = [&](const void* data, size_t nbytes,
                        const std::string& name) {
-        FILE* fp = fopen((std::string(MAP_DUMP_DIR()) + "/" + name + ".bin").c_str(),
-                         "wb");
-        if (fp) { fwrite(data, 1, nbytes, fp); fclose(fp); }
+        dump_write(std::string(MAP_DUMP_DIR()) + "/" + name + ".bin", data,
+                   nbytes);
     };
 #endif
     // T0: static features from the motion tokens
@@ -10264,9 +10386,8 @@ bool VGGTRuntime::Pi4Impl::run_mmask(const float* imgs, VGGTOutputs& out) {
 #ifdef MAPGGML_ENABLE_DUMP
     auto p4_dump = [&](const void* data, size_t nbytes,
                        const std::string& name) {
-        FILE* fp = fopen((std::string(MAP_DUMP_DIR()) + "/" + name + ".bin").c_str(),
-                         "wb");
-        if (fp) { fwrite(data, 1, nbytes, fp); fclose(fp); }
+        dump_write(std::string(MAP_DUMP_DIR()) + "/" + name + ".bin", data,
+                   nbytes);
     };
 #endif
     const int R = 1024;
@@ -10372,9 +10493,8 @@ bool VGGTRuntime::Pi4Impl::run(const float* imgs, VGGTOutputs& out) {
 #ifdef MAPGGML_ENABLE_DUMP
     auto p4_dump = [&](const void* data, size_t nbytes,
                        const std::string& name) {
-        FILE* fp = fopen((std::string(MAP_DUMP_DIR()) + "/" + name + ".bin").c_str(),
-                         "wb");
-        if (fp) { fwrite(data, 1, nbytes, fp); fclose(fp); }
+        dump_write(std::string(MAP_DUMP_DIR()) + "/" + name + ".bin", data,
+                   nbytes);
     };
 #endif
     out.timing_ms["build_graphs"] = build_ms + build_ms_a + build_ms_b;
@@ -10417,8 +10537,7 @@ bool VGGTRuntime::Pi4Impl::run(const float* imgs, VGGTOutputs& out) {
             GGML_ASSERT(t->type == GGML_TYPE_F32);
             ggml_backend_tensor_get(t, tmp.data(), 0, ne * sizeof(float));
         }
-        FILE* fp = fopen(dbg_names[i].c_str(), "wb");
-        if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
+        dump_write(dbg_names[i], tmp.data(), tmp.size() * sizeof(float));
     }
 #endif
 
@@ -10872,8 +10991,7 @@ bool VGGTRuntime::Pi4Impl::run(const float* imgs, VGGTOutputs& out) {
             GGML_ASSERT(t->type == GGML_TYPE_F32);
             ggml_backend_tensor_get(t, tmp.data(), 0, ne * sizeof(float));
         }
-        FILE* fp = fopen(dbg_names[i].c_str(), "wb");
-        if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
+        dump_write(dbg_names[i], tmp.data(), tmp.size() * sizeof(float));
     }
 #endif
     return true;
@@ -10966,15 +11084,48 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     // row and the neck uv), and most of the cpy_scalars are its four edge
     // conts. A single pad at level 4 is 594x594x64 = 90 MB, so the concat
     // chain moves ~720 MB where one kernel moves 180 MB.
-    // CPU/Vulkan keep the concat chain: their pad op only implements zero and
-    // circular (CPU is a zero/circular template pair, the Vulkan shader takes
-    // op_params[8] as a circular flag), so they stay byte-for-byte unchanged.
-    // MAPGGML_NO_PADREP is the same-binary A/B control arm; set-but-empty also
-    // disables, so an "on" run must UNSET it.
+    // VULKAN (2026-12-10, patch 0009): the shader now understands
+    // op_params[8] == 2, so the same single-kernel path is available here.
+    // tests/vk_ops_bench.cpp section B, 10 ARCHIVED ROUNDS: chain 8.24-8.41 ms
+    // against 2.28-2.70 ms for ONE ggml_pad_ext of the same dst shape ->
+    // 3.11x-3.63x (median 3.52x), weighted over the real 4/14/14/14 pad
+    // shapes. The pad arm is BIMODAL, not noisy: the 296x296x64 shape moves
+    // 45 MB, which FITS the 4090's 72 MB L2, so it lands anywhere in
+    // 0.034-0.060 ms / 754-1318 GB/s depending on cache residency — an
+    // implied rate ABOVE the measured 921.3-925.7 GB/s DRAM ceiling is only
+    // possible from L2. Quote the RANGE, and quote it with the file it came
+    // from: the 3.74x (chain 8.273 / pad 2.209 ms) an earlier note carried is
+    // in NO archived log, while the 3.11x low end is reproducible in two of
+    // the ten rounds — it is NOT a busy-box outlier and NOT below the range.
+    // The 592x592x64 shape (180 MB) is DRAM-bound at 748-868 GB/s, and the two
+    // smallest shapes sit on the ~0.032 ms per-graph floor, so neither has
+    // bandwidth headroom — their win is dispatch reduction only.
+    // Readback proves the pad values match the chain's exactly (0 of 1478656
+    // elements differ on the 74x74x256 shape).
+    // CPU keeps the concat chain: its pad op only implements zero and
+    // circular (a zero/circular template pair), so it stays byte-for-byte
+    // unchanged. MAPGGML_NO_PADREP is the same-binary A/B control arm; set-but-
+    // empty also disables, so an "on" run must UNSET it.
+    //
+    // CPU JOINED (2026-12-11, ggml patch 0011): ggml-cpu now implements
+    // op_params[8] == 2, so the CPU runs the SAME single-kernel ring as CUDA
+    // and Vulkan. Before this the CPU was the only backend paying the chain:
+    // the dot census puts 186 concat + 189 view + 340 cont nodes on the CPU
+    // graph against 2 + 5 + 87 on Vulkan, and the CPU per-op profile
+    // (benchmarks/results/moge3/vk0011_ab/cpu_perf_profile_moge3_2026-12-11.txt)
+    // puts ggml_compute_forward_concat alone at 3.88% = 102 ms of a 2631 ms
+    // iteration. tests/cpu_ops_bench.cpp section E2 measures the chain at
+    // 115-122 ms against 42-44 ms for ONE pad kernel of the same dst traffic,
+    // weighted over the real 4/14/14/14 pad shapes. MAPGGML_NO_PADREP still
+    // restores the chain, which is the control arm for the end-to-end A/B;
+    // MAPGGML_NO_CPU_PAD_REPLICATE is the in-kernel arm (generic clamped loop
+    // instead of the row-copy path), read per call so it A/Bs in ONE process.
     ggml_tensor* pad_replicate_moge(ggml_context* ctx, ggml_tensor* x) const {
         const int64_t W4 = x->ne[0], H4 = x->ne[1];
-        if (be.name.rfind("CUDA", 0) == 0 &&
-            getenv("MAPGGML_NO_PADREP") == nullptr)
+        const bool has_padrep = be.name.rfind("CUDA", 0) == 0 ||
+                                be.name.rfind("Vulkan", 0) == 0 ||
+                                be.name.rfind("CPU", 0) == 0;
+        if (has_padrep && getenv("MAPGGML_NO_PADREP") == nullptr)
             return ggml_pad_ext_replicate(ctx, x, 1, 1, 1, 1, 0, 0, 0, 0);
         ggml_tensor* left = ggml_cont(ctx, ggml_view_4d(
             ctx, x, 1, H4, x->ne[2], x->ne[3], x->nb[1], x->nb[2], x->nb[3], 0));
@@ -11010,8 +11161,36 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     ggml_tensor* conv_2d_p16_moge(ggml_context* ctx, ggml_tensor* w_,
                                   ggml_tensor* in, int s0, int s1, int p0,
                                   int p1, int d0 = 1, int d1 = 1) const {
-        if (w_->type != GGML_TYPE_F16)
-            return conv_2d_f32(ctx, w_, in, s0, s1, p0, p1, d0, d1);
+        // VULKAN F16 im2col (2026-12-10, tests/vk_ops_bench.cpp section E).
+        // MEASURED UNDER THE PRODUCTION BACKEND OPTIONS: BackendOptions::
+        // vk_coopmat2 is false by default, which setenv()s
+        // GGML_VK_DISABLE_COOPMAT2, so production runs the KHR_coopmat GEMM.
+        // (An earlier note here claimed 2.20-2.24x and a BIT-EXACT conv; both
+        // were measured by a bench that called ggml_backend_vk_init() directly
+        // and therefore ran NV_coopmat2 — a configuration production never
+        // uses. Pitfall #58.)
+        // Under production the whole conv is 1.49-1.53x faster (23.97-24.25 ->
+        // 15.90-16.06 ms over 6 rounds, win 7.90-8.36 ms, weighted over the
+        // 4/14/14/14 real ConvStack shapes) and the output is NOT bit-exact —
+        // KHR_coopmat does not round src0 to F16 the way NV_coopmat2 does, so
+        // pre-rounding the im2col dst is a real numerical change. It is a
+        // benign one: the Vulkan gate cells move INSIDE their floors (moge3
+        // f16 fx 0.000328 -> 0.000075, depth 0.00019 -> 0.00039) and 12/12
+        // still passes with the thresholds untouched.
+        // The end-to-end A/B corroborates the microbench: +F16IM is 8.31 ms on
+        // moge3 (59.48 -> 51.17 ms), which matches the 7.90-8.36 ms measured
+        // here, while the 17.5 ms the NV_coopmat2 bench predicted never
+        // appeared in production.
+        // F16 weights are a WASH under production (15.91-16.41 vs 15.90-16.06
+        // ms, overlapping on every round), so keeping them F32 here is not a
+        // speed decision.
+        // MAPGGML_NO_VK_IM2COL_F16 is the same-binary A/B control arm; set-but-
+        // empty also disables, so an "on" run must UNSET it (pitfall #30c).
+        const bool vk_f16 = be.name.rfind("Vulkan", 0) == 0 &&
+                            getenv("MAPGGML_NO_VK_IM2COL_F16") == nullptr;
+        if (w_->type != GGML_TYPE_F16 && !vk_f16)
+            return conv_2d_f32(ctx, w_, in, s0, s1, p0, p1, d0, d1,
+                               be.name.rfind("CPU", 0) == 0);
         ggml_tensor* im2col = ggml_im2col(ctx, w_, in, s0, s1, p0, p1, d0, d1,
                                           true, GGML_TYPE_F16);
         ggml_tensor* r = ggml_mul_mat(
@@ -11022,6 +11201,21 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
                             w_->ne[0] * w_->ne[1] * w_->ne[2], w_->ne[3]));
         r = ggml_reshape_4d(ctx, r, im2col->ne[1], im2col->ne[2],
                             im2col->ne[3], w_->ne[3]);
+        // S == 1 (moge is MONOCULAR; the builder hard-fails S != 1): the
+        // permute(0,1,3,2) only swaps a size-1 axis with the channel axis, so
+        // the permuted view's FLAT layout already equals the cont's output and
+        // the cont is a pure 1153.8 MB copy of nothing. reshape_4d reinterprets
+        // the same flat buffer with contiguous strides -> zero cost.
+        // tests/vk_ops_bench.cpp section C, 6 rounds: memcmp IDENTICAL on all
+        // five real conv-output shapes on EVERY round, 0.51-0.74 ms weighted
+        // win. Only the 592x592x32 row is above the ~0.032 ms per-graph floor
+        // (0.088-0.117 vs 0.031-0.046 ms); the other four are indistinguishable
+        // from it, which is why the honest number is the measured win and not
+        // the 1153.8 MB the conts move.
+        // MAPGGML_NO_CONV_TAIL_RESHAPE is the same-binary A/B control arm.
+        if (im2col->ne[3] == 1 && getenv("MAPGGML_NO_CONV_TAIL_RESHAPE") == nullptr)
+            return ggml_reshape_4d(ctx, r, im2col->ne[1], im2col->ne[2],
+                                   w_->ne[3], 1);
         return ggml_cont(ctx, ggml_permute(ctx, r, 0, 1, 3, 2));
     }
 
@@ -11084,6 +11278,13 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         return {"bb.", "shead."};
     }
 
+    // Vulkan FP32 accumulation for the F16 encoder linears. Required by the
+    // f16_native_prefixes() lever above: without it ggml-vulkan dispatches the
+    // f16acc pipeline and the moge3 f16 Vulkan gate cell fails on FOUR metrics
+    // (local_points 0.00240 > 0.0017, mask 0.000205 > 0.00017, intrinsics fx
+    // 0.001433 > 0.0005, normal 0.00080 > 0.00032).
+    bool vk_f16_acc32() const override { return true; }
+
     // ggml patch 0005: FP32 accumulation for F16 operands, opt-in. Required by
     // the lever above — with upstream's CUBLAS_COMPUTE_16F the same F16 weights
     // FAIL the gate (lp 0.00488 / fx 0.002731 / scale 0.004778) because a
@@ -11098,7 +11299,19 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
 
     ggml_tensor* conv3x3_rep_moge(ggml_context* ctx, const std::string& p,
                                   ggml_tensor* x) const {
-        ggml_tensor* xp = ggml_cont(ctx, pad_replicate_moge(ctx, x));
+        // NO ggml_cont here: the pad output is already contiguous on every
+        // backend (ggml_concat's dst and ggml_pad_ext's dst are both fresh
+        // ggml_new_tensor buffers) and ggml_cont_impl has NO contiguous
+        // early-return, so the old `ggml_cont(pad_replicate_moge(x))` was a
+        // pure 923.7 MB copy of nothing — 46 CONT nodes, 36.7% of the graph's
+        // CONT bytes. tests/vk_ops_bench.cpp section B measures it at
+        // 1.15-1.44 ms (median 1.32) weighted over the 4/14/14/14 real pad
+        // shapes.
+        // MAPGGML_KEEP_PAD_CONT is the same-binary A/B control arm (restores
+        // the old redundant cont).
+        ggml_tensor* xp = pad_replicate_moge(ctx, x);
+        if (getenv("MAPGGML_KEEP_PAD_CONT") != nullptr)
+            xp = ggml_cont(ctx, xp);
         ggml_tensor* r = conv_2d_p16_moge(
             ctx, w((p + ".weight").c_str()), xp, 1, 1, 0, 0, 1, 1);
         return ggml_add(ctx, r, bias4(ctx, w((p + ".bias").c_str()), r->ne[2]));
@@ -11403,6 +11616,15 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
                 dbg_moge.push_back(nhead_out.back());
                 dbg_moge_names.push_back(std::string(MAP_DUMP_DIR()) + "/cpp_nhead_raw.bin");
             }
+            // cls drives shead -> out_scale, which every downstream tensor is
+            // divided by; it is NOT covered by the tap dumps (those keep only
+            // the patch rows), so a scale-only divergence stays invisible
+            // without this tap.
+            if (cls) {
+                ggml_set_output(cls);
+                dbg_moge.push_back(cls);
+                dbg_moge_names.push_back(std::string(MAP_DUMP_DIR()) + "/cpp_cls.bin");
+            }
         }
 #endif
         // heads live at base*16; the official resizes them to the ORIGINAL
@@ -11422,6 +11644,22 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         ggml_set_output(out_mask_raw);
         if (out_normal_raw) ggml_set_output(out_normal_raw);
         ggml_set_output(out_scale);
+#ifdef MAPGGML_ENABLE_DUMP
+        if (MAP_DUMP_ACTIVE()) {
+            // the two interpolate outputs sit between the raw heads and the
+            // host-side scale/shift solve: they are the only ops between the
+            // last dumped stage and the CLI outputs.
+            dbg_moge.push_back(out_points_raw);
+            dbg_moge_names.push_back(std::string(MAP_DUMP_DIR()) +
+                                     "/cpp_points_raw.bin");
+            dbg_moge.push_back(out_mask_raw);
+            dbg_moge_names.push_back(std::string(MAP_DUMP_DIR()) +
+                                     "/cpp_mask_raw.bin");
+            dbg_moge.push_back(out_scale);
+            dbg_moge_names.push_back(std::string(MAP_DUMP_DIR()) +
+                                     "/cpp_scale_raw.bin");
+        }
+#endif
 
         graph = ggml_new_graph_custom(gctx, kNodes, false);
         ggml_build_forward_expand(graph, out_points_raw);
@@ -11590,9 +11828,9 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
             } else {
                 ggml_backend_tensor_get(t, tmp.data(), 0, ne * sizeof(float));
             }
-            FILE* fp = fopen(dbg_moge_names[i].c_str(), "wb");
-            if (fp) { fwrite(tmp.data(), 4, tmp.size(), fp); fclose(fp); }
-            log_info("dumped %s", dbg_moge_names[i].c_str());
+            if (dump_write(dbg_moge_names[i], tmp.data(),
+                           tmp.size() * sizeof(float)))
+                log_info("dumped %s", dbg_moge_names[i].c_str());
         }
 #endif
         std::vector<float> pts, msk, nrm;
@@ -11753,15 +11991,37 @@ static RegisterBuilder g_reg_moge2(
 // and permutes after, but F.interpolate is per-channel so the order is
 // immaterial, and v3's extra `.float()` is a no-op in an fp32 reference.
 //
-// The SHIPPED tier is Stage A: convert_moge3_to_gguf.py drops every
-// refiner.* tensor and writes moge3.refine_steps=0, so this builder runs the
-// un-refined graph plus the normal head. MoGe-3_EVALUATION.md documents the
-// stage B/C path and the five items that must be verified before it starts.
+// The Stage-A graph is the refine_steps=0 tier. convert_moge3_to_gguf.py now
+// emits a refiner-capable GGUF BY DEFAULT (86 `ref.*` tensors,
+// moge3.has_refiner=true, moge3.refine_steps=3), so this builder must refuse
+// that tier instead of silently running the un-refined graph and stamping the
+// refined metadata on the result. That refusal is load-bearing, not defensive:
+// Q7 of scripts/probe_moge3_refiner.py measured that a MISSING refiner moves
+// the point map by only med_rel 0.0071 (1 step) / 0.0125 (3 steps) against the
+// torch reference -- inside the moge3 f16 gate floor of 0.0105 at one step and
+// only 1.19x over it at three -- so nothing downstream would notice a no-op
+// refiner. `--no-refiner` reproduces the Stage-A GGUF.
 struct VGGTRuntime::MoGe3Impl final : VGGTRuntime::MoGe2Impl {
     const char* arch_name() const override { return "moge3"; }
     // The upstream infer() gates mask_binary on depth > 0 before deriving the
     // normal map; MoGe-3 follows it exactly (MoGe-2's archives predate it).
     bool strict_mask_gate() const override { return true; }
+
+    bool init(const GGUFModel& model, Backend backend, int n_views, int height,
+              int width, const RuntimeOptions& runtime_opts) override {
+        if (model.meta.moge_refine_steps > 0) {
+            log_error("moge3: this GGUF asks for refine_steps=%d, but the "
+                      "Sparse3DUNet refiner is not implemented (Stage A only). "
+                      "Re-convert with --no-refiner, or run the "
+                      "refine_steps=0 tier. Refusing rather than emitting the "
+                      "un-refined point map under refined metadata: see the "
+                      "Q7 numbers in scripts/probe_moge3_refiner.py.",
+                      model.meta.moge_refine_steps);
+            return false;
+        }
+        return MoGe2Impl::init(model, backend, n_views, height, width,
+                               runtime_opts);
+    }
 };
 
 static RegisterBuilder g_reg_moge3(

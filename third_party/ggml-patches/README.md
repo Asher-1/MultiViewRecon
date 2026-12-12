@@ -1,37 +1,125 @@
 # ggml patch stack
 
-Every change to the vendored ggml (`third_party/ggml`, pinned @ `456172e`, v0.24.0)
-travels as a git patch in this directory. `scripts/apply_ggml_patches.sh` applies
+Every change to the vendored ggml (`third_party/ggml`, pinned @ `a05c992`,
+v0.27.0 since 2026-12-12) travels as a git patch in this directory.
+`scripts/apply_ggml_patches.sh` applies
 `*.patch` (top level only, sorted order, idempotent) at CMake configure time;
 `scripts/verify_ggml_patch_stack.sh` is the authoritative iron-rule check (replay
 from HEAD must be byte-identical to the live worktree, reverse must return to
 pristine HEAD, zero patches skipped).
 
-## Active stack (2026-12-08): seven patches
+## Active stack (2026-12-12): fifteen patches on v0.27.0
+
+The stack was ported from v0.24.0 (`456172e`) to v0.27.0 (`a05c992`) on
+2026-12-12. The pre-port 13-patch stack is kept verbatim in
+[`archive-2026-12-12_0.24.0-stack/`](archive-2026-12-12_0.24.0-stack/) — NOT
+applied (the scripts glob `*.patch` at the top level only). Seven patches are
+BYTE-IDENTICAL to the 0.24.0 stack (0005, 0007, 0009, 0010, 0011, 0012, 0013 —
+they applied 100% cleanly on the new base). Six were REGENERATED (0001, 0002,
+0003, 0004, 0006, 0008): each now carries exactly the hunks the mechanical
+replay applied, re-diffed against the 0.27.0 tree. The 37 hunks (of 183) that
+the replay rejected were re-ported by hand and live in the two NEW patches
+0014 (CUDA) and 0015 (Vulkan) — see "The 0.27.0 port" below.
 
 | file | scope | what it carries |
 |---|---|---|
 | `0001-ggml-generic-kernels.patch` | **generic** — kernels/op changes every model may execute | conv_transpose k==s fast path, TF32 env knob, `ggml_get_rows_typed` (+ narrow-row grid-stride), CUDA norm / group-norm F16, CUDA GN multi-block + im2col F16 src, cuBLAS direct-F16 dst; Vulkan norm / group-norm F16, get_rows vec narrow-row, im2col F16 src |
 | `0002-ggml-pi4-refiner-and-submconv.patch` | **pi4 only** | CUDA submconv custom op (+ tensor-core variant) and refiner index build; Vulkan refiner (conv0 device idx, bins, pool chain, fill, fused sync), coopmat2 fused row-gather GEMM, narrow-row subgroup NORM |
 | `0003-ggml-pi4-refiner-pool-and-tc-bias.patch` | **pi4 only** (CUDA) | fused refiner pool kernel (`ggml_cuda_refiner_pool_fun`: 8 gathers + 7 adds -> one kernel, F32 accumulation in the graph's own order, bit-exact) and optional in-kernel bias for the non-split-K submconv tensor-core kernel (`ggml_cuda_submconv_tc_bias_foldable`, src[3]) |
-| `0004-ggml-generic-pad-replicate.patch` | **generic** (CUDA only) | `ggml_pad_ext_replicate` — a third `GGML_OP_PAD` mode (`op_params[8] == 2`, edge clamp) so a REPLICATE ring costs one kernel instead of four full-tensor `ggml_concat` + four edge conts. MoGe-2's ConvStack is the consumer (2026-12-08: 144 of its 146 concat nodes, 4.83 ms = 10.0% of CUDA kernel time -> one 1.34 ms `pad_f32`). CPU is a zero/circular template pair and the Vulkan shader takes `op_params[8]` as a circular flag, so both keep the concat chain in the builder — their behaviour is unchanged byte-for-byte |
+| `0004-ggml-generic-pad-replicate.patch` | **generic** (CUDA only; Vulkan half is 0009) | `ggml_pad_ext_replicate` — a third `GGML_OP_PAD` mode (`op_params[8] == 2`, edge clamp) so a REPLICATE ring costs one kernel instead of four full-tensor `ggml_concat` + four edge conts. MoGe-2's ConvStack is the consumer (2026-12-08: 144 of its 146 concat nodes, 4.83 ms = 10.0% of CUDA kernel time -> one 1.34 ms `pad_f32`). CPU is a zero/circular template pair so it keeps the concat chain in the builder — its behaviour is unchanged byte-for-byte |
 | `0005-ggml-generic-f16-gemm-fp32-accum.patch` | **generic** (CUDA only), **OPT-IN** | `CUBLAS_COMPUTE_32F` instead of `CUBLAS_COMPUTE_16F` for F16 x F16 GEMMs, gated on `MAPGGML_F16_GEMM_ACC32` (default = upstream FP16 accumulation). Upstream only reaches FP32 compute (and F32 *operands*, losing the F16 bandwidth win) through `prefer_f32_output`, which never fires on SM 8.9. The uniform `get_compute_type()` accessor is added to the F32/BF16 traits too — a dependent `traits::compute_type()` cannot be parsed while one specialisation exposes it as a variable. MoGe-2 opts in (`MoGe2Impl::configure_backend_env`); pi4 does NOT, because its F16 island writes its dst F16 through 0001's direct_out path and gets **3.3x worse** on the metric scale under FP32 accumulate (0.00468 -> 0.01538) |
 | `0006-ggml-generic-im2col-adjacent-iow.patch` | **generic** (CUDA only), **BIT-EXACT** | one block owns 4 adjacent `iow` instead of 1, so with `s0==1` the 9x window taps land on consecutive elements of the same src cache line and the reuse reaches L1. Upstream gives a block ONE `(iow, ioh)` and gathers 576 elements spread over 64 channel planes 1.41 MB apart, so every tap misses to L2: measured 273 GB/s on a ~1000 GB/s part, i.e. the 34.7% im2col share was never bandwidth bound. Microbench 2.4-2.9x on the moge2 shapes; f16 43.3 -> 35.3 ms, q8_0 40.8 -> 32.9 ms end to end; all four moge2 outputs hash identically with and without `MAPGGML_NO_IM2COL_TP4`. The four `(src, dst)` type pairs are declared in `im2col.cuh` so the template dispatch inside `im2col_cuda()` stays clear of 0001's hunks |
 | `0007-ggml-generic-convt-gemm.patch` | **generic** (CUDA only), **NOT bit-exact** | the `k==s==2` conv_transpose as four cuBLAS GEMMs plus a phase scatter. `oh = 2*ih+kh, ow = 2*iw+kw`, phase `p = kh*2+kw` turns `O_p[co, pix] = sum_ci Wp[p][co, ci] * X[ci, pix]` into a plain GEMM; `X` is already `[Cin, NP]` row-major in ggml order and only `W` needs a one-off repack (its ne layout interleaves the phase into the fastest axis). 6.9x / 6.8x / 5.8x on the three moge2 shapes (3.4 TFLOPS -> 31.5). The rewrite lives inside the op with pool buffers, precisely because a 6-D interleave cannot be expressed with ggml's 4-D views. The GEMM rounds `X` to F16, so moge2 f16 CUDA fx moves 0.00027 -> 0.00079 against a 0.001 floor (headroom 74% -> 21%, still 6/6 and 63/63 PASS); `MAPGGML_NO_CONVT_GEMM` is the control arm |
+| `0008-ggml-generic-vk-im2col-adjacent-ow.patch` | **generic** (Vulkan only), **BIT-EXACT** | the Vulkan mirror of 0006: one workgroup owns `tile = 4` adjacent `ow` instead of 1, so with `s0 == 1` the 9x window taps of one `(ic, ky, kx)` sit on the same src cache line and only the first of the four reads goes to memory. Root cause was established by a twin microbench (`tests/im2col_vk_bench.cpp`): a `24x24 IC1` window with the SAME dst (807 MB) and SAME `CHW` (576) runs at 0.880 ms / 917.7 GB/s — i.e. it already hits the **measured** device ceiling of 925.9 GB/s (`ggml_add` 2:1 stream, readback-verified; NOT the 1008 GB/s spec sheet) — while the moge lvl0 `3x3 IC64` shape runs 1.584 ms / 509.6 GB/s. The op was **read-locality bound, not dispatch bound**, with 1.80x of headroom in the read pattern alone. Same-build same-process A/B (min-of-20): lvl0 1.613 -> 1.161 ms (1.39x), lvl1 0.431 -> 0.314 (1.37x), lvl2 0.230 -> 0.173 (1.33x), lvl3 0.089 -> 0.060 (1.48x), `K=1` calibration 0.511 -> 0.314 (1.63x). End to end on Vulkan (min-of-30): moge2 f16 53.96 -> 49.92 ms (1.081x), q8_0 51.86 -> 47.82 (1.084x); moge3 f16 63.80 -> 58.60 (1.089x), q8_0 61.78 -> 56.53 (1.093x). moge3 profile: IM2COL 17252.6 -> 12183.5 us (1.416x), total 65172.3 -> 60731.4 us (1.073x). `tile` is a PUSH CONSTANT (`vk_op_im2col_push_constants::tile`), not derived from `s0` inside the shader: the A/B control arm `MAPGGML_VK_NO_IM2COL_TP4` must disable the tiling on BOTH the grid and the shader, otherwise the "control" measures shader-TILE=4 on a 4x-oversized grid and is as fast as the tiled arm. Bit-exactness was proved against the ORIGINAL shader's dumps (9/9 shapes byte-identical, plus a full 201,867,264-element CPU replay at match frac 1.0000). `tile` was swept 2/4/8 on the moge3 profile (IM2COL 12574.5 / 12183.5 / 12970.2 us) — 4 matches CUDA 0006 |
+| `0009-ggml-generic-vk-pad-replicate.patch` | **generic** (Vulkan only), **BIT-EXACT** | the Vulkan half of 0004: `pad.comp` dispatches on `p.circular` as a MODE (`0` zero / `1` circular / `2` replicate) instead of a bool, so `ggml_pad_ext_replicate` finally runs on Vulkan. Before this, mode 2 would have silently taken the CIRCULAR branch — the Vulkan builder could not enable the single-kernel path at all. `tests/vk_ops_bench.cpp` section B, 10 ARCHIVED ROUNDS, measures the concat chain it replaces at 8.24-8.41 ms against 2.28-2.70 ms for ONE `ggml_pad_ext` of the same dst shape (3.11x-3.63x, median 3.52x, weighted over the real 4/14/14/14 moge pad shapes — the pad arm is BIMODAL because the 296x296x64 shape's 45 MB working set fits the 4090's 72 MB L2, so it runs anywhere in 0.034-0.060 ms / 754-1318 GB/s; never quote a single draw of it, and note that the 3.74x an earlier note carried is in no archived log while the 3.11x low end is reproducible in two of the ten rounds), and the pad values are proved identical by readback (0 of 1,478,656 elements differ on 74x74x256). End to end (same binary, 3 alternating rounds, min-of-30) the pad alone is worth 51.17 -> 46.66 ms on moge3 f16 Vulkan (1.097x) and 44.62 -> 41.15 ms on moge2 (1.084x); `MAPGGML_NO_PADREP` is the control arm |
+| `0010-ggml-generic-cpu-im2col-row-split.patch` | **generic** (CPU only), **BIT-EXACT** | `ggml_compute_forward_im2col_f32` / `_f16` parallelise over the OUTPUT ROWS instead of over IC. Upstream is `for (ioh) for (iow) for (iic = ith; iic < IC; iic += nth)`: the in/ioh/iow nests stay serial, so every thread walks the whole `N*OH*OW` space and pays the outer loop overhead `nth` times, and each thread's writes land at `dst_data + iic*(KH*KW)` — `nth` runs only `KH*KW*4` bytes apart, i.e. false sharing. **`MAPGGML_NO_CPU_IM2COL_ROWSPLIT` is the control arm** (set = upstream IC split, unset = shipped), read per CALL rather than `static const` so the A/B can run inside ONE process — a `static` would force process-level arms; the read costs 30 ns per call with a 92-entry environment, 74 im2col nodes x 32 threads = 2368 calls per moge inference = 0.071 ms on a 2590 ms CPU run (0.003%). `tests/cpu_ops_bench.cpp` section C, 32 threads, the real moge3 ConvStack shapes, **same process, arms alternating, 3 process rounds**: **372.37 / 381.81 / 392.38 -> 286.02 / 280.09 / 282.15 ms weighted = 1.30 / 1.36 / 1.39x** over the real 4/14/14/14 counts; per shape lvl0 592 1.55-1.72x, lvl1 296 1.18-1.35x, lvl2 148 1.04-1.19x and **lvl3 74 0.76-0.79x SLOWER** — with OH=74 and nth=32 each thread gets 2-3 rows, so the split granularity costs more than the contiguous-slice benefit. The weighted win is real and so is the per-shape regression; both are in the record. Bit-exact **MEASURED**: the bench compares the two arms' dst bytes and they are IDENTICAL on all four shapes in all three rounds, and at MODEL level the 12/12 gate log is byte-identical before and after. End to end, same binary and alternating: moge3 CPU f16 **1.050x** (2698.54 / 2714.97 / 2725.68 -> 2576.83 / 2573.12 / 2568.85 ms), moge2 **1.041x** (2399.78 / 2405.36 / 2411.37 -> 2305.01 / 2306.23 / 2304.70 ms). `src/ggml-cpu/ops.cpp` is touched by 0010 (im2col, hunks at 6530 / 6606) **and by 0011** (pad, hunk at 8357) — the hunks do not overlap and neither sits in the other's 3-line context window, so the per-patch reverse check is still meaningful; it is no longer the case that ops.cpp belongs to a single patch |
+| `0011-ggml-generic-cpu-pad-replicate.patch` | **generic** (CPU only), **BIT-EXACT** | the CPU half of 0004/0009: `ggml_compute_forward_pad_f32_replicate` implements `op_params[8] == 2`, which upstream CPU did not have — `ggml_compute_forward_pad` read the parameter through a `(bool)` cast, so mode 2 would have silently run the CIRCULAR path. Two bit-exact implementations behind ONE per-call env read (`MAPGGML_NO_CPU_PAD_REPLICATE`, unset = row-copy with a `memcpy` interior, set = the generic clamped-index loop shaped like the zero/circular ones). Before it, `pad_replicate_moge()` kept the CPU on the 4-cont + 4-concat ring (46 sites; the CPU dot census had 186 concat + 189 view + 340 cont nodes against Vulkan's 2 + 5 + 87, and `ggml_compute_forward_concat` alone was 3.88% = 102 ms of a 2631 ms iteration). `tests/cpu_ops_bench.cpp` section E2 measures the chain at 115-122 ms against 42-44 ms for ONE pad kernel of the same dst traffic, weighted over the real 4/14/14/14 pad sites. Wired in at `src/vggt_graph.cpp` `pad_replicate_moge()`, whose `has_padrep` now includes `CPU` |
+| `0012-ggml-generic-cpu-perf-logger.patch` | **generic** (CPU only), **BIT-EXACT**, instrumentation | a per-node wall-clock recorder in `ggml_graph_compute_thread`. The CPU threadpool already barriers after every node, so on thread 0 the interval `[before ggml_compute_forward, after that barrier]` IS the node's cost: no extra synchronization, no math touched. Output is one `CPU_PERF <node_n> <n_fused> <op> <type> <n_dims> ne0..ne3 <us>` line per node plus `CPU_PERF_TOTAL <n> nodes`; `node_n` is the index into `cgraph->nodes`, which is exactly the integer `ggml_graph_dump_dot` prints in the dot label, so the profile joins the dot graph PER NODE. Switch is `MAPGGML_CPU_PERF_LOGGER`, read on EVERY `ggml_graph_compute` call (never a static), so an A/B can flip it inside one process. Coverage: 4 steady blocks sum to 2659.54 / 2673.61 / 2660.85 / 2709.40 ms against a CLI `--timing` inference p50 of 2662.82 ms; 1052 nodes; 6/6 output md5s IDENTICAL on vs off. It exists because a symbol-level profiler hid a whole op family (pitfall #67): `perf` put `CONV_TRANSPOSE_2D` at 10.8 ms, the logger at 170.50 ms |
+| `0013-ggml-generic-cpu-convt-gemm.patch` | **generic** (CPU only), **NOT bit-exact** | the CPU half of 0007. With `k == s == 2` every output pixel belongs to exactly ONE phase `p = kh*2 + kw` (`oh = 2*ih + kh`, `ow = 2*iw + kw`), so the op is `O_p[co, pix] = sum_ci W_p[co, ci] * X[ci, pix]` — four GEMMs that all share `X`, stacked along M into ONE `llamafile_sgemm` call with `m = co*4 + p`. Upstream instead has thread 0 SERIALLY permute the kernel and the source and memset the whole dst, then every thread walks `(Cout, batch, ih, iw, kh, kw)` doing a length-Cin `vec_dot` plus a strided scatter-add: **109-206 GFLOP/s** on the three real moge3 shapes at 32 threads, against the ~850 GFLOP/s the same backend's tinyBLAS reaches on the encoder linears, and 2.3x (isolated microbench) to 3.0x (in-graph, patch 0012 logger) slower than torch's mkldnn on the same 12 calls. The repack + transpose are parallel over `Cout` / `Cin`, the GEMM is the collective call, and a phase scatter writes every dst element exactly once — so the upstream `memset(dst)` is not needed. The work buffer grows by exactly dst size for the matching shape (`ggml-cpu.c`'s `GGML_OP_CONV_TRANSPOSE_2D` case), because the plan is built once while the control variable is read per call. **`MAPGGML_NO_CPU_CONVT_GEMM` is the control arm**, read per CALL; a `false` return from `llamafile_sgemm` (k % 8, m % 4, n < 2 …) falls through to the upstream path, which rebuilds both permutes itself. `tests/cpu_ops_bench.cpp` section G, same process, arms alternating, 3 rounds, min-of-7: **150.06 -> 44.58 ms weighted = 3.37x** (per shape 15.26 -> 3.97 / 13.88 -> 4.64 / 8.37 -> 2.53 ms), against torch's 56.47 ms for the same 12 calls. End to end, same binary, 3 alternating rounds: moge2 CPU f16 **1.0506x** (2428.84 -> 2311.83 ms), moge3 **1.0649x** (2709.06 -> 2544.06 ms). NOT bit-exact by construction (tinyBLAS accumulates in vector registers over k in KN=8 chunks and hsums, `ggml_vec_dot_f32` does not): the microbench measures `max_abs` 2.3e-5 / 2.6e-6 / 6.7e-6, `max_abs/max|off|` ~5e-7, median rel ~2e-7, and the 12-cell gate is 12/12 with every `med_rel` UNCHANGED and only last-digit CPU movement (pitfalls #70-#72) |
 
-All seven are applied for every build (all 8 models). The split is organisational:
+| `0014-ggml-0270-cuda-repoint.patch` | **0.27.0 port** (CUDA) | the hand re-port of the CUDA hunks the 0.24→0.27 replay rejected (12 of 48/77/16/8/3 hunks in 0001/0002/0003/0004/0006): `norm.cu`'s F16 norm / group-norm re-implemented on upstream's NEW `norm_f32(nchannels, nsamples, stride_row, stride_channel, stride_sample)` signature (the old templated signature no longer exists), `im2col.cu`'s kernel re-diffed against the new `int64_t N` parameter (0001 + 0006), `pad.cu`'s replicate mode on the rewritten pad kernel, and `ggml-cuda.cu`'s `GGML_OP_CUSTOM` `supports_op` case — 0.27.0's switch has **no** `GGML_OP_CUSTOM` case at all, so without it the scheduler refuses every tagged submconv / refiner-pool node. It also carries the one BEHAVIOURAL fix the port needed: 0.27.0 computes `ldc = nb1 / sizeof(float)`, which is only right for an F32 dst, while 0001's direct-output path (old lever 0022) writes dst in the COMPUTE type — so the port divides by `sizeof(cuda_t)` when `dst->type == compute_type`. Without it every F16-dst GEMM dies inside cuBLAS with `GEMM_EX parameter number 16 had an illegal value` (pi4 CUDA aborted on both quants while CPU/Vulkan passed) |
+| `0015-ggml-0270-vulkan-repoint.patch` | **0.27.0 port** (Vulkan) | the hand re-port of the Vulkan hunks: upstream shrank `ggml-vulkan.cpp` from 20964 to 16684 lines and extracted `ggml-vulkan-{buffers,debug}.cpp` + `ggml-vulkan-{common,types,push-constants}.h`, so every pipeline DECLARATION and push-constant struct our patches added (`pipeline_refiner_*`, `pipeline_norm_f16`, `pipeline_get_rows_vec_*`, the refiner push constants, …) had to move into `ggml-vulkan-types.h` / `ggml-vulkan-push-constants.h`; this patch re-adds them there, plus the refiner dispatch/sync sites in the rewritten `ggml-vulkan.cpp` and the 0008 tile loop in the new `im2col.comp` |
+
+All fifteen are applied for every build (all 9 models). The split is organisational:
 the pi3 / vggt / dust3r / mapanything / moge2 builders execute nothing from
 0002/0003, so a reader can see at a glance which ggml changes a non-pi4 model
 depends on. Upstream rebase therefore has one generic conflict surface and one
 pi4 one.
 
-Adding a change: append a NEW numbered patch on top (`0006-<generic|pi4>-*.patch`)
+Adding a change: append a NEW numbered patch on top (`0016-<generic|pi4>-*.patch`)
 following pitfall #17 (`git add -N <new files> && git diff -- <only-this-patch's-files>`,
 then `bash scripts/verify_ggml_patch_stack.sh`). Do not hand-edit 0001/0002/
-0003/0004/0005.
+0003/0004/0005/0006/0007/0008/0009/0010/0011/0012/0013.
+
+A NEW patch should carry its own env-var control arm from the start (pitfall
+#62): 0010 shipped without one and its before/after pair had to be retracted
+because it had been measured across two different binaries.
 0003 is the worked example of that rule (`RESULT: PASS` on 2026-11-27); 0004
-(`RESULT: PASS` on 2026-12-08) and 0005 (`RESULT: PASS` on 2026-12-08) replay
-clean on top of it.
+(`RESULT: PASS` on 2026-12-08), 0005 (`RESULT: PASS` on 2026-12-08), 0008
+(`RESULT: PASS` on 2026-12-10, 8/8 applied, zero skipped) and 0009
+(`RESULT: PASS` on 2026-12-10, 9/9 applied, zero skipped) replay clean on top of it.
+The 15-patch 0.27.0 stack re-verified `RESULT: PASS` (15/15 applied, zero
+skipped, byte-identical to the live worktree, reverse back to pristine HEAD) on
+2026-12-12 (`benchmarks/results/ggml_upgrade_0270/verify_ggml_patch_stack_0270_shipped.txt`);
+the pre-port 13-patch 0.24.0 stack verified the same way the same day
+(`benchmarks/results/moge3/vk0013_ab/verify_ggml_patch_stack_2026-12-12.txt`).
+
+## The 0.27.0 port (2026-12-12) — how the stack was rebuilt
+
+`0.24.0 → 0.27.0` is 476 files changed (+66,263 / −29,736). A sequential
+`git apply --reject` replay of the 13-patch stack on `a05c992` rejected **37 of
+183 hunks (20.2%)** in 6 patches; the other 7 applied 100% cleanly. The
+regenerated stack is mechanical, not a hand merge:
+
+1. a scratch worktree at `a05c992` replayed the 13 ORIGINAL patches in order
+   with `git apply --reject`, snapshotting the index after each one
+   (`git write-tree`, no commits needed);
+2. each regenerated patch is `git diff <tree_{i-1}> <tree_i>` — i.e. exactly
+   the hunks that applied, re-contextualised against 0.27.0. 0005/0007/0009/
+   0010/0011/0012/0013 are kept BYTE-IDENTICAL to the 0.24.0 files because
+   they applied cleanly;
+3. the delta between that auto-replayed state and the hand-fixed candidate tree
+   became 0014 (CUDA) + 0015 (Vulkan) — 8 files, +350/−31;
+4. verified three ways: fresh worktree + `--3way` replay = **15/15 applied,
+   zero skipped**, byte-identical to the validated candidate; re-running the
+   applier on the applied tree skips all 15 (0001/0002 as "superseded", since
+   0014/0015 edit their lines — the documented behaviour for this stack); and
+   `scripts/verify_ggml_patch_stack.sh` (plain-apply replay from HEAD, no
+   `--3way` fallback allowed) → `RESULT: PASS`.
+
+Two traps this port exposed, both recorded as pitfalls in AGENTS.md:
+
+* **`ldc` vs the direct-F16-dst path** (see 0014 above): a silently wrong
+  stride is rejected by cuBLAS only when it drops below `m`; a shape where
+  `ne0/2 >= ne01` would instead have produced a silently wrong GEMM.
+* **a candidate build tree must be configured with `-DMAP_GGML_CUDA=ON` /
+  `-DMAP_GGML_VULKAN=ON`, not just `-DGGML_CUDA=ON`**: `GGML_*` only builds
+  the backend library, while `MAP_GGML_*` is what defines `MAP_USE_CUDA` /
+  `MAP_USE_VULKAN` in `src/backend.cpp`. Without it `init_backend("auto")`
+  falls through to CPU, the CLI prints `backend: CPU`, and a whole
+  "CUDA + Vulkan" gate matrix passes while running every cell on the CPU —
+  the 12/12 of the first candidate attempt was exactly that. Always check the
+  `backend:` line of a GPU gate log before quoting it.
+
+0009 carries one trap worth remembering before touching `pad.comp` again: the
+push-constant field is still named `circular` and the host still fills it from
+`dst->op_params[8]`, which is a MODE, not a flag. A `!= 0u` test silently turns
+mode 2 into circular padding, and the result still looks plausible (a replicate
+ring and a circular ring differ only in the outermost row/column). The only
+reliable guard is a readback comparison against the concat chain, which is what
+`tests/vk_ops_bench.cpp` and the 0009 A/B record do.
+
+0008 carries one shader-level trap worth remembering before touching
+`im2col.comp` again: `layout(local_size_x_id = 0)` and
+`layout(constant_id = 0) const uint BLOCK_SIZE = 32` share the SAME
+specialization id, so the effective `local_size_x` is `BLOCK_SIZE` (32 on this
+device), **not** the 512 the pipeline is created with. The 512-element reach per
+workgroup comes from `BLOCK_SIZE` threads x `NUM_ITER = 512/BLOCK_SIZE` unrolled
+steps. An earlier draft of 0008 deleted `NUM_ITER` and silently wrote only 32 of
+every 512 `chw_idx` — measured as exactly 64 of 576 correct dst slots (chw
+0..31 and 512..543), with the timing side reporting a physically impossible
+4663 GB/s. `NUM_ITER` and the `delta_ic`/`delta_rem`/`delta_ky`/`delta_kx` wrap
+chain are load-bearing; the `TILE` loop goes INSIDE them, not instead of them.
 
 Build note: `src/ggml-cuda/CMakeLists.txt` collects sources with a
 configure-time `file(GLOB *.cu)`, so a patch that ADDS a `.cu` file (0003 adds

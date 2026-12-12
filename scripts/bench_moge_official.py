@@ -111,6 +111,8 @@ def run_side(side, args, cfg_path, out_path, log_path, spec, py, shim):
            "--output", str(out_path),
            "--mg", args.mg,
            "--ngpu", "1"]
+    if args.dump_pred:
+        cmd.append("--dump_pred")
     if side == "torch":
         cmd += ["--", "--version", spec["version"],
                 "--pretrained", args.pretrained,
@@ -203,6 +205,16 @@ def main():
                          "Use after re-running ONE side (e.g. the cpp side "
                          "after a builder fix): the torch side is unchanged, "
                          "so re-running it would only burn GPU time.")
+    ap.add_argument("--dump-pred", action="store_true",
+                    help="pass the harness's --dump_pred so every sample's "
+                         "<dump>/<bench>/<sample>/pred/fov.json survives. "
+                         "This is what makes the fov_x rows diagnosable per "
+                         "image: `deviation`/`mae` are MEANS over a "
+                         "benchmark's images, so the aggregate delta cannot "
+                         "distinguish a zero-mean chaotic spread from a "
+                         "systematic bias -- only the per-image deltas can. "
+                         "Writes PNG/EXR per sample too, so keep it on a "
+                         "--subset.")
     args = ap.parse_args()
 
     spec = ARCH[args.arch]

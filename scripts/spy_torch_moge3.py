@@ -68,6 +68,18 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "third_party" / "mapanything-src"))
 from mapanything.models.external.moge.models.v2 import MoGeModel  # noqa: E402
 
+# The mapanything import above flips matmul.allow_tf32 True and
+# float32_matmul_precision to "high" PROCESS-WIDE. The cpp side runs true fp32 and
+# this file IS the gate reference, so leaving TF32 on would gate moge3 against a
+# reference that is not the official fp32 one. Measured 2026-12-09: TF32 is worth
+# 1.2376x on speed and shifts the reference by points max_rel 1.198e-02 /
+# normal max_rel 8.559e+01 against moge-src fp32. With TF32 pinned off, the
+# vendored copy is BIT-EXACT to moge-src on intrinsics/depth/normal and
+# points max_rel 6.389e-05. See scripts/pin_fp32.py.
+sys.path.insert(0, str(REPO / "scripts"))
+from pin_fp32 import pin_fp32  # noqa: E402
+pin_fp32("spy_torch_moge3: gate reference must be fp32")
+
 frames_bin, H, W, S, out_dir = (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]),
                                 int(sys.argv[4]), sys.argv[5])
 NUM_TOKENS = int(sys.argv[6]) if len(sys.argv) > 6 else None

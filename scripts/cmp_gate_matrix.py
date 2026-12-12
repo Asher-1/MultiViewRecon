@@ -94,6 +94,40 @@ def rep_scalar(name, a, b, thr):
     return okk
 
 
+def rep_refiner(name, c, t, thr_med, thr_corr=0.99, thr_ratio=0.05, floor=0.05):
+    """Refiner-only row: correlation + effect size + median relative error.
+
+    `out_logz` is a SIGNED residual whose typical magnitude (absmean 1.03e-02
+    at step 1) is far below the 0.05 floor rep_rel uses for point maps, so a
+    med_rel alone is not enough to make the row robust:
+      * a refiner that never ran gives an all-zero residual -> corr is
+        undefined (nan) and the absmean ratio is 0 -> caught structurally,
+        not just numerically;
+      * a refiner that ran the WRONG NUMBER of steps gives corr 0.45 /
+        med_rel 0.126 (measured, step 1 vs step 3);
+      * a residual that is merely rescaled would pass a loose med_rel but
+        fails |ratio - 1| < thr_ratio.
+    """
+    d = np.abs(c - t)
+    med = float(np.median(d / np.maximum(np.abs(t), floor)))
+    mx = float(d.max())
+    a = np.asarray(c, dtype=np.float64).ravel()
+    b = np.asarray(t, dtype=np.float64).ravel()
+    a = a - a.mean()
+    b = b - b.mean()
+    den = float(np.sqrt((a * a).sum() * (b * b).sum()))
+    cc = float((a * b).sum() / den) if den > 0 else float("nan")
+    am_c, am_t = float(np.abs(c).mean()), float(np.abs(t).mean())
+    ratio = am_c / am_t if am_t > 0 else float("inf")
+    okk = (med < thr_med and cc > thr_corr
+           and abs(ratio - 1.0) < thr_ratio)
+    print(f"  {name:18s} corr {cc:.6f}  absmean cpp/ref {ratio:.4f}  "
+          f"max {mx:.3e}  med_rel {med:.6f}  (gate corr > {thr_corr}, "
+          f"|ratio-1| < {thr_ratio}, med_rel < {thr_med:g})"
+          + ("" if okk else "  [FAIL]"))
+    return okk
+
+
 ok = True
 if arch == "pi3":
     td = REF or "/tmp/pi3_spy2"            # dir-style: <td>/pose16.bin ...
@@ -320,20 +354,28 @@ elif arch in ("moge2", "moge3"):
     # cx=cy=0.5) recovered host-side, .scale.bin the exp(scale head) factor.
     # Reference: spy_torch_moge2.py (fp32, apply_mask=False, S=1).
     #
-    # THRESHOLD CALIBRATION (2026-12-07, gate frames = view 0 of
-    # /tmp/frames518.bin; worst floor over cpu/cuda/vulkan x 1.5 headroom):
+    # THRESHOLD CALIBRATION (recalibrated 2026-12-10 on the current binaries,
+    # gate frames = view 0 of /tmp/frames518.bin; worst floor over
+    # cpu/cuda/vulkan x 1.5 headroom):
     #                        f16  (cpu / cuda / vulkan)        thr
-    #   local_points med_rel 0.00046 / 0.00109 / 0.00190   ->  0.0030
-    #   depth        med_rel 0.00039 / 0.00051 / 0.00206   ->  0.0032
-    #   mask         disagree 0.00006 / 0.00045 / 0.00222  ->  0.0034
-    #   intrinsics   rel      0.00008 / 0.00065 / 0.00023  ->  0.0010
-    #   scale        rel      0.00043 / 0.00121 / 0.00261  ->  0.0040
+    #   local_points med_rel 0.00046 / 0.00115 / 0.00040   ->  0.0018
+    #   depth        med_rel 0.00039 / 0.00087 / 0.00038   ->  0.0014
+    #   mask         disagree 0.00006 / 0.00021 / 0.00040  ->  0.0006
+    #   intrinsics   rel      0.00008 / 0.00039 / 0.00002  ->  0.0006
+    #   scale        rel      0.00043 / 0.00119 / 0.00046  ->  0.0018
     #                        q8_0 (cpu / cuda / vulkan)       thr
-    #   local_points med_rel 0.00192 / 0.01520 / 0.00189   ->  0.0230
-    #   depth        med_rel 0.00441 / 0.01977 / 0.00104   ->  0.0300
-    #   mask         disagree 0.00079 / 0.00124 / 0.00244  ->  0.0037
-    #   intrinsics   rel      0.00281 / 0.00471 / 0.00326  ->  0.0071
-    #   scale        rel      0.00177 / 0.01409 / 0.00309  ->  0.0212
+    #   local_points med_rel 0.00192 / 0.00833 / 0.00179   ->  0.0125
+    #   depth        med_rel 0.00441 / 0.01137 / 0.00186   ->  0.0171
+    #   mask         disagree 0.00079 / 0.00313 / 0.00145  ->  0.0047
+    #   intrinsics   rel      0.00281 / 0.00346 / 0.00363  ->  0.0055
+    #   scale        rel      0.00177 / 0.00511 / 0.00297  ->  0.0077
+    # The 2026-12-07 table this replaces was calibrated against DIFFERENT
+    # binaries on both ends: its Vulkan column ran with NV_coopmat2 ON (moge2
+    # f16 lp 0.00190 vs 0.00040 now -- see RESULTS.md 14.8) and its CUDA q8_0
+    # column predates ggml patches 0004-0007 (mask 0.00124 -> 0.00313, i.e.
+    # 2.5x worse). Recalibrating on one run therefore moves the mask row UP
+    # and every other row DOWN; the mask is the one metric whose floor is a
+    # property of the sigmoid==0.5 contour rather than of the arithmetic.
     # q8_0 does NOT follow the global 3x scale constant (CUDA's q8_0 point
     # floor is 8x the f16 one, the mask is quant-independent), so the table is
     # explicit per quant. The host-side focal/shift solve is a damped LM
@@ -347,44 +389,45 @@ elif arch in ("moge2", "moge3"):
     n = np.fromfile(f"{prefix}.local_points.bin", np.float32).size // 3
     H = W = int(round((n / S) ** 0.5))
     # (points med_rel, depth med_rel, mask disagree, fx/fy rel, scale rel)
-    THR = {"f16": (0.0030, 0.0032, 0.0034, 0.0010, 0.0040),
-           "q8_0": (0.0230, 0.0300, 0.0037, 0.0071, 0.0212)}
-    # MoGe-3 needs its OWN floors. Measured 2026-12-08 on the same gate frames
-    # (view 0 of /tmp/frames518.bin):
+    THR = {"f16": (0.0018, 0.0014, 0.0006, 0.0006, 0.0018),
+           "q8_0": (0.0125, 0.0171, 0.0047, 0.0055, 0.0077)}
+    # MoGe-3 needs its OWN floors (recalibrated 2026-12-10, same run):
     #                        f16  (cpu / cuda / vulkan)        thr (worst x1.5)
-    #   local_points med_rel 0.00033 / 0.00103 / 0.00683   ->  0.0105
-    #   depth        med_rel 0.00035 / 0.00156 / 0.00613   ->  0.0095
-    #   mask         disagree 0.000019 / 0.000112 / 0.000272 -> 0.0005
-    #   intrinsics   rel      0.000041 / 0.000846 / 0.000990 -> 0.0015
-    #   scale        rel      0.000235 / 0.001005 / 0.006113 -> 0.0095
+    #   local_points med_rel 0.00033 / 0.00113 / 0.00034   ->  0.0017
+    #   depth        med_rel 0.00035 / 0.00137 / 0.00019   ->  0.0021
+    #   mask         disagree 0.000019 / 0.000060 / 0.000112 -> 0.00017
+    #   intrinsics   rel      0.000041 / 0.000327 / 0.000328 -> 0.0005
+    #   scale        rel      0.000235 / 0.000375 / 0.001221 -> 0.0019
     #                        q8_0 (cpu / cuda / vulkan)       thr
-    #   local_points med_rel 0.00640 / 0.00294 / 0.00263   ->  0.0100
-    #   depth        med_rel 0.00746 / 0.00340 / 0.00403   ->  0.0115
-    #   mask         disagree 0.000347 / 0.000801 / 0.000641 -> 0.0013
-    #   intrinsics   rel      0.002480 / 0.004006 / 0.004764 -> 0.0075
-    #   scale        rel      0.002130 / 0.005273 / 0.001315 -> 0.0080
+    #   local_points med_rel 0.00640 / 0.00283 / 0.00251   ->  0.0096
+    #   depth        med_rel 0.00746 / 0.00292 / 0.00287   ->  0.0112
+    #   mask         disagree 0.000347 / 0.000578 / 0.000570 -> 0.0009
+    #   intrinsics   rel      0.002480 / 0.004376 / 0.003847 -> 0.0066
+    #   scale        rel      0.002130 / 0.004415 / 0.002857 -> 0.0067
     #
-    # WHY moge3's Vulkan f16 floor is 3.6x moge2's (0.00683 vs 0.00190) -- it
-    # is a property of the CHECKPOINT, not of this integration, and four
-    # measurements pin it down:
-    #   1. the normal head cannot be the cause: binary-patching
-    #      moge3.has_normal_head to false makes the graph 2381 nodes (identical
-    #      in shape to moge2's) and leaves lp/depth/scale BIT-IDENTICAL
-    #      (0.00683 / 0.00613 / 0.006113). nhead never feeds lp/depth/scale.
-    #   2. it is not the F16 path: an f32 moge3 GGUF gives 0.00678 / 0.00607,
-    #      i.e. the same floor, while an f32 moge2 GGUF gives 0.00180 / 0.00196
-    #      on the same Vulkan build -- so Vulkan's f32 GEMM shaders are fine
-    #      and the two checkpoints simply amplify their rounding differently.
-    #   3. it is not the weights or the graph: CPU f16 0.00033 and CUDA f16
-    #      0.00103 are at moge2's level.
-    #   4. q8_0 is ACCURATE than f16/f32 on Vulkan (0.00263), which is the
-    #      signature of a shader-path difference (quantized matmul vs f32 GEMM)
-    #      rather than of precision loss.
-    # Per AGENTS.md the floors are calibrated to the model's own noise floor,
-    # so moge3 gets its own table instead of inheriting moge2's.
+    # The 2026-12-08 table this replaces concluded that moge3's Vulkan f16
+    # floor (0.00683, 3.6x moge2's) is "a property of the CHECKPOINT, not of
+    # this integration", on four measurements: the normal head binary-patched
+    # out, an f32 GGUF reproducing the same floor, the CPU/CUDA floors being
+    # at moge2's level, and q8_0 being MORE accurate than f16 on Vulkan. That
+    # conclusion is FALSIFIED. All four are equally consistent with a Vulkan
+    # SHADER-PATH difference, and the f32-GGUF one does not discriminate at
+    # all: NV_coopmat2 rounds its operands to fp16 regardless of the weight
+    # dtype, so an f32 GGUF hits the same shader. Disabling coopmat2
+    # (BackendOptions::vk_coopmat2, off by default since 2026-12-10) moves
+    # that same cell from 0.00683 to 0.00034 -- 20x, and BELOW CUDA's 0.00113.
+    # Full 2x2 (arch x quant) A/B plus the per-knob attribution: RESULTS.md
+    # 14.8. Per AGENTS.md the floors are calibrated to the model's own noise
+    # floor, so moge3 keeps its own table instead of inheriting moge2's.
+    #
+    # Consequence worth stating: the recalibrated thresholds now have POWER
+    # over the Vulkan shader path. A control arm run with --vk-coopmat2 fails
+    # the moge3 f16 rows by 4-20x (lp 0.00683 vs 0.0017, depth 0.00613 vs
+    # 0.0021, scale 0.006113 vs 0.0019), which is what a gate is for; under
+    # the old table the same arm passed with 1.5x margin.
     if arch == "moge3":
-        THR = {"f16": (0.0105, 0.0095, 0.0005, 0.0015, 0.0095),
-               "q8_0": (0.0100, 0.0115, 0.0013, 0.0075, 0.0080)}
+        THR = {"f16": (0.0017, 0.0021, 0.00017, 0.0005, 0.0019),
+               "q8_0": (0.0096, 0.0112, 0.0009, 0.0066, 0.0067)}
     tp, tdp, tm, ti, ts = THR.get(q, THR["f16"])
     t = load(f"{td}/local_points.bin", (S, H, W, 3))
     c = load(f"{prefix}.local_points.bin", (S, H, W, 3))
@@ -405,17 +448,105 @@ elif arch in ("moge2", "moge3"):
     cs_ = float(load(f"{prefix}.scale.bin")[0])
     ok &= rep_scalar("scale", cs_, ts_, ts)
     # normal head: only when BOTH sides carry it (moge-2-vitl has none).
-    # Calibrated on moge3 (worst backend x1.5): f16 0.00004 / 0.00018 / 0.00073
-    # -> 0.0015; q8_0 0.00094 / 0.00150 / 0.00129 -> 0.0030. The pre-existing
-    # 0.050 * scale placeholder was two orders of magnitude looser, which
-    # would have hidden a real normal-head regression.
+    # Recalibrated 2026-12-10 on moge3 (worst backend x1.5): f16 0.00004 /
+    # 0.00016 / 0.00021 -> 0.00032; q8_0 0.00094 / 0.00134 / 0.00133 ->
+    # 0.0020. The pre-existing 0.050 * scale placeholder was two orders of
+    # magnitude looser, which would have hidden a real normal-head regression.
     import os
     if os.path.exists(f"{td}/normal.bin") and os.path.exists(f"{prefix}.normal.bin"):
         t = load(f"{td}/normal.bin", (S, H, W, 3))
         c = load(f"{prefix}.normal.bin", (S, H, W, 3))
-        nthr = {"f16": 0.0015, "q8_0": 0.0030}.get(q, 0.050 * scale) \
+        nthr = {"f16": 0.00032, "q8_0": 0.0020}.get(q, 0.050 * scale) \
             if arch == "moge3" else 0.050 * scale
         ok &= rep("normal", c, t, nthr)
+    # ---- refiner-only rows (Stage B) ------------------------------------
+    # Q7 (MoGe-3_EVALUATION.md, RESULTS.md 14.7): the end-to-end rows above
+    # CANNOT see a missing refiner. Re-measured 2026-12-10 on the current
+    # references (torch vs torch, rep_rel with the 0.05 floor):
+    #   steps 0 vs 1  points med_rel 0.007149   depth 0.006957
+    #   steps 0 vs 3  points med_rel 0.012511   depth 0.011728
+    #   steps 1 vs 3  points med_rel 0.006795   depth 0.006405
+    # Against the OLD moge3 f16 gate of 0.0105 the first and third arms PASSED,
+    # i.e. a Stage-B implementation whose refiner silently no-ops -- or runs
+    # one step instead of three -- would have shipped green. The refiner
+    # residual is only ~1.5% of log-depth (out_logz absmean 1.026e-02 against
+    # logz absmean 0.677), which is why the end-to-end rows have almost no
+    # power over it.
+    #
+    # So Stage B gets a metric whose effect size is 100% refiner: out_logz
+    # itself, dumped from BOTH sides. Torch side:
+    # scripts/spy_torch_moge3_refiner.py (real moge/model/v3.py, flex_gemm shim
+    # on, both TF32 knobs off) -> <td>/out_logz_step{k}.bin + refiner_meta.json.
+    # cpp side: cli.cpp writes <prefix>.out_logz_step{k}.bin from
+    # VGGTOutputs::refiner_out_logz. The rows exist ONLY when the reference
+    # directory carries refiner_meta.json, so a Stage-A reference leaves this
+    # gate byte-for-byte as it was.
+    #
+    # THRESHOLD: 0.02 med_rel is NOT a noise-floor calibration -- no Stage-B
+    # cpp arm exists yet to calibrate against. It is derived from the measured
+    # WRONG-ARM signals, which a gate must be able to fail:
+    #   no-op (cpp residual = 0)          med_rel 0.1525  corr nan    ratio 0
+    #   step 1 vs step 3                  med_rel 0.1258  corr 0.4457
+    #   reference vs itself, re-run       med_rel 2.8e-08 corr 1.0000
+    # so 0.02 sits 6-7x below both wrong arms and ~6 orders above the
+    # reference's own run-to-run spread (the Triton kernels are not bit-exact
+    # run to run; max|d| 5.96e-08 on out_logz). RECALIBRATE to the measured
+    # Stage-B floor (worst backend x 1.5) when the graph lands, exactly as the
+    # tables above were.
+    if arch == "moge3":
+        import json
+        rmeta_p = f"{td}/refiner_meta.json"
+        if os.path.exists(rmeta_p):
+            rmeta = json.load(open(rmeta_p))
+            ref_steps = int(rmeta["refine_steps"])
+            r_hp, r_wp = int(rmeta["hp"]), int(rmeta["wp"])
+            cpp_steps = 0
+            while os.path.exists(f"{prefix}.out_logz_step{cpp_steps + 1}.bin"):
+                cpp_steps += 1
+            cpp_decl = None
+            if os.path.exists(f"{prefix}.meta.json"):
+                try:
+                    cpp_decl = int(json.load(open(f"{prefix}.meta.json"))
+                                   .get("refine_steps", 0))
+                except Exception:
+                    cpp_decl = None
+            # The step count is checked FIRST and on its own: a cpp arm that
+            # declares three steps and writes one dump (or none) must not be
+            # able to reach the numeric rows at all.
+            okk = (cpp_steps == ref_steps) and (cpp_decl in (None, ref_steps))
+            print(f"  refiner steps    cpp ran {cpp_steps} (meta declares "
+                  f"{cpp_decl})  ref {ref_steps}  (gate: must be equal)"
+                  + ("" if okk else "  [FAIL]"))
+            ok &= okk
+            if okk:
+                RTHR = 0.02
+                for k in range(1, ref_steps + 1):
+                    for tag in ("logz_in", "out_logz", "logz_refined"):
+                        cp = f"{prefix}.{tag}_step{k}.bin"
+                        rp = f"{td}/{tag}_step{k}.bin"
+                        want = S * r_hp * r_wp
+                        if not os.path.exists(cp):
+                            print(f"  {tag}_step{k}  MISSING on the cpp side "
+                                  f"({cp})  [FAIL]")
+                            ok = False
+                            continue
+                        have = np.fromfile(cp, np.float32).size
+                        if have != want:
+                            print(f"  {tag}_step{k}  cpp size {have} != "
+                                  f"{want} (= S*hp*wp = {S}*{r_hp}*{r_wp})"
+                                  "  [FAIL]")
+                            ok = False
+                            continue
+                        c = load(cp, (S, r_hp, r_wp))
+                        t = load(rp, (S, r_hp, r_wp))
+                        if tag == "out_logz":
+                            ok &= rep_refiner(f"out_logz step{k}", c, t, RTHR)
+                        else:
+                            # logz_in / logz_refined are the Stage-A head
+                            # stream, so they answer to the depth floor; a
+                            # residual mismatch that comes from a wrong INPUT
+                            # must not be blamed on the refiner.
+                            ok &= rep_rel(f"{tag} step{k}", c, t, tdp)
 elif arch == "vggt":
     td = REF or "/tmp/vggt1b_torch"         # prefix-style: <td>.pose.bin ...
     t = load(f"{td}.pose.bin", (S, 9))

@@ -42,6 +42,30 @@ float lcg_next(unsigned int& state) {
 
 int g_failures = 0;
 
+// The pi3 family (pi3 / pi3x) has no dedicated depth head: the official
+// convention is camera-z of the local points, so Pi3Impl::run() leaves
+// VGGTOutputs::depth empty. cli.cpp applies exactly this fallback when it
+// writes .depth.bin and capi.cpp does the same for the C ABI; without it
+// here every depth read below dereferenced an empty vector.
+void ensure_depth(VGGTOutputs& o) {
+    if (o.depth.empty() && !o.local_points.empty()) {
+        const size_t n = o.local_points.size() / 3;
+        o.depth.resize(n);
+        for (size_t i = 0; i < n; i++) o.depth[i] = o.local_points[3 * i + 2];
+    }
+}
+
+// Pose layout is an architecture property: the vggt family carries
+// pose_enc {S,9}; the pi3 family carries camera_poses {S,4,4} row-major and
+// leaves pose_enc EMPTY; dust3r carries no pose at all. Reading pose_enc
+// unconditionally segfaulted on every non-vggt checkpoint.
+const std::vector<float>& pose_of(const VGGTOutputs& o, size_t& stride) {
+    if (o.pose_enc.size() >= 2 * 9) { stride = 9; return o.pose_enc; }
+    if (o.camera_poses.size() >= 2 * 16) { stride = 16; return o.camera_poses; }
+    stride = 0;
+    return o.pose_enc;  // empty -> caller must skip
+}
+
 void check(bool ok, const char* name, const std::string& detail) {
     std::printf("[%s] %s%s%s\n", ok ? "PASS" : "FAIL", name,
                 ok ? "" : " — ", detail.c_str());
@@ -76,22 +100,38 @@ int main(int argc, char** argv) {
         std::printf("[FAIL] runtime\n");
         return 1;
     }
+    ensure_depth(out);
+    // Dense outputs live at the PATCH-ALIGNED resolution (Hp*ps, Wp*ps), not
+    // at the input resolution: 256 in -> 252 out for a patch-14 checkpoint,
+    // 256 out for dust3r's patch-16. Every dense read below is indexed with
+    // the reported output geometry.
+    const int Ho = out.out_h > 0 ? out.out_h : H;
+    const int Wo = out.out_w > 0 ? out.out_w : W;
+    const size_t npix = (size_t)S * Ho * Wo;
+    if (out.depth.size() < npix) {
+        std::printf("[FAIL] depth buffer too small: %zu < %zu (out %dx%d)\n",
+                    out.depth.size(), npix, Wo, Ho);
+        return 1;
+    }
 
-    double pose_01 = std::fabs((double)out.pose_enc[0] - out.pose_enc[9]);
-    for (int k = 1; k < 9; k++) {
-        pose_01 = std::max(pose_01,
-                           std::fabs((double)out.pose_enc[k] - out.pose_enc[9 + k]));
+    size_t pstride = 0;
+    const std::vector<float>& pose = pose_of(out, pstride);
+    double pose_01 = 0.0;
+    for (size_t k = 0; pstride && k < pstride; k++) {
+        pose_01 = std::max(pose_01, std::fabs((double)pose[k] -
+                                              pose[pstride + k]));
     }
     double depth_01 = 0.0;
-    for (int i = 0; i < H * W; i++) {
+    for (size_t i = 0; i < (size_t)Ho * Wo; i++) {
         depth_01 = std::max(depth_01,
-                            std::fabs((double)out.depth[i] - out.depth[H * W + i]));
+                            std::fabs((double)out.depth[i] -
+                                      out.depth[(size_t)Ho * Wo + i]));
     }
-    char buf[160];
+    char buf[200];
     std::snprintf(buf, sizeof(buf),
-                  "cpp identical-frames pose_diff=%.4f depth_diff=%.4f "
+                  "cpp identical-frames out=%dx%d pose_diff=%.4f depth_diff=%.4f "
                   "(first-frame vs other-frame tokens make this >0 by design)",
-                  pose_01, depth_01);
+                  Wo, Ho, pose_01, depth_01);
     std::printf("[INFO] %s\n", buf);
 
     // structural sanity: distinct frames must give distinct outputs
@@ -106,8 +146,14 @@ int main(int argc, char** argv) {
             std::printf("[FAIL] sanity runtime\n");
             return 1;
         }
+        ensure_depth(out2);
+        if (out2.depth.size() < npix) {
+            std::printf("[FAIL] sanity depth buffer too small: %zu < %zu\n",
+                        out2.depth.size(), npix);
+            return 1;
+        }
         double d = 0.0;
-        for (int i = 0; i < H * W; i++) {
+        for (size_t i = 0; i < (size_t)Ho * Wo; i++) {
             d = std::max(d, std::fabs((double)out.depth[i] - out2.depth[i]));
         }
         std::snprintf(buf, sizeof(buf), "depth_frame0_cross=%.4f (expect >0)",
@@ -143,10 +189,16 @@ int main(int argc, char** argv) {
             std::printf("[INFO] reference bin pair not found under %s; "
                         "skipping numeric parity\n", base.c_str());
         } else {
+            // pose: only the vggt family writes pose_enc {S,9}; the pi3
+            // family writes camera_poses {S,4,4} and dust3r writes nothing,
+            // so the reference pose comparison is gated on the layout.
+            const bool has_pose_enc = out.pose_enc.size() >= (size_t)S * 9;
             double pose_d = 0.0;
-            for (int k = 0; k < S * 9; k++) {
-                pose_d = std::max(pose_d,
-                                  std::fabs((double)tp[k] - out.pose_enc[k]));
+            if (has_pose_enc) {
+                for (int k = 0; k < S * 9; k++) {
+                    pose_d = std::max(pose_d,
+                                      std::fabs((double)tp[k] - out.pose_enc[k]));
+                }
             }
             // depth: median relative error (same metric as the gate /
             // test_matrix.py: rel = |d-r| / max(|r|, 0.05), median over all)
@@ -164,7 +216,7 @@ int main(int argc, char** argv) {
                                        : rel[rel.size() / 2];
             std::snprintf(buf, sizeof(buf), "pose=%.4f depth_med_rel=%.4f",
                           pose_d, depth_d);
-            check(pose_d < 0.05 && depth_d < 0.08,
+            check((!has_pose_enc || pose_d < 0.05) && depth_d < 0.08,
                   "S=2 outputs agree with PyTorch reference", buf);
         }
     }

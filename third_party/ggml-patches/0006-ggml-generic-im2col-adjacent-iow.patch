@@ -1,23 +1,8 @@
 diff --git a/src/ggml-cuda/im2col.cu b/src/ggml-cuda/im2col.cu
+index 21b3eee..fdf3ae4 100644
 --- a/src/ggml-cuda/im2col.cu
 +++ b/src/ggml-cuda/im2col.cu
-@@ -58,6 +58,15 @@
-     const int64_t IC_KH_KW = IC * KH * KW;
-     const int64_t num_blocks = (IC_KH_KW + CUDA_IM2COL_BLOCK_SIZE - 1) / CUDA_IM2COL_BLOCK_SIZE;
-     const int64_t N_OH = N * OH;
-+    // map-anything-ggml patch 0006: adjacent-iow tiling, s0==1 only (the reuse
-+    // needs iiw to advance by one per iow). MAPGGML_NO_IM2COL_TP4 is the A/B
-+    // control arm; set-but-empty also disables, so an "on" run must UNSET it.
-+    // Placed after N_OH rather than right after IC_KH_KW so this hunk's 3-line
-+    // lead context stays clear of patch 0001's tail context in this file.
-+    if (s0 == 1 && getenv("MAPGGML_NO_IM2COL_TP4") == nullptr) {
-+        ggml_cuda_im2col_tp4(x, dst, IW, IH, OW, OH, KW, KH, IC, N, IC_IH_IW, IH_IW, s0, s1, p0, p1, d0, d1, stream);
-+        return;
-+    }
-     const int64_t KH_KW = KW*KH;
-     dim3 block_nums(num_blocks, MIN(OW, MAX_GRIDDIM_Y), MIN(N_OH, MAX_GRIDDIM_Z));
-     im2col_kernel<<<block_nums, MIN(IC_KH_KW, CUDA_IM2COL_BLOCK_SIZE) , 0, stream>>>(x, dst, IC, IW, IH, OH, OW, KW, KH,
-@@ -281,3 +290,116 @@
+@@ -278,3 +278,116 @@ void ggml_cuda_op_im2col_3d(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
                             s0, s1, s2, p0, p1, p2, d0, d1, d2, stream);
      }
  }
@@ -135,6 +120,7 @@ diff --git a/src/ggml-cuda/im2col.cu b/src/ggml-cuda/im2col.cu
 +MAPGGML_IM2COL_TP4_WRAP(half,  float)
 +// ======================================================= end patch 0006 ====
 diff --git a/src/ggml-cuda/im2col.cuh b/src/ggml-cuda/im2col.cuh
+index 2da1223..0245345 100644
 --- a/src/ggml-cuda/im2col.cuh
 +++ b/src/ggml-cuda/im2col.cuh
 @@ -4,3 +4,24 @@

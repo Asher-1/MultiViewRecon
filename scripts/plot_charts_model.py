@@ -60,7 +60,37 @@ def load_json(p):
     return json.loads(Path(p).read_text())
 
 
-def chart_latency(lat, torch_refs, out, arch):
+def _stat_ms(entry, stat):
+    """Pick the latency statistic from a bench_latency.py entry.
+
+    `min` is the default because this box has a PERMANENT co-tenant: a NoMachine
+    remote desktop (`/usr/NX/bin/nxnode.bin`, 34 d uptime, 500 MiB, 22-28% util)
+    that `refresh_latency_charts.sh`'s "wait for an exclusive GPU" can never
+    escape. Contention only ADDS latency, so min-of-N converges to the
+    uncontended value while p50 does not — measured 2026-12-09 on moge3 f16 CUDA:
+    p50 40.74 / min 38.17 / uncontended 37.99. Falls back to p50 for JSONs that
+    carry no per-iteration list (the older fleet cells).
+    """
+    if stat == "p50":
+        return entry["inference_ms"]["p50"]
+    it = entry.get("iterations_ms")
+    if not it:
+        it = (entry.get("samples") or [{}])[0].get(
+            "timing_ms", {}).get("iterations_ms")
+    return min(it) if it else entry["inference_ms"]["p50"]
+
+
+def _stat_ms_torch(r, stat):
+    """Same statistic for the torch reference JSONs."""
+    if stat == "p50":
+        return r["infer_ms_p50"]
+    if "infer_ms_min" in r:
+        return r["infer_ms_min"]
+    ts = r.get("times_ms")
+    return min(ts) if ts else r["infer_ms_p50"]
+
+
+def chart_latency(lat, torch_refs, out, arch, stat="min"):
     if not lat:
         return False
     fig, ax = plt.subplots(figsize=(11, 5))
@@ -76,7 +106,7 @@ def chart_latency(lat, torch_refs, out, arch):
                 vals.append(lat[b][q])
                 colors.append(QCOLOR.get(q, "#1f77b4"))
     bars = ax.bar(range(len(vals)), vals, color=colors)
-    ax.bar_label(bars, fmt="%.0f", fontsize=8)
+    ax.bar_label(bars, fmt="%.1f", fontsize=8)
     ax.set_yscale("log")  # CPU is ~1000x slower; log keeps GPU visible
     ax.set_ylim(top=max(vals) * 3)
     # two adjacent "PyTorch\n..." labels ("fp32 CUDA" / "fp32 CUDA + tracking")
@@ -85,7 +115,7 @@ def chart_latency(lat, torch_refs, out, arch):
     if len(torch_refs) > 1:
         for t in ax.get_xticklabels()[:len(torch_refs)]:
             t.set_rotation(15)
-    ax.set_ylabel("inference latency, ms (P50, log)")
+    ax.set_ylabel(f"inference latency, ms ({stat.upper()}, log)")
     ax.set_title(f"{arch} inference latency — official PyTorch vs cpp_ggml "
                  f"backends x quantizations ({GGUF_RES[arch]}x{GGUF_RES[arch]} "
                  f"S={ARCH_S.get(arch, 2)})")
@@ -333,6 +363,10 @@ def main() -> None:
                              "S=1)")
     ap.add_argument("--results", default="")
     ap.add_argument("--out", default="")
+    ap.add_argument("--stat", default="min", choices=["min", "p50"],
+                    help="latency statistic; min is contention-robust (see "
+                         "_stat_ms) and is the default because this box has a "
+                         "permanent NoMachine co-tenant")
     ap.add_argument("--gate-log", default="",
                     help="gate-matrix log for THIS arch (parsed for the "
                          "heatmap/pareto; persisted to gate_summary.json). "
@@ -376,17 +410,25 @@ def main() -> None:
             # sees them (CUDA0 != CUDA silently dropped every GPU bar)
             b = e["samples"][0]["backend"]
             b = {"CUDA0": "CUDA", "Vulkan0": "Vulkan"}.get(b, b)
-            lat.setdefault(b, {})[q] = \
-                e["inference_ms"]["p50"]
+            lat.setdefault(b, {})[q] = _stat_ms(e, args.stat)
     torch_refs = {}
     for p in sorted(res.glob("bench_torch_*.json")):
+        if "superseded" in p.stem:
+            # An audit artifact, not a live arm. Observed 2026-12-09: the
+            # moge3 CPU arm was re-measured against the OFFICIAL moge-src module
+            # and the old vendored-copy number was preserved as
+            # bench_torch_moge3_cpu_vendored_superseded.json. Without this guard
+            # the glob turns it into a fourth bar labelled
+            # "fp32 CPU_vendored_superseded" and the chart silently shows a
+            # baseline that is not part of any comparison.
+            continue
         r = load_json(p)
         lbl = p.stem.replace("bench_torch_", "").replace(arch, "").strip("_")
         lbl = (lbl.replace("cuda_tracking", "fp32 CUDA + tracking")
                   .replace("cuda_tf32", "fp32+TF32 CUDA")
                   .replace("cuda", "fp32 CUDA")
                   .replace("cpu", "fp32 CPU").strip("_")) or "fp32 CUDA"
-        torch_refs[lbl] = r["infer_ms_p50"]
+        torch_refs[lbl] = _stat_ms_torch(r, args.stat)
     if torch_refs and len(torch_refs) > 1:
         # torch bars first (grey), optional tiers (tracking / TF32) last so the
         # default baseline sits next to the f16 cpp bar
@@ -403,7 +445,7 @@ def main() -> None:
 
     made = []
     if lat and chart_latency(lat, torch_refs, out / "e2e_latency_bar.png",
-                             arch):
+                             arch, args.stat):
         made.append("e2e_latency_bar.png")
 
     if not args.gate_log:

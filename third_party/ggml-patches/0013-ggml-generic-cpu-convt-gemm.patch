@@ -1,0 +1,174 @@
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index f3f54ad..f6fa3c5 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -2979,6 +2979,17 @@ struct ggml_cplan ggml_graph_plan(
+                         cur += ggml_type_size(node->src[0]->type) * ne00 * ne01 * ne02 * ne03;
+                         cur += ggml_type_size(node->src[0]->type) * ne10 * ne11 * ne12 * ne13;
+ 
++                        // map-anything-ggml patch 0013: the k==s==2 F32 fast path
++                        // (ops.cpp) stages the GEMM output {4*Cout, NP} before its
++                        // phase scatter, so it needs one more buffer of exactly
++                        // dst size. Sized unconditionally for the matching shape,
++                        // because the plan is built once while the control
++                        // variable is read per call.
++                        if (node->src[0]->type == GGML_TYPE_F32 && ne00 == 2 && ne01 == 2 &&
++                            ne13 == 1 && ggml_get_op_params_i32(node, 0) == 2) {
++                            cur += sizeof(float) * ne02 * 4 * ne10 * ne11;
++                        }
++
+                     } break;
+                 case GGML_OP_TOP_K:
+                     {
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index 5614e83..0cd0134 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -11,6 +11,18 @@
+ #include <algorithm>
+ #include <cfloat>
+ #include <cmath>
++#include <cstdlib>
++
++// map-anything-ggml patch 0013: the k==s==2 conv_transpose fast path runs one
++// tinyBLAS GEMM, so it needs llamafile_sgemm here. Same guard as ggml-cpu.c,
++// so the two translation units agree on whether the path exists.
++#if defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8)
++#undef GGML_USE_LLAMAFILE
++#endif
++
++#ifdef GGML_USE_LLAMAFILE
++#include "llamafile/sgemm.h"
++#endif
+ 
+ // ggml_compute_forward_dup
+ 
+@@ -7479,8 +7491,127 @@ static void ggml_compute_forward_conv_transpose_2d_impl(
+     GGML_ASSERT(nb00 == ggml_type_size(src0->type));
+     GGML_ASSERT(nb10 == sizeof(float));
+ 
++#if defined(GGML_USE_LLAMAFILE)
++    // ---------------- k==s==2 F32 fast path (map-anything-ggml patch 0013) ----
++    //
++    // Upstream runs this shape as: thread 0 SERIALLY permutes the kernel and
++    // the source and memsets the whole dst, then every thread walks
++    // (Cout, batch, ih, iw, kh, kw) doing a length-Cin vec_dot plus a strided
++    // scatter-add into dst. Measured on the three real moge3 shapes at 32
++    // threads that is 109-206 GFLOP/s, against the ~850 GFLOP/s the SAME
++    // backend's tinyBLAS reaches on the encoder linears, and 2.3x (isolated
++    // microbench, tests/cpu_ops_bench.cpp section G) to 3.0x (in-graph, patch
++    // 0012 logger) slower than torch's mkldnn on the same 12 calls.
++    //
++    // With k == s == 2 every OUTPUT pixel belongs to exactly ONE phase
++    // p = kh*2 + kw (oh = 2*ih + kh, ow = 2*iw + kw), so the whole op is
++    //     O_p[co, pix] = sum_ci W_p[co, ci] * X[ci, pix]
++    // i.e. a plain GEMM per phase. The four phases share X, so they are stacked
++    // along M into ONE call with m = p*Cout + co. X only has to be transposed
++    // to {Cin, NP} -- the layout the upstream path already builds -- and W
++    // repacked once; the GEMM output {4*Cout, NP} is then interleaved into the
++    // dst layout by a phase scatter that writes every element exactly once,
++    // which is also why the upstream memset(dst) is not needed here.
++    //
++    // CONTROL ARM: MAPGGML_NO_CPU_CONVT_GEMM, read per CALL (never cached).
++    // getenv() != nullptr counts as SET even for an empty string, so the fast
++    // arm must UNSET it (pitfall #30c). Setting it restores the upstream path
++    // verbatim; a false return from llamafile_sgemm (unsupported k/m/n) falls
++    // through to that same upstream path, which re-does both permutes itself.
++    //
++    // NOT bit-exact: tinyBLAS accumulates in vector registers over k in KN=8
++    // chunks and hsums at the end, while the upstream path's ggml_vec_dot_f32
++    // uses its own accumulator order. The values differ in the last bits, like
++    // patch 0007 on CUDA -- the gate is the arbiter.
++    if (src0->type == GGML_TYPE_F32 && ne13 == 1 && ne00 == 2 && ne01 == 2 &&
++        ggml_get_op_params_i32(dst, 0) == 2 &&
++        getenv("MAPGGML_NO_CPU_CONVT_GEMM") == nullptr) {
++
++        const int64_t NP = ne10*ne11;
++
++        // wdata layout: [W_cat: 4*Cout*Cin][X: NP*Cin][O: 4*Cout*NP]
++        float * const w_cat = (float *) params->wdata;
++        float * const x_t   = w_cat + nk;
++        float * const o_buf = x_t   + ne12*ne10*ne11;
++
++        // 1) kernel repack: W_cat[(co*4 + p)*Cin + ci] = src0[ci][co][kh][kw],
++        //    p = kh*2 + kw. m = co*4 + p (NOT p*Cout + co) so that the four
++        //    phases of one output channel land on ADJACENT floats of the GEMM
++        //    output, i.e. one cache line per (pixel, co) in the scatter below.
++        for (int64_t co = ith; co < ne02; co += nth) {
++            for (int64_t ci = 0; ci < ne03; ci++) {
++                const char * s = (const char *) src0->data + ci*nb03 + co*nb02;
++                for (int64_t kh = 0; kh < 2; kh++) {
++                    for (int64_t kw = 0; kw < 2; kw++) {
++                        w_cat[(co*4 + kh*2 + kw)*ne03 + ci] =
++                            *(const float *) (s + kh*nb01 + kw*nb00);
++                    }
++                }
++            }
++        }
++
++        // 2) source transpose: x_t[pix*Cin + ci] = src1[ci][ih][iw]
++        for (int64_t ci = ith; ci < ne12; ci += nth) {
++            for (int64_t ih = 0; ih < ne11; ih++) {
++                const float * s = (const float *) ((const char *) src1->data + ci*nb12 + ih*nb11);
++                float * d = x_t + ih*ne10*ne12;
++                for (int64_t iw = 0; iw < ne10; iw++) {
++                    d[iw*ne12 + ci] = s[iw];
++                }
++            }
++        }
++        ggml_barrier(params->threadpool);
++
++        // 3) one GEMM: O[m][pix] = sum_ci W_cat[m][ci] * X[ci][pix]
++        const bool gemm_ok = llamafile_sgemm(params, ne02*4, NP, ne03,
++                                             w_cat, ne03,
++                                             x_t,   ne12,
++                                             o_buf, ne02*4,
++                                             GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32);
++        ggml_barrier(params->threadpool);
++
++        if (gemm_ok) {
++            // 4) phase scatter, one dst plane (Cout) per thread.
++            // tinyBLAS writes C[ldc*n + m] -- the ggml {m, n} convention with m
++            // FASTEST -- so the staged output is O[pix][co*4 + p], NOT
++            // O[p*Cout + co][pix]. (Reading it the other way round is not a
++            // rounding difference: it lands unrelated products in every pixel.)
++            const int64_t ldc = ne02*4;
++            for (int64_t co = ith; co < ne02; co += nth) {
++                char * d = (char *) dst->data + co*nb2;
++                const float * o = o_buf + co*4;
++                for (int64_t ih = 0; ih < ne11; ih++) {
++                    float * r0 = (float *) (d + (2*ih + 0)*nb1);
++                    float * r1 = (float *) (d + (2*ih + 1)*nb1);
++                    for (int64_t iw = 0; iw < ne10; iw++) {
++                        r0[2*iw + 0] = o[0];
++                        r0[2*iw + 1] = o[1];
++                        r1[2*iw + 0] = o[2];
++                        r1[2*iw + 1] = o[3];
++                        o += ldc;
++                    }
++                }
++            }
++            return;
++        }
++        // not handled by tinyBLAS (k % 8, m % 4, n < 2 ...): fall through to the
++        // upstream path below, which rebuilds both permutes on thread 0.
++    }
++#endif  // GGML_USE_LLAMAFILE
++
+     if (ith == 0) {
+-        memset(params->wdata, 0, params->wsize);
++        // patch 0013: zero only the region the two permutes below actually
++        // write, not the whole params->wsize. The k==s==2 fast path above needs
++        // one extra staging buffer of dst size, which raises the GRAPH-wide
++        // work_size -- and this path's memset reads params->wsize, i.e. that
++        // graph-wide maximum. A graph that mixes a stride-4 and a stride-2
++        // conv_transpose (vggt-1b / vggt-omega / mapanything's resize_layers
++        // loop does) would then charge the extra buffer to the stride-4 node,
++        // which does not use it. The permutes overwrite every element of
++        // [0, nk) and [nk, nk + ne13*ne10*ne11*ne12), so nothing downstream
++        // reads the bytes this no longer clears.
++        memset(params->wdata, 0,
++               (size_t) (nk + ne13*ne10*ne11*ne12) * sizeof(kernel_t));
+ 
+         // permute kernel data (src0) from (Kw x Kh x Cout x Cin) to (Cin x Kw x Kh x Cout)
+         {

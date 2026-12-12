@@ -1,0 +1,143 @@
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index cc91445..5614e83 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -8357,16 +8357,136 @@ static void ggml_compute_forward_pad_f32(
+ }
+ 
+ 
++// ggml_compute_forward_pad_f32_replicate  (patch 0011)
++//
++// op_params[8] == 2, i.e. ggml_pad_ext_replicate(). Before this patch the CPU
++// implemented only zero (0) and circular (1), and ggml_compute_forward_pad
++// read the parameter through a (bool) cast, so mode 2 would have silently run
++// the CIRCULAR path. src/vggt_graph.cpp therefore kept the CPU on the
++// 4-cont + 4-concat edge-replication chain (pad_replicate_moge): 46 sites,
++// 184 concat + 184 view + 184 cont nodes that no other backend has (CUDA has
++// patch 0004, Vulkan patch 0009). tests/cpu_ops_bench.cpp section E2 measures
++// that chain at 115-122 ms against 42-44 ms for ONE pad kernel of the same
++// dst traffic, weighted over the real 4/14/14/14 moge pad sites.
++//
++// Two paths, both bit-exact, selected PER CALL by
++// MAPGGML_NO_CPU_PAD_REPLICATE (getenv() != nullptr counts as SET even for an
++// empty string, so the fast arm must UNSET it):
++//   unset (default)  row copy -- memcpy the interior of every source row and
++//                    write the two clamped edge elements
++//   set              the generic clamped-index loop, shaped like the
++//                    zero/circular loops above
++// The control arm exists so the kernel choice can be A/B'd inside ONE process;
++// a two-binary A/B is what made the first patch-0010 numbers unreproducible.
++static void ggml_compute_forward_pad_f32_replicate(
++    const ggml_compute_params * params,
++          ggml_tensor * dst) {
++
++    const ggml_tensor * src0 = dst->src[0];
++
++    assert(dst->nb[0] == sizeof(float));
++
++    const int ith = params->ith;
++    const int nth = params->nth;
++
++    GGML_TENSOR_UNARY_OP_LOCALS
++
++    float * dst_ptr = (float *) dst->data;
++    const int32_t lp0 = ggml_get_op_params_i32(dst, 0);
++    const int32_t rp0 = ggml_get_op_params_i32(dst, 1);
++    const int32_t lp1 = ggml_get_op_params_i32(dst, 2);
++    const int32_t rp1 = ggml_get_op_params_i32(dst, 3);
++    const int32_t lp2 = ggml_get_op_params_i32(dst, 4);
++    const int32_t rp2 = ggml_get_op_params_i32(dst, 5);
++    const int32_t lp3 = ggml_get_op_params_i32(dst, 6);
++    const int32_t rp3 = ggml_get_op_params_i32(dst, 7);
++
++    const bool generic = getenv("MAPGGML_NO_CPU_PAD_REPLICATE") != nullptr;
++
++    if (generic) {
++        for (int64_t i2 = 0; i2 < ne2; ++i2) {
++            for (int64_t i1 = ith; i1 < ne1; i1 += nth) {
++                for (int64_t i0 = 0; i0 < ne0; ++i0) {
++                    for (int64_t i3 = 0; i3 < ne3; ++i3) {
++                        const int64_t dst_idx = i3*(ne0*ne1*ne2) + i2*(ne0*ne1) + i1*ne0 + i0;
++
++                        int64_t src_i0 = i0 - lp0;
++                        int64_t src_i1 = i1 - lp1;
++                        int64_t src_i2 = i2 - lp2;
++                        int64_t src_i3 = i3 - lp3;
++                        src_i0 = src_i0 < 0 ? 0 : (src_i0 > ne00 - 1 ? ne00 - 1 : src_i0);
++                        src_i1 = src_i1 < 0 ? 0 : (src_i1 > ne01 - 1 ? ne01 - 1 : src_i1);
++                        src_i2 = src_i2 < 0 ? 0 : (src_i2 > ne02 - 1 ? ne02 - 1 : src_i2);
++                        src_i3 = src_i3 < 0 ? 0 : (src_i3 > ne03 - 1 ? ne03 - 1 : src_i3);
++
++                        const int64_t src_idx =
++                            src_i3*nb03 +
++                            src_i2*nb02 +
++                            src_i1*nb01 +
++                            src_i0*nb00;
++
++                        const float * src_ptr = (const float *)((char *) src0->data + src_idx);
++                        dst_ptr[dst_idx] = *src_ptr;
++                    }
++                }
++            }
++        }
++        return;
++    }
++
++    // row copy: one destination row per iteration, so the interior is a
++    // straight memcpy and only the two clamped edge elements are scalar
++    for (int64_t i1 = ith; i1 < ne1; i1 += nth) {
++        int64_t src_i1 = i1 - lp1;
++        src_i1 = src_i1 < 0 ? 0 : (src_i1 > ne01 - 1 ? ne01 - 1 : src_i1);
++        for (int64_t i3 = 0; i3 < ne3; ++i3) {
++            int64_t src_i3 = i3 - lp3;
++            src_i3 = src_i3 < 0 ? 0 : (src_i3 > ne03 - 1 ? ne03 - 1 : src_i3);
++            for (int64_t i2 = 0; i2 < ne2; ++i2) {
++                int64_t src_i2 = i2 - lp2;
++                src_i2 = src_i2 < 0 ? 0 : (src_i2 > ne02 - 1 ? ne02 - 1 : src_i2);
++
++                const char * src_row = (const char *) src0->data
++                                     + src_i3*nb03 + src_i2*nb02 + src_i1*nb01;
++                float * dst_row = dst_ptr + ((i3*ne2 + i2)*ne1 + i1)*ne0;
++
++                const float * first = (const float *) src_row;
++                const float * last  = (const float *)(src_row + (ne00 - 1)*nb00);
++
++                for (int64_t i0 = 0; i0 < lp0; ++i0) {
++                    dst_row[i0] = *first;
++                }
++                if (nb00 == sizeof(float)) {
++                    memcpy(dst_row + lp0, first, ne00*sizeof(float));
++                } else {
++                    for (int64_t i0 = 0; i0 < ne00; ++i0) {
++                        dst_row[lp0 + i0] = *(const float *)(src_row + i0*nb00);
++                    }
++                }
++                for (int64_t i0 = ne0 - rp0; i0 < ne0; ++i0) {
++                    dst_row[i0] = *last;
++                }
++            }
++        }
++    }
++}
++
++
+ void ggml_compute_forward_pad(
+     const ggml_compute_params * params,
+     ggml_tensor * dst) {
+     const ggml_tensor * src0 = dst->src[0];
+-    const bool circular = (bool) ggml_get_op_params_i32(dst, 8);
++    // patch 0011: 0 = zero, 1 = circular, 2 = replicate. The old code read
++    // this through a (bool) cast, so mode 2 would have silently taken the
++    // CIRCULAR path (2 -> true).
++    const int32_t mode = ggml_get_op_params_i32(dst, 8);
+     switch (src0->type) {
+         case GGML_TYPE_F32:
+             {
+-                if (circular) {
++                if (mode == 1) {
+                     ggml_compute_forward_pad_f32<true>(params, dst);
++                } else if (mode == 2) {
++                    ggml_compute_forward_pad_f32_replicate(params, dst);
+                 } else {
+                     ggml_compute_forward_pad_f32<false>(params, dst);
+                 }

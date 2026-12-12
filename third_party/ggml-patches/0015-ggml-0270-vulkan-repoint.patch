@@ -1,0 +1,274 @@
+diff --git a/src/ggml-vulkan/ggml-vulkan-push-constants.h b/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index fdce443..54a6a36 100644
+--- a/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -263,6 +263,50 @@ struct vk_op_unary_push_constants {
+     uint32_t ne1_012mp; uint32_t ne1_01mp; uint32_t ne1_0mp; uint32_t ne1_Ls;
+ };
+ 
++// mapggml patch 0014: pi4 refiner level-0 conv neighbor index kernel
++struct vk_refiner_conv0_push_constants {
++    uint32_t H; uint32_t W; uint32_t N0;
++};
++// mapggml patch 0016: pi4 refiner phase-1 bins kernel (raw + sub variants)
++struct vk_refiner_bins_push_constants {
++    uint32_t N0;
++};
++// mapggml patch 0019: pi4 refiner index fill push constants (field order ==
++// the shaders' `parameter` blocks)
++struct vk_refiner_fill_gather_push_constants {
++    int32_t n, nk, shift, dense, H, W, Hl, Wl, Rw, zdom, sentinel;
++};
++struct vk_refiner_fill_pool_push_constants {
++    int32_t n, sentinel;
++};
++struct vk_refiner_fill_pinv_push_constants {
++    int32_t cap[4];
++};
++struct vk_refiner_fill_cond_push_constants {
++    int32_t n, Wp;
++};
++struct vk_refiner_fill_feat_push_constants {
++    int32_t n;
++};
++// mapggml patch 0017: pi4 refiner pool step push constants (all 4 passes share
++// one block; field order == the shaders' `parameter` block)
++struct vk_refiner_pool_push_constants {
++    int32_t n;
++    int32_t nlive;      // patch 0018: alive iff t < nlive when usec == 0
++    int32_t usec;       // patch 0018: 1 = alive iff in_cnt[t] != 0 (chained level)
++    int32_t l0;
++    int32_t H;
++    int32_t W;
++    int32_t Hp;
++    int32_t Wp;
++    int32_t zdomp;
++    int32_t Rp;         // parent reachable rows (parent table rows)
++    int32_t Cp;         // parent reachable cols (parent table row pitch)
++    int32_t zdomc;
++    int32_t sentinel;
++    int32_t nb;
++};
++static_assert(sizeof(vk_refiner_pool_push_constants) <= 128, "sizeof(vk_refiner_pool_push_constants) must be <= 128");
+ static_assert(sizeof(vk_op_unary_push_constants) <= 128, "sizeof(vk_op_unary_push_constants) must be <= 128");
+ 
+ static vk_op_unary_push_constants vk_op_unary_push_constants_init(const ggml_tensor * src0, const ggml_tensor * dst, int64_t ne = 0) {
+@@ -557,6 +601,17 @@ struct vk_op_im2col_push_constants {
+     int32_t p0; int32_t p1;
+     int32_t d0; int32_t d1;
+     uint32_t batch_IC;
++    // map-anything-ggml patch 0008: adjacent-ow tile width, pushed from the
++    // dispatch so the shader and the grid agree AND so the A/B control arm can
++    // disable the tiling on BOTH sides. Deriving it from s0 inside the shader
++    // (an earlier draft) made MAPGGML_VK_NO_IM2COL_TP4 change only the grid,
++    // which is not a control arm at all — it measured shader-TILE=4 with a
++    // 4x-oversized grid, which happens to be as fast as the tiled grid.
++    //
++    // Re-ported onto 0.27.0: upstream moved every push-constant struct out of
++    // ggml-vulkan.cpp into this header, so the field lands here; the dispatch
++    // in ggml_vk_im2col already pushes it.
++    uint32_t tile;
+ };
+ 
+ struct vk_op_im2col_3d_push_constants {
+diff --git a/src/ggml-vulkan/ggml-vulkan-types.h b/src/ggml-vulkan/ggml-vulkan-types.h
+index a41ce59..fb802f8 100644
+--- a/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -94,6 +94,13 @@ typedef struct VkPhysicalDeviceCooperativeMatrixDecodeVectorFeaturesNV {
+ #include "ggml-backend-impl.h"
+ #include "ggml-vulkan-shaders.hpp"
+ 
++#include "ggml-vk-refiner.h"  // mapggml patch 0014: pi4 refiner conv0 on device
++
++// Re-ported onto 0.27.0: upstream split ggml-vulkan.cpp into
++// ggml-vulkan-{common,types,push-constants}.h + ggml-vulkan-{buffers,debug}.cpp,
++// so every declaration patch 0001/0002 added to `struct vk_device_struct` and to
++// the push-constant block now lands in THIS header instead.
++
+ #if !defined(VK_KHR_shader_bfloat16)
+ 
+ #define VK_KHR_shader_bfloat16 1
+@@ -701,6 +708,7 @@ struct vk_device_struct {
+     bool subgroup_basic;
+     bool subgroup_arithmetic;
+     bool subgroup_shuffle;
++    bool subgroup_shuffle_relative;  // patch 0015: subgroupShuffleDown (norm_subgroup)
+     bool subgroup_ballot;
+     bool subgroup_clustered;
+     bool subgroup_vote;
+@@ -785,6 +793,10 @@ struct vk_device_struct {
+     matmul_tile_selector_t matmul_tile_selector;
+     matmul_tile_selector_t matmul_id_tile_selector;
+ 
++    // mapggml patch 0020: coopmat2 fused gather+GEMM tiles (mul_mm_cm2.comp,
++    // MUL_MAT_GATHER) for ggml_vk_submconv_tc, ordered by ascending BM.
++    std::vector<vk_pipeline> pipeline_matmul_gather;
++
+     vk_pipeline pipeline_matmul_split_k_reduce;
+     vk_pipeline pipeline_quantize_q8_1_x4;
+ 
+@@ -801,6 +813,9 @@ struct vk_device_struct {
+     vk_pipeline pipeline_mul_mat_vec_nc_f16_f32;
+     vk_pipeline pipeline_get_rows[GGML_TYPE_COUNT];
+     vk_pipeline pipeline_get_rows_f32[GGML_TYPE_COUNT];
++    // flat 16B-chunk gather for contiguous same-type rows (narrow-row fix)
++    vk_pipeline pipeline_get_rows_vec_f16;
++    vk_pipeline pipeline_get_rows_vec_f32;
+     vk_pipeline pipeline_get_rows_back_f32;
+     vk_pipeline pipeline_acc_f32;
+     vk_pipeline pipeline_set_f32;
+@@ -835,6 +850,14 @@ struct vk_device_struct {
+     vk_pipeline pipeline_roll_f32;
+     vk_pipeline pipeline_repeat_i32, pipeline_repeat_back_f32;
+     vk_pipeline pipeline_repeat_i16;
++    // mapggml patch 0014: pi4 refiner level-0 conv neighbor indices on device
++    vk_pipeline pipeline_refiner_conv0;
++    // mapggml patch 0016: pi4 refiner phase-1 bins on device (raw + sub)
++    vk_pipeline pipeline_refiner_bins_raw, pipeline_refiner_bins_sub;
++    // mapggml patch 0017: pi4 refiner pool step on device (4 passes)
++    vk_pipeline pipeline_refiner_pool_claim, pipeline_refiner_pool_reduce, pipeline_refiner_pool_root, pipeline_refiner_pool_emit;
++    // mapggml patch 0019: pi4 refiner index fill on device (gather/pool/pinv/cond/feat)
++    vk_pipeline pipeline_refiner_fill_gather, pipeline_refiner_fill_pool, pipeline_refiner_fill_pinv, pipeline_refiner_fill_cond, pipeline_refiner_fill_feat;
+     vk_pipeline pipeline_cpy_32, pipeline_cpy_f32_f16, pipeline_cpy_16, pipeline_cpy_f16_f32, pipeline_cpy_f32_bf16, pipeline_cpy_bf16_f32, pipeline_cpy_bf16_f16, pipeline_cpy_f32_i32, pipeline_cpy_i32_f32;
+     vk_pipeline pipeline_contig_cpy_32, pipeline_contig_cpy_f32_f16, pipeline_contig_cpy_16, pipeline_contig_cpy_f16_f32, pipeline_contig_cpy_f32_bf16, pipeline_contig_cpy_bf16_f32, pipeline_contig_cpy_bf16_f16, pipeline_contig_cpy_f32_i32, pipeline_contig_cpy_i32_f32;
+     vk_pipeline pipeline_cpy_f32_quant[GGML_TYPE_COUNT];
+@@ -845,7 +868,11 @@ struct vk_device_struct {
+     vk_pipeline pipeline_set_rows_i32[2][GGML_TYPE_COUNT];
+     vk_pipeline pipeline_set_rows_i64[2][GGML_TYPE_COUNT];
+     vk_pipeline pipeline_norm_f32;
++    vk_pipeline pipeline_norm_f16;   // patch 0006: f16 in/out, f32 accumulation
++    vk_pipeline pipeline_norm_subgroup_f32;  // patch 0015: subgroup-per-row narrow-row norm
++    vk_pipeline pipeline_norm_subgroup_f16;
+     vk_pipeline pipeline_group_norm_f32;
++    vk_pipeline pipeline_group_norm_f16;   // patch 0008: f16 in/out, f32 accumulation
+     vk_pipeline pipeline_rms_norm_f32;
+     vk_pipeline pipeline_rms_norm_mul_f32;
+     vk_pipeline pipeline_rms_norm_mul_add_f32;
+@@ -946,6 +973,7 @@ struct vk_device_struct {
+     vk_pipeline pipeline_dsv4_hc_post_nocomb_f32;
+     std::map<vk_solve_tri_pipeline_state, vk_pipeline> pipeline_solve_tri_f32;
+     vk_pipeline pipeline_im2col_f32, pipeline_im2col_f32_f16;
++    vk_pipeline pipeline_im2col_f16, pipeline_im2col_f16_f32; // patch 0013: F16 src (2D)
+     vk_pipeline pipeline_im2col_3d_f32, pipeline_im2col_3d_f32_f16;
+     vk_pipeline pipeline_timestep_embedding_f32;
+     vk_pipeline pipeline_conv_transpose_1d_f32;
+diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
+index 55d0f99..8a77acc 100644
+--- a/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -6688,6 +6688,72 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
+     }
+ }
+ 
++// mapggml patch 0020: coopmat2 fused gather+GEMM for the pi4 refiner
++// submanifold conv (GGML_OP_CUSTOM tagged ggml_vk_submconv_tc_fun, the
++// Vulkan counterpart of the CUDA lev7 kernel). One dispatch replaces
++// cast + concat(zero row) + get_rows(im2col) + mul_mat:
++//   dst[m][n] = sum_k W[k][m] * X[idx[n][k/C]][k%C],   k = kk*C + c
++// Layouts (ne0 fastest on every tensor):
++//   src0 X   F16 {C, N}        x[n*C + c]
++//   src1 idx I32 {27, Npad}    idx[n*27 + kk]; rows [N, Npad) are never read
++//   src2 W   F16 {27*C, Co}    w[(co*27 + kk)*C + c]
++//   dst      F32 {Co, N}       d[n*Co + co]
++// C is a power of two. An idx outside [0, N) (sentinel) and the N-padding
++// rows decode to zero inside the shader, so neither needs a zero row.
++// Accumulation is f32 in coopmat2 tile order (no split-K: measured neutral
++// at best and up to 1.7x slower on the gather-bound levels, since every
++// K-slice repeats the gather). MAPGGML_VKSUBM_TILE=<i> forces a tile (a
++// tuning knob for tests/submconv_vk_probe.cpp).
++//
++// Re-ported onto 0.27.0: upstream split ggml-vulkan.cpp, so the function body
++// is re-inserted at the same logical place (just before the device-tuning
++// helpers) while its struct members live in ggml-vulkan-types.h and its push
++// constants in ggml-vulkan-push-constants.h.
++static void ggml_vk_submconv_tc(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * dst) {
++    const ggml_tensor * X = dst->src[0];
++    const ggml_tensor * idx = dst->src[1];
++    const ggml_tensor * W = dst->src[2];
++    const uint32_t C = X->ne[0], N = X->ne[1], Co = W->ne[1], K = W->ne[0];
++    GGML_ASSERT(dst->ne[0] == Co && dst->ne[1] == N && dst->ne[2] == 1 && dst->ne[3] == 1);  // NOLINT
++    GGML_ASSERT(K == 27 * C && X->ne[2] == 1 && X->ne[3] == 1 && W->ne[2] == 1 && W->ne[3] == 1);  // NOLINT
++    GGML_ASSERT((C & (C - 1)) == 0 && C >= 4);  // NOLINT
++    GGML_ASSERT(ggml_nelements(idx) >= 27 * (uint64_t) N);  // NOLINT
++
++    const auto & tiles = ctx->device->pipeline_matmul_gather;
++    GGML_ASSERT(!tiles.empty());  // NOLINT
++    // smallest tile whose M covers Co: an oversized tile clamps A and wastes MMA
++    size_t ti = 0;
++    while (ti + 1 < tiles.size() && tiles[ti]->wg_denoms[0] < Co) {
++        ti++;
++    }
++    static const int tile_env = getenv("MAPGGML_VKSUBM_TILE") ? atoi(getenv("MAPGGML_VKSUBM_TILE")) : -1;
++    if (tile_env >= 0 && (size_t) tile_env < tiles.size()) {
++        ti = (size_t) tile_env;
++    }
++    vk_pipeline pipeline = tiles[ti];
++
++    // N-pad of the tile: padded rows decode to zero without reading idx
++    const uint32_t padded_N = ROUNDUP_POW2(N, pipeline->wg_denoms[1]);
++    GGML_ASSERT(CEIL_DIV(padded_N, pipeline->wg_denoms[1]) <= ctx->device->properties.limits.maxComputeWorkGroupCount[1]);  // NOLINT
++
++    // p.batch_stride_b carries log2(C) (unused for this single-batch op)
++    uint32_t shift = 0;
++    while ((1u << shift) < C) {
++        shift++;
++    }
++
++    const vk_subbuffer x_buf = ggml_vk_tensor_subbuffer(ctx, X);
++    const vk_subbuffer i_buf = ggml_vk_tensor_subbuffer(ctx, idx);
++    const vk_subbuffer w_buf = ggml_vk_tensor_subbuffer(ctx, W);
++    const vk_subbuffer d_buf = ggml_vk_tensor_subbuffer(ctx, dst);
++
++    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
++
++    // bindings {a=W, b=X, d, idx}; p.k_split = K (single slice)
++    const vk_mat_mat_push_constants pc = { Co, N, K, K, K, Co, 0, shift, Co * N, 0, 1, K, 1, 1, 1, 1, padded_N };
++    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { w_buf, x_buf, d_buf, i_buf }, pc, { Co, N, 1 });
++}
++
+ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_t n, uint32_t k, ggml_type src0_type) {
+     if (device->mmvq_mode == 1) {
+         return true;
+@@ -17216,6 +17282,16 @@ bool ggml_vk_intel_windows_driver_in_range(uint32_t driver_version, uint32_t low
+ #endif
+ }
+ 
++// mapggml patch 0020: tag for the coopmat2 fused submconv custom op. Never
++// evaluated: the Vulkan backend dispatches the node natively (see
++// ggml_vk_submconv_tc).
++void ggml_vk_submconv_tc_fun(struct ggml_tensor * dst, int ith, int nth, void * userdata) {
++    GGML_UNUSED(ith);
++    GGML_UNUSED(nth);
++    GGML_UNUSED(userdata);
++    GGML_ABORT("ggml_vk_submconv_tc_fun(%s): custom op evaluated outside the Vulkan backend\n", dst->name);
++}
++
+ GGML_BACKEND_DL_IMPL(ggml_backend_vk_reg)
+ 
+ 
+diff --git a/src/ggml-vulkan/vulkan-shaders/im2col.comp b/src/ggml-vulkan/vulkan-shaders/im2col.comp
+index 3520601..44dc4bc 100644
+--- a/src/ggml-vulkan/vulkan-shaders/im2col.comp
++++ b/src/ggml-vulkan/vulkan-shaders/im2col.comp
+@@ -50,18 +50,17 @@ layout (binding = 1) writeonly buffer D {D_TYPE data_d[];};
+ layout (buffer_reference, buffer_reference_align = D_SIZE) buffer D_ptr {D_TYPE d;};
+ #endif
+ 
+-void im2col(const uint ow, const uint z_idx) {
++void im2col(const uint ow0, const uint z_idx) {
+     const uint oh = z_idx % p.OH;
+     const uint batch_idx = z_idx / p.OH;
+ 
+     const uint gidx = gl_LocalInvocationID.x;
+     const uint src_batch = batch_idx * p.batch_offset;
+-    const BDA_OFFSET_T dst_row = ((BDA_OFFSET_T(batch_idx) * p.OH + oh) * p.OW + ow) * p.CHW;
++    const BDA_OFFSET_T dst_row = ((BDA_OFFSET_T(batch_idx) * p.OH + oh) * p.OW + ow0) * p.CHW;
+ 
+     const uint KHKW = p.KH * p.KW;
+ 
+     // Precompute base input coordinates
+-    const int base_iw = int(ow * p.s0) - p.p0;
+     const int base_ih = int(oh * p.s1) - p.p1;
+ 
+     // Precompute step deltas

@@ -334,9 +334,15 @@ def main():
     L += teaser_section()
 
     # ---------------- gate ----------------
-    gate = parse_gate(RES / "gate_matrix_moge2_2026-12-08g.txt")
+    # Glob the LATEST log instead of a hardcoded date: a hardcoded name means a
+    # fresh `e2e_gate_matrix.sh` run silently leaves the report quoting the
+    # superseded cells (this file pointed at 2026-12-08g long after the
+    # coopmat2 default flip and the threshold recalibration).
+    _logs = sorted(RES.glob("gate_matrix_moge2_*.txt"))
+    gate = parse_gate(_logs[-1]) if _logs else {}
     if gate:
-        L += ["## Gate matrix (f16 / q8_0 x CPU / CUDA / Vulkan)", "",
+        L += [f"## Gate matrix (`{_logs[-1].name}`, f16 / q8_0 x CPU / CUDA / "
+              "Vulkan)", "",
               "Command: `scripts/e2e_gate_matrix.sh moge2 \"f16 q8_0\"`. "
               "Reference: `scripts/spy_torch_moge2.py` (fp32, vendored "
               "`MoGeModel`, 518x518 S=1).", "",
@@ -374,11 +380,15 @@ def main():
                          e["inference_ms"]["p50"], e["inference_ms"]["p95"]))
     if rows:
         L += ["## Latency", "",
-              "518x518 S=1. `bench_torch_pi3x.py --arch moge2` times the FULL "
+              "518x518 S=1. `scripts/bench_torch_moge2.py` times the FULL "
               "official `infer()` (encoder + heads + scipy focal/shift + "
               "force_projection), which is exactly what the C++ `run()` covers, "
-              "so the two columns measure the same work. warmup/repeats: 3/10 "
-              "on CUDA/Vulkan, 1/3 on CPU.", "",
+              "so the two columns measure the same work. The rows below come "
+              "from the 2026-12-12 shipped-binary (ggml 0.27.0) sessions: "
+              "warmup 5 / repeats 30 on every arm, torch and cpp alternating "
+              "inside each round. This table quotes p50; the latency BAR quotes "
+              "min-of-30, because this box has a permanent co-tenant and "
+              "contention only ADDS latency (RESULTS.md §21.7).", "",
               "| harness | tier | HxW | S | p50 ms | p95 ms |",
               "| --- | --- | --- | --- | --- | --- |"]
         for r in rows:

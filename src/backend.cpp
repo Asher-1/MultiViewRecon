@@ -87,6 +87,18 @@ std::string to_lower_ascii(const char* s) {
 // flags and transports them through that mechanism (overwrite=0 keeps any
 // variable the user exported before process start). Not part of the public
 // interface — hosts configure everything through BackendOptions.
+void apply_vulkan_default_knobs() {
+#ifdef MAP_USE_VULKAN
+    // NV_coopmat2 off by default: a net loss on BOTH axes for this model set
+    // (see BackendOptions::vk_coopmat2 and RESULTS.md 14.8). Deliberately
+    // NOT the f32-accuracy profile — adding GGML_VK_DISABLE_F16 on top of
+    // this is only a win on moge3 f16 (intrinsics fx 0.000328 -> 0.000011)
+    // and REGRESSES the q8_0 tier (moge3 q8_0 local_points 0.00251 ->
+    // 0.00727), so it stays behind vulkan_f32_accuracy.
+    setenv("GGML_VK_DISABLE_COOPMAT2", "1", 0);
+#endif
+}
+
 void apply_vulkan_f32_accuracy_knobs() {
 #ifdef MAP_USE_VULKAN
     // The default fp16/coop-mat kernels drift ~20x past the f16 CPU noise
@@ -111,8 +123,28 @@ void apply_cuda_f32_accuracy_knobs() {
 }  // namespace
 
 Backend init_backend(const BackendOptions& opts) {
+    // NV_coopmat2 is transported EXPLICITLY in both directions, unlike the
+    // f32-accuracy knobs below: those use setenv(..., 0) so a variable the
+    // user exported before process start wins, but here an inherited
+    // GGML_VK_DISABLE_COOPMAT2 (stale shell, A/B harness) would silently pin
+    // the default arm to the WRONG configuration — and getenv() != nullptr
+    // already means "on", even for an empty string (pitfall #30).
+    if (opts.vk_coopmat2) {
+        unsetenv("GGML_VK_DISABLE_COOPMAT2");
+    } else {
+        apply_vulkan_default_knobs();
+    }
+    // vulkan_f32_accuracy is the WIDER profile and re-disables COOPMAT2, so
+    // --vk-coopmat2 --f32-accuracy still lands on the f32 profile.
     if (opts.vulkan_f32_accuracy) apply_vulkan_f32_accuracy_knobs();
-    if (opts.cuda_f32_accuracy) apply_cuda_f32_accuracy_knobs();
+    // TF32 is off unless explicitly opted into. cuda_tf32 also clears an
+    // inherited GGML_CUDA_DISABLE_TF32 so an A/B arm is unambiguous (the
+    // transport setenv below does not overwrite).
+    if (opts.cuda_f32_accuracy && !opts.cuda_tf32) {
+        apply_cuda_f32_accuracy_knobs();
+    } else {
+        unsetenv("GGML_CUDA_DISABLE_TF32");
+    }
 
     Backend b;
     const char* device = opts.device.c_str();

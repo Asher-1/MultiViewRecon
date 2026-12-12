@@ -1,0 +1,240 @@
+diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
+index 226fd06..9a72f44 100644
+--- a/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1950,6 +1950,13 @@ struct vk_op_im2col_push_constants {
+     int32_t p0; int32_t p1;
+     int32_t d0; int32_t d1;
+     uint32_t batch_IC;
++    // map-anything-ggml patch 0008: adjacent-ow tile width, pushed from the
++    // dispatch so the shader and the grid agree AND so the A/B control arm can
++    // disable the tiling on BOTH sides. Deriving it from s0 inside the shader
++    // (an earlier draft) made MAPGGML_VK_NO_IM2COL_TP4 change only the grid,
++    // which is not a control arm at all — it measured shader-TILE=4 with a
++    // 4x-oversized grid, which happens to be as fast as the tiled grid.
++    uint32_t tile;
+ };
+ 
+ struct vk_op_im2col_3d_push_constants {
+@@ -12859,7 +12866,12 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
+             // AMD prefers a lower limit
+             const uint32_t min_cap = ctx->device->vendor_id == VK_VENDOR_ID_AMD ? 512u : 4096u;
+             const uint32_t x_elements = std::min(CHW, std::max(min_cap, OW * KH * KW));
+-            elements = { x_elements, OW, OH * batch };
++            // map-anything-ggml patch 0008: the grid MUST use the same tile the
++            // shader is told to use (pushed by ggml_vk_im2col). If the two
++            // disagree the shader either drops the tail of OW or walks past it.
++            const int32_t s0 = dst->op_params[0];
++            const uint32_t tile = (s0 == 1 && getenv("MAPGGML_VK_NO_IM2COL_TP4") == nullptr) ? 4u : 1u;
++            elements = { x_elements, (OW + tile - 1) / tile, OH * batch };
+             elements[1] = std::min(elements[1], ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
+             elements[2] = std::min(elements[2], ctx->device->properties.limits.maxComputeWorkGroupCount[2]);
+         } break;
+@@ -15043,6 +15055,14 @@ static void ggml_vk_im2col(ggml_backend_vk_context * ctx, vk_context& subctx, co
+ 
+     const bool is_2D = dst->op_params[6] == 1;
+ 
++    // map-anything-ggml patch 0008: adjacent-ow tile width. s0 == 1 is required
++    // (the reuse needs iiw to advance by one per ow); MAPGGML_VK_NO_IM2COL_TP4
++    // is the A/B control arm and must disable the tiling on BOTH the grid and
++    // the shader, which is why it travels as a push constant. getenv() !=
++    // nullptr counts as SET, so an "on" run must UNSET it (pitfall #30).
++    const int32_t s0_tile = dst->op_params[0];
++    const uint32_t tile = (s0_tile == 1 && getenv("MAPGGML_VK_NO_IM2COL_TP4") == nullptr) ? 4u : 1u;
++
+     const uint32_t IC = src1->ne[is_2D ? 2 : 1];
+     const uint32_t IH = is_2D ? src1->ne[1] : 1;
+     const uint32_t IW =         src1->ne[0];
+@@ -15071,7 +15091,8 @@ static void ggml_vk_im2col(ggml_backend_vk_context * ctx, vk_context& subctx, co
+         IC, IW, IH, OW, OH, KW, KH,
+         OH * batch,
+         IC * KH * KW,
+-        s0, s1, p0, p1, d0, d1, batch * IC
++        s0, s1, p0, p1, d0, d1, batch * IC,
++        tile
+     });
+ }
+ 
+diff --git a/src/ggml-vulkan/vulkan-shaders/im2col.comp b/src/ggml-vulkan/vulkan-shaders/im2col.comp
+index f6f51c7..dc2358c 100644
+--- a/src/ggml-vulkan/vulkan-shaders/im2col.comp
++++ b/src/ggml-vulkan/vulkan-shaders/im2col.comp
+@@ -19,12 +19,28 @@ layout (push_constant) uniform parameter
+     int p0; int p1;
+     int d0; int d1;
+     uint batch_IC;
++    // map-anything-ggml patch 0008: actual adjacent-ow tile width, pushed from
++    // the dispatch (1 == upstream behaviour). TILE below is only the unroll
++    // bound; p.tile is what is really executed.
++    uint tile;
+ } p;
+ 
+ layout(constant_id = 0) const uint BLOCK_SIZE = 32;
+ 
++// NUM_ITER is NOT optional: local_size_x_id = 0 and constant_id = 0 are the
++// SAME specialization id, so BLOCK_SIZE == local_size_x == subgroup_size (32
++// on this device), NOT the 512 the pipeline is created with. The 512-element
++// reach per workgroup comes from BLOCK_SIZE threads x NUM_ITER unrolled steps.
++// Dropping NUM_ITER (an earlier draft of patch 0008 did) silently writes only
++// BLOCK_SIZE of every 512 chw_idx — measured as 64/576 correct dst slots.
+ const uint NUM_ITER = 512 / BLOCK_SIZE;
+ 
++// map-anything-ggml patch 0008: adjacent-ow tile width. The shader and the
++// dispatch in ggml-vulkan.cpp MUST agree; p.tile carries it, so the A/B
++// control arm (MAPGGML_VK_NO_IM2COL_TP4) disables BOTH the grid and the shader.
++// TILE == 1 reproduces the upstream one-(ow,oh)-per-workgroup mapping exactly.
++const uint TILE = 4u;
++
+ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+ 
+ layout (binding = 0) readonly buffer X {A_TYPE data_a[];};
+@@ -34,18 +50,37 @@ layout (binding = 1) writeonly buffer D {D_TYPE data_d[];};
+ layout (buffer_reference) buffer D_ptr {D_TYPE d;};
+ #endif
+ 
+-void im2col(const uint ow, const uint z_idx) {
++// map-anything-ggml patch 0008: one invocation now owns TILE adjacent ow
++// instead of one, for the same chw_idx.
++//
++// WHY: with one (ow, oh) per workgroup the 32 threads of a warp hold 32
++// consecutive chw_idx = IC*KH*KW entries, which for a 3x3 conv is 3.55 input
++// channels x 9 taps. Each channel's 9 taps are a 3x3 window, so a warp touches
++// ~4 channels x 3 cache lines = 12 lines to consume 128 B of useful data, and
++// the channel planes are OW*OH*4 B apart (1.41 MB at 592x592) so the 9x window
++// reuse never reaches L1. Measured on moge3 f16 518x518 S=1 (2026-12-10):
++// IM2COL is 74 nodes / 17252.6 us = 26.5% of 65172.3 us, the single largest op.
++//
++// WHAT: with TILE adjacent ow per invocation and s0 == 1, the TILE loads a
++// thread issues for one (ic, ky, kx) sit at iiw, iiw+1, .. iiw+TILE-1, i.e. on
++// the SAME cache line, so the 2nd..TILE-th load hits L1. The store side is
++// untouched: consecutive threads still hold consecutive chw_idx, so each of the
++// TILE dst rows stays a coalesced stream (they are CHW apart, which is > 32, so
++// a warp splits into at most TILE segments).
++//
++// BIT-EXACT: im2col is a pure gather, no arithmetic. The same element is read
++// for the same dst slot and stored individually; only the schedule changes.
++void im2col(const uint ow0, const uint z_idx) {
+     const uint oh = z_idx % p.OH;
+     const uint batch_idx = z_idx / p.OH;
+ 
+     const uint gidx = gl_LocalInvocationID.x;
+     const uint src_batch = batch_idx * p.batch_offset;
+-    const BDA_OFFSET_T dst_row = ((BDA_OFFSET_T(batch_idx) * p.OH + oh) * p.OW + ow) * p.CHW;
++    const BDA_OFFSET_T dst_row = ((BDA_OFFSET_T(batch_idx) * p.OH + oh) * p.OW + ow0) * p.CHW;
+ 
+     const uint KHKW = p.KH * p.KW;
+ 
+     // Precompute base input coordinates
+-    const int base_iw = int(ow * p.s0) - p.p0;
+     const int base_ih = int(oh * p.s1) - p.p1;
+ 
+     // Precompute step deltas
+@@ -57,17 +92,12 @@ void im2col(const uint ow, const uint z_idx) {
+ 
+     const uint delta_ic_offset = delta_ic * p.offset_delta;
+ 
+-    // If using BDA mode, precompute the base pointer  and step size
+ #if BDA
+     const BDA_STORAGE_T base_dst_addr = p.dst_addr + D_SIZE * dst_row;
+-    const uint bda_step = D_SIZE * BLOCK_SIZE;
+ #endif
+ 
+-    uint wg_x = gl_WorkGroupID.x;
+-    do {
+-        const uint wg_offset = wg_x * 512;
+-
+-        uint chw_idx = wg_offset + gidx;
++    for (uint wg_x = gl_WorkGroupID.x; wg_x * 512 < p.CHW; wg_x += gl_NumWorkGroups.x) {
++        uint chw_idx = wg_x * 512 + gidx;
+ 
+         uint ic  = chw_idx / KHKW;
+         uint rem = chw_idx % KHKW;
+@@ -77,37 +107,39 @@ void im2col(const uint ow, const uint z_idx) {
+ 
+         uint ic_offset = src_batch + ic * p.offset_delta;
+ 
+-        // Initialize running pointer/index for the destination buffer
+-#if BDA
+-        BDA_STORAGE_T current_dst_addr = base_dst_addr + D_SIZE * chw_idx;
+-#else
+-        uint current_dst_idx = dst_row + chw_idx;
+-#endif
+-
+         [[unroll]] for (uint i = 0; i < NUM_ITER; ++i) {
+             if (chw_idx >= p.CHW) {
+                 return;
+             }
+ 
+-            const int iiw = base_iw + int(kx * p.d0);
+             const int iih = base_ih + int(ky * p.d1);
+-
+-            // patch 0013: float local instead of A_TYPE — a float16_t local
+-            // needs GL_EXT_shader_explicit_arithmetic_types (16bit_storage
+-            // only covers buffer members). half->float->half is lossless,
+-            // and the f32 instantiation is codegen-identical.
+-            float val = 0.0;
+-            if (uint(iih) < p.IH && uint(iiw) < p.IW) {
+-                val = float(data_a[ic_offset + uint(iih) * p.IW + uint(iiw)]);
+-            }
++            const bool hok = uint(iih) < p.IH;
++
++            // patch 0008: the TILE adjacent-ow loads of one (ic, ky, kx) are at
++            // iiw, iiw+1, .. iiw+TILE-1 when s0 == 1, i.e. on the SAME cache
++            // line, so only the first of the TILE reads goes to memory.
++            [[unroll]] for (uint t = 0; t < TILE; t++) {
++                const uint ow = ow0 + t;
++                if (t < p.tile && ow < p.OW) {
++                    const int iiw = int(ow * p.s0) - p.p0 + int(kx * p.d0);
++
++                    // patch 0013: float local instead of A_TYPE — a float16_t
++                    // local needs GL_EXT_shader_explicit_arithmetic_types
++                    // (16bit_storage only covers buffer members).
++                    // half->float->half is lossless, and the f32 instantiation
++                    // is codegen-identical.
++                    float val = 0.0;
++                    if (hok && uint(iiw) < p.IW) {
++                        val = float(data_a[ic_offset + uint(iih) * p.IW + uint(iiw)]);
++                    }
+ 
+ #if BDA
+-            D_ptr(current_dst_addr).d = D_TYPE(val);
+-            current_dst_addr += bda_step;
++                    D_ptr(base_dst_addr + D_SIZE * (BDA_OFFSET_T(t) * p.CHW + chw_idx)).d = D_TYPE(val);
+ #else
+-            data_d[current_dst_idx] = D_TYPE(val);
+-            current_dst_idx += BLOCK_SIZE;
++                    data_d[dst_row + BDA_OFFSET_T(t) * p.CHW + chw_idx] = D_TYPE(val);
+ #endif
++                }
++            }
+ 
+             chw_idx   += BLOCK_SIZE;
+             ic_offset += delta_ic_offset;
+@@ -124,19 +156,20 @@ void im2col(const uint ow, const uint z_idx) {
+             ky          -= ky_wrap * p.KH;
+             ic_offset   += ky_wrap * p.offset_delta;
+         }
+-
+-        wg_x += gl_NumWorkGroups.x;
+-    } while (wg_x * 512 < p.CHW);
++    }
+ }
+ 
+ void main() {
+-    uint ow = gl_GlobalInvocationID.y;
+-    while (ow < p.OW) {
++    // TILE is only worth it when the taps of adjacent ow advance by one src
++    // element, i.e. s0 == 1; the dispatch already collapses p.tile to 1 in that
++    // case, so this is just the grid stride that has to match it.
++    uint ow0 = gl_GlobalInvocationID.y * p.tile;
++    while (ow0 < p.OW) {
+         uint z = gl_GlobalInvocationID.z;
+         while (z < p.OH_batch) {
+-            im2col(ow, z);
++            im2col(ow0, z);
+             z += gl_NumWorkGroups.z;
+         }
+-        ow += gl_NumWorkGroups.y;
++        ow0 += gl_NumWorkGroups.y * p.tile;
+     }
+ }

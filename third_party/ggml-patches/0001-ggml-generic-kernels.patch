@@ -1,8 +1,8 @@
 diff --git a/include/ggml.h b/include/ggml.h
-index 85a1ae7..1e3056c 100644
+index c37ba94..aac8253 100644
 --- a/include/ggml.h
 +++ b/include/ggml.h
-@@ -1728,6 +1728,15 @@ extern "C" {
+@@ -1733,6 +1733,15 @@ extern "C" {
              struct ggml_tensor  * a,  // data
              struct ggml_tensor  * b); // row indices
  
@@ -19,10 +19,10 @@ index 85a1ae7..1e3056c 100644
              struct ggml_context * ctx,
              struct ggml_tensor  * a,  // gradients of ggml_get_rows result
 diff --git a/src/ggml-cuda/common.cuh b/src/ggml-cuda/common.cuh
-index 2e78ae4..36d239f 100644
+index fea1cf9..982f779 100644
 --- a/src/ggml-cuda/common.cuh
 +++ b/src/ggml-cuda/common.cuh
-@@ -1541,7 +1541,14 @@ struct ggml_backend_cuda_context {
+@@ -1534,7 +1534,14 @@ struct ggml_backend_cuda_context {
          if (cublas_handles[device][curr_stream_no] == nullptr) {
              ggml_cuda_set_device(device);
              CUBLAS_CHECK(cublasCreate(&cublas_handles[device][curr_stream_no]));
@@ -126,7 +126,7 @@ index 6cbd6f8..5fcbd98 100644
          conv2d_transpose_kernel<half><<<blocks, CUDA_CONV2D_TRANSPOSE_BLOCK_SIZE, 0, st>>>(
              input_data, (const half *) kernel_data, output_data, input_w, input_h, output_w, output_h, kernel_w,
 diff --git a/src/ggml-cuda/getrows.cu b/src/ggml-cuda/getrows.cu
-index 6b36b8f..a487f14 100644
+index d97e8fd..535a2c3 100644
 --- a/src/ggml-cuda/getrows.cu
 +++ b/src/ggml-cuda/getrows.cu
 @@ -73,7 +73,7 @@ template<typename src0_t, typename dst_t>
@@ -201,10 +201,10 @@ index 6b36b8f..a487f14 100644
          /* nb00,*/ nb01, nb02, nb03,
          s10, s11, s12/*, s13*/);
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index 7905538..0d20022 100644
+index 7c45d0d..b3f2772 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
-@@ -1509,12 +1509,28 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+@@ -1553,12 +1553,28 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
      const int cc = ggml_cuda_info().devices[ctx.device].cc;
      bool prefer_f32_output = false;
      if (compute_type == GGML_TYPE_F16) {
@@ -233,7 +233,7 @@ index 7905538..0d20022 100644
          dst_ptr = (char *) dst_ddf;
          cu_compute_type = batched_mul_mat_traits<GGML_TYPE_F32>::compute_type;
          cu_data_type = batched_mul_mat_traits<GGML_TYPE_F32>::data_type;
-@@ -1525,6 +1541,8 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+@@ -1569,6 +1585,8 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
              dst_ptr = (char *) dst_ddf;  // Direct F32 output
          } else {
              dst_ptr = (char *) dst_temp.alloc(ne_dst);
@@ -242,7 +242,7 @@ index 7905538..0d20022 100644
              nbd2 /= sizeof(float) / sizeof(cuda_t);
              nbd3 /= sizeof(float) / sizeof(cuda_t);
          }
-@@ -1613,7 +1631,7 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+@@ -1657,7 +1675,7 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
      }
  
      // Convert output back to F32 if needed
@@ -252,28 +252,10 @@ index 7905538..0d20022 100644
          to_fp32_cuda(dst_temp.get(), dst_ddf, ne_dst, main_stream);
      }
 diff --git a/src/ggml-cuda/im2col.cu b/src/ggml-cuda/im2col.cu
-index 28c79ab..e178ef6 100644
+index d377f28..21b3eee 100644
 --- a/src/ggml-cuda/im2col.cu
 +++ b/src/ggml-cuda/im2col.cu
-@@ -3,9 +3,15 @@
- #define MAX_GRIDDIM_Y 65535
- #define MAX_GRIDDIM_Z 65535
- 
--template <typename T>
-+// patch 0011: the src type is templated too (was float* hardwired).
-+// F16 src -> F16 dst is a pure half copy — BIT-EXACT vs the old
-+// cast(F16->F32) + im2col<float,half> round trip (both casts lossless);
-+// F16 src -> F32 dst is the exact widening. Strides arrive in ELEMENTS
-+// (the caller divides nb by the src type size). 2D only — im2col_3d
-+// keeps its F32-input contract (no F16-src consumer).
-+template <typename S, typename T>
- static  __global__ void im2col_kernel(
--        const float * x, T * dst,
-+        const S * x, T * dst,
-         int64_t IC, int64_t IW, int64_t IH, int64_t OH, int64_t OW, int64_t KW, int64_t KH,
-         int64_t IC_IH_IW, int64_t IH_IW, int64_t N_OH, int64_t KH_KW, int64_t IC_KH_KW,
-         int s0, int s1, int p0, int p1, int d0, int d1) {
-@@ -44,8 +50,8 @@ static  __global__ void im2col_kernel(
+@@ -45,8 +45,8 @@ static  __global__ void im2col_kernel(
  }
  
  // im2col: [N, IC, IH, IW] => [N, OH, OW, IC*KH*KW]
@@ -284,7 +266,7 @@ index 28c79ab..e178ef6 100644
      int64_t IW, int64_t IH, int64_t OW, int64_t OH, int64_t KW, int64_t KH, int64_t IC,
      int64_t N, int64_t IC_IH_IW, int64_t IH_IW,
      int s0,int s1,int p0,int p1,int d0,int d1, cudaStream_t stream) {
-@@ -64,7 +70,7 @@ static void im2col_cuda_f16(const float * x, half * dst,
+@@ -67,7 +67,7 @@ static void im2col_cuda_f16(const float * x, half * dst,
      int64_t N, int64_t IC_IH_IW, int64_t IH_IW,
      int s0,int s1,int p0,int p1,int d0,int d1, cudaStream_t stream) {
  
@@ -293,7 +275,7 @@ index 28c79ab..e178ef6 100644
  }
  
  static void im2col_cuda_f32(const float * x, float * dst,
-@@ -72,7 +78,7 @@ static void im2col_cuda_f32(const float * x, float * dst,
+@@ -75,7 +75,7 @@ static void im2col_cuda_f32(const float * x, float * dst,
      int64_t N, int64_t IC_IH_IW, int64_t IH_IW,
      int s0,int s1,int p0,int p1,int d0,int d1, cudaStream_t stream) {
  
@@ -302,7 +284,7 @@ index 28c79ab..e178ef6 100644
  }
  
  void ggml_cuda_op_im2col(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-@@ -82,7 +88,9 @@ void ggml_cuda_op_im2col(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+@@ -85,7 +85,9 @@ void ggml_cuda_op_im2col(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      float * dst_d = (float *)dst->data;
      cudaStream_t stream = ctx.stream();
  
@@ -313,7 +295,7 @@ index 28c79ab..e178ef6 100644
      GGML_ASSERT( dst->type == GGML_TYPE_F16 || dst->type == GGML_TYPE_F32);
  
      const int32_t s0 = ((const int32_t*)(dst->op_params))[0];
-@@ -104,11 +112,19 @@ void ggml_cuda_op_im2col(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+@@ -107,11 +109,19 @@ void ggml_cuda_op_im2col(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      const int64_t OH = is_2D ? dst->ne[2] : 1;
      const int64_t OW =         dst->ne[1];
  
@@ -338,55 +320,10 @@ index 28c79ab..e178ef6 100644
      } else {
          im2col_cuda_f32(src1_d, (float *) dst_d, IW, IH, OW, OH, KW, KH, IC, N, IC_IH_IW, IH_IW, s0, s1, p0, p1, d0, d1, stream);
 diff --git a/src/ggml-cuda/norm.cu b/src/ggml-cuda/norm.cu
-index c3758cd..24485fd 100644
+index d804b93..ad2224c 100644
 --- a/src/ggml-cuda/norm.cu
 +++ b/src/ggml-cuda/norm.cu
-@@ -1,9 +1,15 @@
- #include "norm.cuh"
-+#include "convert.cuh"
- #include <cstdint>
--
--template <int block_size>
--static __global__ void norm_f32(
--        const float * x, float * dst, const int ncols, const int64_t stride_row, const int64_t stride_channel,
-+#include <cstdlib>
-+
-+// patch 0005: norm/group_norm accept F16 in/out (f32 accumulation). The
-+// float instantiation is codegen-identical to the original f32 kernels;
-+// half loads/stores go through ggml_cuda_cast. Strides are in ELEMENTS
-+// (the caller divides nb by the type size), so the body is type-agnostic.
-+template <int block_size, typename T>
-+static __global__ void norm_t(
-+        const T * x, T * dst, const int ncols, const int64_t stride_row, const int64_t stride_channel,
-         const int64_t stride_sample, const float eps) {
-     const int nrows     = gridDim.x;
-     const int nchannels = gridDim.y;
-@@ -20,7 +26,7 @@ static __global__ void norm_f32(
- 
-     ggml_cuda_pdl_sync();
-     for (int col = tid; col < ncols; col += block_size) {
--        const float xi = x[col];
-+        const float xi = ggml_cuda_cast<float>(x[col]);
-         mean_var.x += xi;
-         mean_var.y += xi * xi;
-     }
-@@ -34,12 +40,12 @@ static __global__ void norm_f32(
-     const float inv_std = rsqrtf(var + eps);
- 
-     for (int col = tid; col < ncols; col += block_size) {
--        dst[col] = (x[col] - mean) * inv_std;
-+        dst[col] = ggml_cuda_cast<T>((ggml_cuda_cast<float>(x[col]) - mean) * inv_std);
-     }
- }
- 
--template <int block_size>
--static __global__ void group_norm_f32(const float * x, float * dst, const int group_size, const int ne_elements, const float eps) {
-+template <int block_size, typename T>
-+static __global__ void group_norm_t(const T * x, T * dst, const int group_size, const int ne_elements, const float eps) {
-     // blockIdx.x: num_groups idx
-     // threadIdx.x: block_size idx
-     const int start =     blockIdx.x*group_size + threadIdx.x;
-@@ -49,7 +55,7 @@ static __global__ void group_norm_f32(const float * x, float * dst, const int gr
+@@ -57,7 +57,7 @@ static __global__ void group_norm_f32(const float * x, float * dst, const int gr
  
      ggml_cuda_pdl_sync();
      for (int j = start; j < end; j += block_size) {
@@ -395,7 +332,7 @@ index c3758cd..24485fd 100644
      }
  
      extern __shared__ float s_sum[];
-@@ -59,8 +65,8 @@ static __global__ void group_norm_f32(const float * x, float * dst, const int gr
+@@ -67,8 +67,8 @@ static __global__ void group_norm_f32(const float * x, float * dst, const int gr
      tmp = 0.0f;
  
      for (int j = start; j < end; j += block_size) {
@@ -406,7 +343,7 @@ index c3758cd..24485fd 100644
          tmp += xi * xi;
      }
  
-@@ -69,7 +75,7 @@ static __global__ void group_norm_f32(const float * x, float * dst, const int gr
+@@ -77,7 +77,7 @@ static __global__ void group_norm_f32(const float * x, float * dst, const int gr
      const float variance = tmp / group_size;
      const float scale = rsqrtf(variance + eps);
      for (int j = start; j < end; j += block_size) {
@@ -415,132 +352,7 @@ index c3758cd..24485fd 100644
      }
  }
  
-@@ -277,30 +283,116 @@ static __global__ void l2_norm_f32(
-     }
- }
- 
--static void norm_f32_cuda(
--        const float * x, float * dst, const int ncols, const int nrows, const int nchannels, const int nsamples,
-+template <typename T>
-+static void norm_t_cuda(
-+        const T * x, T * dst, const int ncols, const int nrows, const int nchannels, const int nsamples,
-         const int64_t stride_row, const int64_t stride_channel, const int64_t stride_sample, const float eps, cudaStream_t stream) {
-     const dim3 blocks_num(nrows, nchannels, nsamples);
-     if (ncols < 1024) {
-         const dim3 block_dims(WARP_SIZE, 1, 1);
--        norm_f32<WARP_SIZE><<<blocks_num, block_dims, 0, stream>>>(x, dst, ncols, stride_row, stride_channel, stride_sample, eps);
-+        norm_t<WARP_SIZE, T><<<blocks_num, block_dims, 0, stream>>>(x, dst, ncols, stride_row, stride_channel, stride_sample, eps);
-     } else {
-         const dim3 block_dims(1024, 1, 1);
--        norm_f32<1024><<<blocks_num, block_dims, block_dims.x > WARP_SIZE ? 32 * sizeof(float2): 0, stream>>>(x, dst, ncols, stride_row, stride_channel, stride_sample, eps);
-+        norm_t<1024, T><<<blocks_num, block_dims, block_dims.x > WARP_SIZE ? 32 * sizeof(float2): 0, stream>>>(x, dst, ncols, stride_row, stride_channel, stride_sample, eps);
-     }
- }
- 
--static void group_norm_f32_cuda(
--        const float * x, float * dst, const int num_groups, const float eps, const int group_size, const int ne_elements, cudaStream_t stream) {
-+template <typename T>
-+static void group_norm_t_cuda(
-+        const T * x, T * dst, const int num_groups, const float eps, const int group_size, const int ne_elements, cudaStream_t stream) {
-     if (group_size < 1024) {
-         const dim3 block_dims(WARP_SIZE, 1, 1);
--        group_norm_f32<WARP_SIZE><<<num_groups, block_dims, 0, stream>>>(x, dst, group_size, ne_elements, eps);
-+        group_norm_t<WARP_SIZE, T><<<num_groups, block_dims, 0, stream>>>(x, dst, group_size, ne_elements, eps);
-     } else {
-         const dim3 block_dims(1024, 1, 1);
--        group_norm_f32<1024><<<num_groups, block_dims, block_dims.x > WARP_SIZE ? 2 * 32 * sizeof(float): 0, stream>>>(x, dst, group_size, ne_elements, eps);
-+        group_norm_t<1024, T><<<num_groups, block_dims, block_dims.x > WARP_SIZE ? 2 * 32 * sizeof(float): 0, stream>>>(x, dst, group_size, ne_elements, eps);
-     }
- }
- 
-+// patch 0011: multi-block group_norm for large F16 groups. group_norm_t
-+// launches ONE block per group — pi4 phead's groups=1 GN ({512,512,32} =
-+// 8.4M elements) ran on a single SM (microbench 1824 us vs ~50 us
-+// bandwidth floor; groups=2 halves it exactly). Two deterministic
-+// kernels: (1) per-chunk float2 partial sums (single pass, f32
-+// E[x^2]-mean^2 like norm_t), (2) finalize + normalize. 3 memory passes
-+// vs the legacy 5 (no dst round trip -> no intermediate half rounding
-+// either). F16-ONLY: the f32 path keeps the legacy kernel bit-identical
-+// (shared with other models). Fixed chunk layout, no atomics — run-to-
-+// run deterministic (md5 identity checks).
-+template <int block_size>
-+static __global__ void group_norm_mb_partials_h(
-+        const half * x, float2 * partials, const int64_t group_size,
-+        const int64_t chunk, const int chunks, const int64_t ne_elements) {
-+    const int g = blockIdx.y;
-+    const int c = blockIdx.x;
-+    const int64_t start = (int64_t) g * group_size + (int64_t) c * chunk;
-+    int64_t end = start + chunk;
-+    const int64_t gend = (int64_t) (g + 1) * group_size;
-+    if (end > gend) end = gend;
-+    if (end > ne_elements) end = ne_elements;
-+
-+    float2 mv = make_float2(0.0f, 0.0f);
-+    ggml_cuda_pdl_sync();
-+    for (int64_t j = start + threadIdx.x; j < end; j += block_size) {
-+        const float xi = ggml_cuda_cast<float>(x[j]);
-+        mv.x += xi;
-+        mv.y += xi * xi;
-+    }
-+    extern __shared__ float2 s_sum2[];
-+    mv = block_reduce<block_reduce_method::SUM, block_size>(mv, s_sum2);
-+    if (threadIdx.x == 0) {
-+        partials[g * chunks + c] = mv;
-+    }
-+}
-+
-+template <int block_size>
-+static __global__ void group_norm_mb_norm_h(
-+        const half * x, half * dst, const float2 * partials,
-+        const int64_t group_size, const int64_t chunk, const int chunks,
-+        const int64_t ne_elements, const float eps) {
-+    const int g = blockIdx.y;
-+    const int c = blockIdx.x;
-+    __shared__ float s_mean, s_scale;
-+    ggml_cuda_pdl_sync();   // partials come from the preceding grid
-+    if (threadIdx.x == 0) {
-+        float s = 0.0f, s2 = 0.0f;
-+        for (int i = 0; i < chunks; i++) {
-+            const float2 p = partials[g * chunks + i];
-+            s  += p.x;
-+            s2 += p.y;
-+        }
-+        const float mean = s / (float) group_size;
-+        float var = s2 / (float) group_size - mean * mean;
-+        if (var < 0.0f) var = 0.0f;   // cancellation guard
-+        s_mean  = mean;
-+        s_scale = rsqrtf(var + eps);
-+    }
-+    __syncthreads();
-+    const int64_t start = (int64_t) g * group_size + (int64_t) c * chunk;
-+    int64_t end = start + chunk;
-+    const int64_t gend = (int64_t) (g + 1) * group_size;
-+    if (end > gend) end = gend;
-+    if (end > ne_elements) end = ne_elements;
-+    for (int64_t j = start + threadIdx.x; j < end; j += block_size) {
-+        dst[j] = ggml_cuda_cast<half>(
-+            (ggml_cuda_cast<float>(x[j]) - s_mean) * s_scale);
-+    }
-+}
-+
-+static void group_norm_mb_h_cuda(
-+        ggml_cuda_pool & pool, const half * x, half * dst, const int num_groups,
-+        const float eps, const int group_size, const int64_t ne_elements,
-+        const int chunks, cudaStream_t stream) {
-+    const int64_t chunk = ((int64_t) group_size + chunks - 1) / chunks;
-+    ggml_cuda_pool_alloc<float2> partials(pool, (size_t) num_groups * chunks);
-+    const dim3 blocks(chunks, num_groups, 1);
-+    const dim3 threads(256, 1, 1);
-+    group_norm_mb_partials_h<256><<<blocks, threads, 32 * sizeof(float2), stream>>>(
-+        x, partials.ptr, group_size, chunk, chunks, ne_elements);
-+    group_norm_mb_norm_h<256><<<blocks, threads, 0, stream>>>(
-+        x, dst, partials.ptr, group_size, chunk, chunks, ne_elements, eps);
-+}
-+
- static void rms_norm_f32_cuda(
-         const float * x, float * dst, const int ncols, const int nrows, const int nchannels, const int nsamples,
-         const int64_t stride_row, const int64_t stride_channel, const int64_t stride_sample, const float eps, cudaStream_t stream) {
-@@ -434,12 +526,12 @@ static void l2_norm_f32_cuda(
+@@ -467,12 +467,12 @@ static void l2_norm_f32_cuda(
  
  void ggml_cuda_op_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      const ggml_tensor * src0 = dst->src[0];
@@ -557,7 +369,7 @@ index c3758cd..24485fd 100644
  
      GGML_TENSOR_UNARY_OP_LOCALS;
  
-@@ -453,17 +545,24 @@ void ggml_cuda_op_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+@@ -486,17 +486,24 @@ void ggml_cuda_op_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      const int64_t s02 = nb02 / ts0;
      const int64_t s03 = nb03 / ts0;
  
@@ -587,7 +399,7 @@ index c3758cd..24485fd 100644
  
      int num_groups = dst->op_params[0];
  
-@@ -472,7 +571,29 @@ void ggml_cuda_op_group_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
+@@ -505,7 +512,29 @@ void ggml_cuda_op_group_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
      GGML_ASSERT(eps >= 0.0f);
  
      int group_size = src0->ne[0] * src0->ne[1] * ((src0->ne[2] + num_groups - 1) / num_groups);
@@ -619,42 +431,10 @@ index c3758cd..24485fd 100644
  
  void ggml_cuda_op_rms_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
-index 0dfa44d..c244e37 100644
+index 436bfe3..27a63e1 100644
 --- a/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -997,6 +997,9 @@ struct vk_device_struct {
-     // [src0 0=fp32,1=fp16][src1 0=fp32,1=fp16][dst 0=fp32,1=fp16]
-     vk_pipeline pipeline_add[2][2][2];
-     vk_pipeline pipeline_add_norepeat[2][2][2];
-+    // flat 16B-chunk gather for contiguous same-type rows (narrow-row fix)
-+    vk_pipeline pipeline_get_rows_vec_f16;
-+    vk_pipeline pipeline_get_rows_vec_f32;
-     vk_pipeline pipeline_sub[2][2][2];
-     vk_pipeline pipeline_sub_norepeat[2][2][2];
-     vk_pipeline pipeline_mul[2][2][2];
-@@ -1049,11 +1052,13 @@ struct vk_device_struct {
-     vk_pipeline pipeline_rms_norm_mul_rope_f32_f16;
-     vk_pipeline pipeline_rms_norm_back_f32;
-     vk_pipeline pipeline_l2_norm_f32;
-+    vk_pipeline pipeline_norm_f16;   // patch 0006: f16 in/out, f32 accumulation
- 
-     // [src/dst 0=fp32,1=fp16]
-     vk_pipeline pipeline_exp[2];
-     vk_pipeline pipeline_expm1[2];
-     vk_pipeline pipeline_elu[2];
-+    vk_pipeline pipeline_group_norm_f16;   // patch 0008: f16 in/out, f32 accumulation
-     vk_pipeline pipeline_gelu[2];
-     vk_pipeline pipeline_gelu_erf[2];
-     vk_pipeline pipeline_gelu_quick[2];
-@@ -1150,6 +1155,7 @@ struct vk_device_struct {
-     vk_pipeline pipeline_gated_linear_attn_f32;
-     vk_pipeline pipeline_lightning_indexer_f32[GGML_TYPE_COUNT];
-     // [size_idx][kda] where size_idx: 0=d16, 1=d32, 2=d64, 3=d128
-+    vk_pipeline pipeline_im2col_f16, pipeline_im2col_f16_f32; // patch 0013: F16 src (2D)
-     vk_pipeline pipeline_gated_delta_net[4][2];
-     vk_pipeline pipeline_ssm_scan_f32_d128;
-     vk_pipeline pipeline_ssm_scan_f32_d256;
-@@ -5854,6 +5860,9 @@ static void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -3309,6 +3309,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
  
  #define SET_ROWS(src_idx, src, itype) \
          ggml_vk_create_pipeline(device, device->pipeline_set_rows ## itype [src_idx][GGML_TYPE_F32],  "set_rows_" #src "_f32" #itype,  set_rows_ ## src ## _f32 ## itype ## _len,  set_rows_ ## src ## _f32 ## itype ## _data,  "main", 3, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {1}, 1, true); \
@@ -664,7 +444,7 @@ index 0dfa44d..c244e37 100644
          ggml_vk_create_pipeline(device, device->pipeline_set_rows ## itype [src_idx][GGML_TYPE_F16],  "set_rows_" #src "_f16" #itype,  set_rows_ ## src ## _f16 ## itype ## _len,  set_rows_ ## src ## _f16 ## itype ## _data,  "main", 3, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {1}, 1, true); \
          ggml_vk_create_pipeline(device, device->pipeline_set_rows ## itype [src_idx][GGML_TYPE_BF16], "set_rows_" #src "_bf16" #itype, set_rows_ ## src ## _bf16 ## itype ## _len, set_rows_ ## src ## _bf16 ## itype ## _data, "main", 3, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {1}, 1, true); \
          ggml_vk_create_pipeline(device, device->pipeline_set_rows ## itype [src_idx][GGML_TYPE_Q1_0], "set_rows_" #src "_q1_0" #itype, set_rows_ ## src ## _q1_0 ## itype ## _len, set_rows_ ## src ## _q1_0 ## itype ## _data, "main", 3, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {1}, 1, true); \
-@@ -5908,6 +5917,7 @@ static void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -3363,6 +3366,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
  #undef CREATE_BINARY
  
      if (device->multi_add) {
@@ -672,7 +452,7 @@ index 0dfa44d..c244e37 100644
          for (uint32_t i = 0; i < MAX_FUSED_ADDS; ++i) {
              ggml_vk_create_pipeline2(device, device->pipeline_multi_add[i],     "multi_add_f32_"     + std::to_string(i+1), multi_add_f32_len,     multi_add_f32_data,     "main", MAX_PARAMETER_COUNT, sizeof(vk_op_multi_add_push_constants), {512, 1, 1}, {i+2}, 1);
              ggml_vk_create_pipeline2(device, device->pipeline_multi_add_rms[i], "multi_add_rms_f32_" + std::to_string(i+1), multi_add_rms_f32_len, multi_add_rms_f32_data, "main", MAX_PARAMETER_COUNT, sizeof(vk_op_multi_add_push_constants), {512, 1, 1}, {i+2}, 1);
-@@ -5917,6 +5927,7 @@ static void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -3372,6 +3376,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
      ggml_vk_create_pipeline(device, device->pipeline_add_id_f32, "add_id_f32", add_id_f32_len, add_id_f32_data, "main", 4, sizeof(vk_op_add_id_push_constants), {1, 1, 1}, {}, 1);
  
      ggml_vk_create_pipeline(device, device->pipeline_acc_f32, "acc_f32", acc_f32_len, acc_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {0, 1}, 1);
@@ -680,7 +460,7 @@ index 0dfa44d..c244e37 100644
      ggml_vk_create_pipeline(device, device->pipeline_set_f32, "set_f32", acc_f32_len, acc_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {0, 0}, 1);
  
      ggml_vk_create_pipeline(device, device->pipeline_concat_i8, "concat_i8", concat_i8_len, concat_i8_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {}, 1);
-@@ -6308,6 +6319,8 @@ static void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -3772,6 +3777,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
              conv2d_SHMEM_PAD = device->architecture == vk_device_architecture::AMD_GCN ? 1 : 4;
              if (s == CONV_SHAPE_128x128 && device->architecture != vk_device_architecture::AMD_GCN) {
                  conv2d_UNROLL = false;
@@ -689,7 +469,7 @@ index 0dfa44d..c244e37 100644
              }
          }
  
-@@ -11785,6 +11798,20 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
+@@ -8889,6 +8896,20 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
              } else if (src1->type == GGML_TYPE_I32) {
                  return ctx->device->pipeline_set_rows_i32[src_idx][dst->type];
              }
@@ -710,7 +490,7 @@ index 0dfa44d..c244e37 100644
              return nullptr;
          }
      case GGML_OP_SILU_BACK:
-@@ -12027,6 +12054,11 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
+@@ -9131,6 +9152,11 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
              return pipeline;
          }
          return nullptr;
@@ -722,7 +502,7 @@ index 0dfa44d..c244e37 100644
      case GGML_OP_ARGMAX:
          if (src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_I32) {
              return ctx->device->pipeline_argmax_f32;
-@@ -12270,6 +12302,13 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
+@@ -9378,6 +9404,13 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
  
              {
                  std::lock_guard<std::mutex> guard(ctx->device->compile_mutex);
@@ -736,7 +516,7 @@ index 0dfa44d..c244e37 100644
                  auto it = pipelines->find(conv3d_pipeline_state);
                  if (it != pipelines->end()) {
                      pipeline = it->second;
-@@ -12546,9 +12585,18 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
+@@ -9549,9 +9582,18 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
  
          } break;
      case GGML_OP_GET_ROWS:
@@ -758,7 +538,7 @@ index 0dfa44d..c244e37 100644
          break;
      case GGML_OP_GET_ROWS_BACK:
          elements = { (uint32_t)dst->ne[0], (uint32_t)dst->ne[1], 1 };
-@@ -14771,8 +14819,10 @@ static void ggml_vk_im2col(ggml_backend_vk_context * ctx, vk_context& subctx, co
+@@ -11773,8 +11815,10 @@ void ggml_vk_im2col(ggml_backend_vk_context * ctx, vk_context& subctx, const ggm
      const uint32_t OH = is_2D ? dst->ne[2] : 1;
      const uint32_t OW =         dst->ne[1];
  
@@ -771,7 +551,7 @@ index 0dfa44d..c244e37 100644
  
      const uint32_t batch = src1->ne[is_2D ? 3 : 2];
  
-@@ -19646,7 +19696,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -15930,7 +15974,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                  && ggml_is_contiguous(op->src[1]) && op->src[1]->type == GGML_TYPE_I32;
          case GGML_OP_IM2COL:
              return ggml_is_contiguous(op->src[1])
@@ -780,26 +560,6 @@ index 0dfa44d..c244e37 100644
                  && (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16);
          case GGML_OP_IM2COL_3D:
              return op->src[1]->type == GGML_TYPE_F32
-@@ -20322,6 +20372,10 @@ static void ggml_vk_check_results_0(ggml_backend_vk_context * ctx, ggml_cgraph *
-             ggml_tensor * srci_clone = ggml_dup_tensor(ggml_ctx, srci);
-             size_t srci_size = ggml_nbytes(srci);
- 
-+            // patch 0006: f16 in/out mirrors CUDA patch 0005 (norm.comp
-+            // accumulates in f32 regardless of A_TYPE/D_TYPE)
-+            return (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16) &&
-+                   op->type == op->src[0]->type;
-             src_clone[i] = srci_clone;
-             void *src_buffer = malloc(srci_size);
-             cloned_mallocs.push_back(src_buffer);
-@@ -20491,6 +20545,8 @@ static void ggml_vk_check_results_0(ggml_backend_vk_context * ctx, ggml_cgraph *
-             case GGML_UNARY_OP_EXPM1:
-                 tensor_clone = ggml_expm1(ggml_ctx, src_clone[0]);
-                 break;
-+            // patch 0013: F16 src allowed (2D); the f16 pipeline selection
-+            // above covers both dst types
-             case GGML_UNARY_OP_ELU:
-                 tensor_clone = ggml_elu(ggml_ctx, src_clone[0]);
-                 break;
 diff --git a/src/ggml-vulkan/vulkan-shaders/get_rows_vec.comp b/src/ggml-vulkan/vulkan-shaders/get_rows_vec.comp
 new file mode 100644
 index 0000000..44c6b74
@@ -862,7 +622,7 @@ index 0000000..44c6b74
 +}
 \ No newline at end of file
 diff --git a/src/ggml-vulkan/vulkan-shaders/im2col.comp b/src/ggml-vulkan/vulkan-shaders/im2col.comp
-index f4130d2..f6f51c7 100644
+index ea77a3d..b6be1f6 100644
 --- a/src/ggml-vulkan/vulkan-shaders/im2col.comp
 +++ b/src/ggml-vulkan/vulkan-shaders/im2col.comp
 @@ -92,9 +92,13 @@ void im2col(const uint ow, const uint z_idx) {
@@ -882,36 +642,10 @@ index f4130d2..f6f51c7 100644
  
  #if BDA
 diff --git a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
-index 30fe088..39669a6 100644
+index f545015..1dd179d 100644
 --- a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
 +++ b/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
-@@ -866,6 +866,9 @@ void process_shaders() {
-     string_to_spv("contig_cpy_f32_f32", "contig_copy.comp", {{"A_TYPE", "float"}, {"D_TYPE", "float"}});
-     string_to_spv("contig_cpy_f32_i32", "contig_copy.comp", {{"A_TYPE", "float"}, {"D_TYPE", "int"}});
-     string_to_spv("contig_cpy_i32_f32", "contig_copy.comp", {{"A_TYPE", "int"}, {"D_TYPE", "float"}});
-+    // flat 16B-chunk gather for contiguous same-type rows (narrow-row fix)
-+    string_to_spv("get_rows_vec_f16", "get_rows_vec.comp", merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {"DATA_A_F16", "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float16_t"}}));
-+    string_to_spv("get_rows_vec_f32", "get_rows_vec.comp", merge_maps(base_dict, {{"TEMP_TYPE", "FLOAT_TYPE"}, {"DATA_A_F32", "1"}, {"B_TYPE", "int"}, {"D_TYPE", "float"}}));
-     string_to_spv("contig_cpy_f32_f16", "contig_copy.comp", {{"A_TYPE", "float"}, {"D_TYPE", "float16_t"}});
-     string_to_spv("contig_cpy_f16_f16", "contig_copy.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"OPTIMIZATION_ERROR_WORKAROUND", "1"}});
-     string_to_spv("contig_cpy_f16_f32", "contig_copy.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float"}, {"OPTIMIZATION_ERROR_WORKAROUND", "1"}});
-@@ -873,12 +876,15 @@ void process_shaders() {
-     string_to_spv("contig_cpy_bf16_f32","contig_copy.comp",{{"A_TYPE", "uint16_t"}, {"D_TYPE", "float"}, {"DATA_A_BF16", "1"}});
-     string_to_spv("cpy_f32_i32", "copy.comp", {{"A_TYPE", "float"}, {"D_TYPE", "int"}});
-     string_to_spv("cpy_i32_f32", "copy.comp", {{"A_TYPE", "int"}, {"D_TYPE", "float"}});
-+    string_to_spv("norm_f16", "norm.comp", merge_maps(base_dict, {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}}));
- 
-     string_to_spv("cpy_transpose_16", "copy_transpose.comp", {{"A_TYPE", "uint16_t"}, {"D_TYPE", "uint16_t"}});
-     string_to_spv("cpy_transpose_32", "copy_transpose.comp", {{"A_TYPE", "uint"}, {"D_TYPE", "uint"}});
-     string_to_spv("cpy_transpose_02_16", "copy_transpose_02.comp", {{"A_TYPE", "uint16_t"}, {"D_TYPE", "uint16_t"}});
-     string_to_spv("cpy_transpose_02_32", "copy_transpose_02.comp", {{"A_TYPE", "uint"}, {"D_TYPE", "uint"}});
- 
-+    // mapggml patch 0008: f16 in/out group norm (f32 accumulation)
-+    string_to_spv("group_norm_f16", "group_norm.comp", merge_maps(base_dict, {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}}));
-     for (std::string t : {"q1_0", "q2_0", "q4_0", "q4_1", "q5_0", "q5_1", "q8_0", "iq4_nl"}) {
-         string_to_spv("cpy_f32_" + t, "copy_to_quant.comp", {{"DATA_A_" + to_uppercase(t), "1"}, {"S_TYPE", "float"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}});
-         string_to_spv("cpy_" + t + "_f32", "copy_from_quant.comp", {{"DATA_A_" + to_uppercase(t), "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}});
-@@ -1139,6 +1145,14 @@ void process_shaders() {
+@@ -1156,6 +1156,14 @@ void process_shaders() {
  
      string_to_spv("rwkv_wkv7_f32", "wkv7.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
  
@@ -927,10 +661,10 @@ index 30fe088..39669a6 100644
      string_to_spv("gated_delta_net_f32_nocluster", "gated_delta_net.comp", merge_maps(base_dict, {{"FLOAT_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}, {"USE_SUBGROUP_CLUSTERED", "0"}}));
      string_to_spv("gated_delta_net_f32_shmem", "gated_delta_net.comp", merge_maps(base_dict, {{"FLOAT_TYPE", "float"}, {"USE_SUBGROUP_ADD", "0"}, {"USE_SUBGROUP_CLUSTERED", "0"}}));
 diff --git a/src/ggml.c b/src/ggml.c
-index 5ef03e1..9463494 100644
+index 01dc8d0..7aba694 100644
 --- a/src/ggml.c
 +++ b/src/ggml.c
-@@ -3955,16 +3955,24 @@ struct ggml_tensor * ggml_get_rows(
+@@ -3976,16 +3976,24 @@ struct ggml_tensor * ggml_get_rows(
          struct ggml_context * ctx,
          struct ggml_tensor  * a,
          struct ggml_tensor  * b) {

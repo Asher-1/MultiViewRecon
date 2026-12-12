@@ -225,14 +225,15 @@ def latency_section(L):
     if not cpp:
         return
     L += ["## Latency (same session, 518x518 S=1)", "",
-          "CUDA/Vulkan warmup 3 / repeats 10, CPU warmup 1 / repeats 3 — the "
-          "repo-wide convention. Only ratios measured in the SAME session are "
-          "meaningful; absolute milliseconds are not comparable across "
-          "sessions.", "",
+          "The `moge3` rows come from the 2026-12-12 shipped-binary "
+          "(ggml 0.27.0) sessions: warmup 5 / repeats 30 on every arm, torch "
+          "and cpp alternating inside each round. Only ratios measured in the "
+          "SAME session are meaningful; absolute milliseconds are not "
+          "comparable across sessions.", "",
           "The `moge2` rows are same-session controls from "
           "`benchmarks/results/moge3/ab/` (see its README), NOT moge2's shipped "
-          "numbers — they exist so the moge2-vs-moge3 delta here is "
-          "like-for-like.", "",
+          "numbers and NOT from the 2026-12-12 session — they exist so the "
+          "moge2-vs-moge3 delta here is like-for-like.", "",
           "| model | backend | quant | p50 ms |", "| --- | --- | --- | --- |"]
     for model, b, q, ms in cpp:
         L.append(f"| {model} | {b} | {q} | {ms:.1f} |")

@@ -1,0 +1,147 @@
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index 87a329f..f3f54ad 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -3098,6 +3098,53 @@ static int ggml_cpu_try_fuse_ops(
+     return 0;
+ }
+ 
++// ---------------- per-node CPU perf logger (patch 0012) ----------------
++//
++// WHY: perf attributes the CPU compute phase to SYMBOLS (tinyBLAS gemm_bloc,
++// im2col, ...), so the per-SHAPE cost of a node ON THE REAL GRAPH cannot be
++// read off any profile, and a sum of isolated microbench nodes does not have
++// to reconcile with the profile (pitfall #66). This logger records the
++// wall-clock of every node as the real graph computes it. The threadpool
++// already synchronizes on a barrier after every node, so on thread 0 the
++// interval [before ggml_compute_forward, after that barrier] IS the node's
++// cost -- no extra synchronization is introduced and no math is touched, so
++// the outputs stay bit-identical.
++//
++// Control arm: MAPGGML_CPU_PERF_LOGGER is read on EVERY ggml_graph_compute
++// call (never cached in a static), so an A/B can flip it inside one process.
++// getenv() != NULL counts as SET even for an empty string (pitfall #30c), so
++// the "off" arm must UNSET it.
++
++#define MAPGGML_CPU_PERF_MAX 32768
++
++struct mapggml_cpu_perf_rec {
++    int      node_n;   // first node of the (possibly fused) group
++    int      n_fused;  // 0 = single node, >0 = ggml_cpu_try_fuse_ops consumed n_fused more
++    int      op;
++    int      type;
++    int      n_dims;
++    int64_t  ne[GGML_MAX_DIMS];
++    double   us;
++};
++
++static struct mapggml_cpu_perf_rec g_mapggml_cpu_perf[MAPGGML_CPU_PERF_MAX];
++static int g_mapggml_cpu_perf_n  = 0;
++static int g_mapggml_cpu_perf_on = 0;  // written by ggml_graph_compute before the threads start
++
++static void mapggml_cpu_perf_dump(void) {
++    for (int i = 0; i < g_mapggml_cpu_perf_n; i++) {
++        const struct mapggml_cpu_perf_rec * r = &g_mapggml_cpu_perf[i];
++        fprintf(stderr,
++                "CPU_PERF %d %d %s %s %d %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %.3f\n",
++                r->node_n, r->n_fused,
++                ggml_op_name((enum ggml_op) r->op),
++                ggml_type_name((enum ggml_type) r->type),
++                r->n_dims, r->ne[0], r->ne[1], r->ne[2], r->ne[3], r->us);
++    }
++    fprintf(stderr, "CPU_PERF_TOTAL %d nodes\n", g_mapggml_cpu_perf_n);
++    g_mapggml_cpu_perf_n = 0;
++}
++
+ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
+     struct ggml_threadpool    * tp    = state->threadpool;
+@@ -3126,6 +3173,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
+ #endif
+ 
++    const int perf_on = (state->ith == 0) && g_mapggml_cpu_perf_on;
++    int       perf_pending    = -1;   // record whose end is not final yet (last node)
++    int64_t   perf_pending_t0 = 0;
++
+     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
+         struct ggml_tensor * node = cgraph->nodes[node_n];
+ 
+@@ -3138,6 +3189,9 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+             continue;
+         }
+ 
++        const int     perf_first = node_n;
++        const int64_t perf_t0    = perf_on ? ggml_time_us() : 0;
++
+         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
+         // Try fused ops, fall back to normal compute
+         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
+@@ -3153,9 +3207,33 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+             tp->ec    = GGML_STATUS_ABORTED;
+         }
+ 
+-        if (node_n + 1 < cgraph->n_nodes) {
++        const int perf_barrier = (node_n + 1 < cgraph->n_nodes);
++
++        if (perf_barrier) {
+             ggml_barrier(state->threadpool);
+         }
++
++        if (perf_on) {
++            const int64_t perf_t1 = perf_barrier ? ggml_time_us() : 0;
++            if (g_mapggml_cpu_perf_n < MAPGGML_CPU_PERF_MAX) {
++                struct mapggml_cpu_perf_rec * r = &g_mapggml_cpu_perf[g_mapggml_cpu_perf_n++];
++                r->node_n  = perf_first;
++                r->n_fused = n_fused;
++                r->op      = (int) node->op;
++                r->type    = (int) node->type;
++                r->n_dims  = ggml_n_dims(node);
++                for (int d = 0; d < GGML_MAX_DIMS; d++) {
++                    r->ne[d] = node->ne[d];
++                }
++                r->us = (double) (perf_t1 - perf_t0);
++                if (!perf_barrier) {
++                    // the LAST node has no in-loop barrier; its end is the
++                    // final barrier below, so keep it open until then
++                    perf_pending    = g_mapggml_cpu_perf_n - 1;
++                    perf_pending_t0 = perf_t0;
++                }
++            }
++        }
+     }
+ 
+ #ifdef GGML_USE_OPENMP
+@@ -3166,6 +3244,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ 
+     ggml_barrier(state->threadpool);
+ 
++    if (perf_on && perf_pending >= 0) {
++        g_mapggml_cpu_perf[perf_pending].us = (double) (ggml_time_us() - perf_pending_t0);
++    }
++
+ #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
+     ggml_backend_cpu_riscv64_spacemit_clear_numa_thread_affinity_threaded(state->ith);
+ #endif
+@@ -3391,6 +3473,10 @@ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp
+ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cplan * cplan) {
+     ggml_cpu_init();
+ 
++    // patch 0012: the logger switch is read on EVERY call, never cached
++    g_mapggml_cpu_perf_on = getenv("MAPGGML_CPU_PERF_LOGGER") != NULL;
++    g_mapggml_cpu_perf_n  = 0;
++
+     GGML_ASSERT(cplan);
+     GGML_ASSERT(cplan->n_threads > 0);
+     GGML_ASSERT(cplan->work_size == 0 || cplan->work_data != NULL);
+@@ -3456,6 +3542,10 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
+     // don't leave affinity set on the main thread
+     clear_numa_thread_affinity();
+ 
++    if (g_mapggml_cpu_perf_on) {
++        mapggml_cpu_perf_dump();
++    }
++
+     enum ggml_status ret = threadpool->ec;
+ 
+     if (disposable_threadpool) {

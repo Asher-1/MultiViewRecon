@@ -32,12 +32,33 @@ struct BackendOptions {
     // gaussians corr 0.968); with the profile the Vulkan gate equals the CPU
     // floor and still runs several-x faster than CPU.
     bool vulkan_f32_accuracy = true;
+    // Opt back into the NV_coopmat2 GEMM/flash shader path. OFF by default:
+    // on this model set it is a net loss on BOTH axes, not a precision/speed
+    // trade-off. Measured 2026-12-10 on an RTX 4090 at 518x518 S=1 (min-of-10,
+    // RESULTS.md 14.8): disabling it made all four moge2/moge3 x f16/q8_0 cells
+    // FASTER (-4.6% / -9.3% / -8.2% / -10.6%) while the f16 gate floor dropped
+    // 4.75-32x (moge3 local_points 0.00683 -> 0.00034, depth 0.00613 ->
+    // 0.00019, intrinsics fx 0.000990 -> 0.000328, scale 0.006113 -> 0.001221).
+    // The coopmat2 shaders round their operands to fp16 without an fp32
+    // accumulator, which the deep ConvStack amplifies; the plain path costs
+    // nothing because im2col + elementwise dominate moge's Vulkan profile.
+    // vulkan_f32_accuracy is a WIDER, separate profile that additionally
+    // disables F16/COOPMAT/DOT2/INTEGER_DOT_PRODUCT.
+    bool vk_coopmat2 = false;
     // CUDA f32-accuracy profile (was the GGML_CUDA_DISABLE_TF32 environment
     // knob): selects exact-F32 cuBLAS GEMMs — ggml-cuda otherwise runs them
     // in TF32 tensor-core math (10-bit mantissa), while torch defaults to
     // allow_tf32 = false. The flash-attention F32->F16 K/V conversion is
     // bypassed separately at the graph level (RuntimeOptions::f32_accuracy).
     bool cuda_f32_accuracy = true;
+    // Opt back into TF32 tensor-core math for F32 GEMMs. Off by default:
+    // perf-neutral on this model set (moge3-f16 min-of-5 inference p50
+    // 43.81 ms on vs 43.59 ms off) while TF32 costs 1.2-2.9x against the
+    // CPU floor on the gate metrics (pi4 depth 2.07x / pose 2.16x,
+    // vggt-omega pose 2.87x, moge2 depth 2.13x, moge3 scale 5.51x).
+    // cuda_f32_accuracy is the older spelling of the same knob: TF32 is
+    // disabled when it is set and cuda_tf32 is not.
+    bool cuda_tf32 = false;
 };
 
 // Initialize the compiled-in backend from explicit options. Returns a

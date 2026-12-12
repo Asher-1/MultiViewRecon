@@ -19,6 +19,12 @@
 >   head is bit-identically irrelevant; an f32 GGUF shows the same floor; CPU /
 >   CUDA are at moge2's level; q8_0 is *more* accurate than f16 on Vulkan).
 >   moge3 therefore carries its own threshold table.
+>   **CORRECTION (2026-12-10): this is FALSIFIED.** The floor was
+>   `NV_coopmat2`, not the checkpoint: disabling it moves the same cell from
+>   0.00683 to 0.00034 (20x, below CUDA's 0.00113) and makes it FASTER too.
+>   The "f32 GGUF shows the same floor" argument does not discriminate, because
+>   coopmat2 rounds operands to fp16 regardless of the weight dtype. The
+>   threshold table is recalibrated accordingly. RESULTS.md 14.8 / 14.8e.
 > - The normal head costs cpp **+5.3 ms** vs torch's **+1.92 ms** on CUDA, so
 >   moge3's CUDA speedup (1.05x) trails moge2's (1.16x). That head is the
 >   obvious next optimization, and it is a Stage-A concern, not a Stage-B one.
@@ -38,6 +44,14 @@
 >   local data): 141 metric rows, median |Δ| 7.18e-5, p95 8.16e-3, worst
 >   0.06500, and **all 6 rows over 1e-2 are `fov_x`**, the same chaotic-metric
 >   family moge2 shows.
+>   **CORRECTION (2026-12-09):** `fov_x` was attributed to f16 weight precision
+>   (cpp depth systematically 0.167% small) and that attribution is **falsified**.
+>   The dominant term was **TF32**, which `ggml-cuda` applies to F32 GEMMs unless
+>   `GGML_CUDA_DISABLE_TF32` is set; it is now off by default at **no measured
+>   latency cost** (moge3-f16 p50 43.81 ms on vs 43.59 ms off) and buys 1.7-5.5x
+>   on the gate metrics. What remains is a one-signed ~-0.10% CUDA depth bias
+>   that the weights do not explain — `-use_fast_math` is the unmeasured
+>   candidate. Full decomposition: RESULTS.md §14.6 / §14.6a / §14.6b.
 > - **Real-scene reconstruction**: 5 geometries x 4 figures including the new
 >   normal map; f16 normal cosine >= 0.999997.
 > - **Charts + report**: `benchmarks/charts/moge3/` +
@@ -54,6 +68,226 @@
 > reconstruction comparison instead.
 >
 > Stages B and C remain UNSTARTED; §8's refiner questions still gate them.
+> (**Superseded** — §8 is answered in the third update, the weights are
+> converted and the gate is measured insufficient in the fourth.)
+
+> **THIRD STATUS UPDATE (2026-12-09): the torch refiner REFERENCE was broken, and
+> every refiner number measured so far described the bug, not the model.**
+> §8's five questions are now answered — but only after fixing the reference
+> side, which is the single most important finding of the Stage-B investigation.
+>
+> ### The bug
+>
+> `flex_gemm` derives mixed-radix strides on-device with
+> `tl.cumprod(vec, 0, reverse=True) // vec` at three call sites
+> (`neighbor_cache/neighbor_map.py:103`, `neighbor_cache/output_coords.py:867`,
+> `kernels/triton/utils.py:255`). On **Triton 3.2.0 that reverse scan is
+> broken**: it broadcasts the TOTAL product into every lane. Measured on a
+> 4-lane `(1,3,3,3)`: forward `[1,3,9,27]` (correct), reverse `[27,27,27,27]`
+> instead of `[27,27,9,3]`.
+>
+> The consequence is not a small numeric drift. `kernel_stride_vec` becomes
+> `(27,9,9,9)` instead of `(27,9,3,1)`, so the **27 submanifold taps collapse to
+> 3 distinct offsets**: every tap in `v in [0,9)` reads `delta(-1,-1,-1)`, every
+> tap in `[9,18)` reads `delta(0,0,0)`, every tap in `[18,27)` reads
+> `delta(1,1,1)`. The sparse convolution silently computes a 3-tap convolution.
+> Against an independent pure-pytorch reference on a 192-voxel grid:
+> `rel(mean) = 1.411` with the bug (no correlation at all) vs `1.805e-7` with
+> the repair.
+>
+> ### The repair is not the textbook one
+>
+> `scripts/moge_flexgemm_shim.py` patches `tl.cumprod`. Four formulations were
+> measured and **three of them are also broken on this Triton, each differently**:
+>
+> | formulation | result |
+> |---|---|
+> | `flip(cumprod(flip(x)))` | correct at N=4, wrong at N=8/16 (outer `flip` of a scan result = total product in the upper half); `tl.debug_barrier()` does not help |
+> | `tl.associative_scan(..., reverse=True)` | broken identically |
+> | `max(fwd_incl) // (fwd_incl // x)` | stored vector correct at EVERY N, but **silently wrong once broadcast**: `idx[:,None] // rev[None,:]` reads `fwd_incl` instead of `rev` |
+> | triangular D×D forward scan + masked sum of the last column | **correct at N=1/2/4/8/16/32/64**, both stored and broadcast |
+>
+> The bug is also **not monotone in N** — raw reverse cumprod is wrong at
+> N=4/8/16 and right at N=32 — so the shim's self-check probes five lengths and
+> verifies the **broadcast**, not just the stored vector. A self-check that only
+> reads the stored vector would have passed the third row and shipped a broken
+> refiner. `apply()` raises rather than run against a wrong neighbor map.
+>
+> ### Scope: what was and was not affected
+>
+> - **Affected**: `SubmanifoldConv3d` (all three GEMM algorithms), and any
+>   upsample that builds its own cache.
+> - **NOT affected**: `SparsePool3d` (its reduction runs off already-materialised
+>   CSR segments — `rel = 1.4e-8` both with and without the shim), and the real
+>   MoGe-3 upsample path (it consumes `down_cache.T`).
+> - **INERT at `refine_steps=0`**: no Triton kernel is compiled, so Stage A's
+>   6/6 gate, the 141-row official harness, the reconstruction comparison and
+>   every chart are unaffected. This is why the bug survived until Stage B.
+>
+> ### What it cost, measured
+>
+> Same frame, same weights, `refine_steps=1`, `SPCONV_ALLOW_TF32=False`,
+> broken vs repaired neighbor map:
+>
+> | output | difference |
+> |---|---|
+> | `points` | **rel(mean) = 1.292e-1**, `max|d| = 8.48e-1`; NOT a scale shift (best-fit scale 0.9394 still leaves rel 1.090e-1) |
+> | `mask`, `normal`, `metric_scale` | **bit-identical** (Stage-A heads, refiner never touches them) |
+>
+> ### §8 re-answered with the correct neighbor map
+>
+> | # | question | answer (measured) |
+> |---|---|---|
+> | 1 | nearest upsample | **plain gather.** `parents/out` min=1 max=1 `dup_edges=0` across all 12 transitions of a 3-step run, and `parent == (batch, floor(i/2), floor(j/2), floor(z/2))` holds exactly. So it is `ggml_get_rows` on the pool's inverse map — no new ggml kernel. |
+> | 2 | masked vs implicit | **pure perf knob.** Real weights, `refine_steps=1`: `rel(mean) = 7.43e-7` between the two algorithms, i.e. fp32 rounding. The previously measured `7.59e-3` was an artifact of the broken map. On the synthetic 256-channel conv the two are **bit-identical** at both TF32 settings. |
+> | 3 | z-domain cap | `z_extent` on the 518x518 gate frame is **197 → 195 → 195** over three steps; the broken map reported **321 → 477**. `kRefinerZDomain = 1024` is ample. |
+> | 4 | checkpoint layout | already resolved in the first status update. |
+> | 5 | cache reuse | **per step**: 10 `SparseResBlock3d` calls of which **5 reuse a cache**, 4 pool + 4 upsample transitions. Caches do not survive re-voxelization, as §4 predicted. |
+> | — | pool `mean` semantics | divides by the **per-cell contributor count**, not by the kernel volume 8: measured `min=1 max=4..8 mean=3.13..3.93`, with **zero empty cells**. |
+> | — | TF32 sensitivity | `default` vs `SPCONV_ALLOW_TF32=False`: `rel(mean) = 3.79e-5` (was reported as `7.65e-3` under the broken map). A Stage-B gate reference must still pin TF32 off. |
+>
+> Stages B and C remain UNSTARTED in `src/`; what is done is the reference side
+> being trustworthy, which is the precondition for both.
+
+> **FOURTH STATUS UPDATE (2026-12-09): the refiner WEIGHTS now ship, and the
+> Stage-B gate design problem is measured rather than assumed.**
+>
+> ### The converter ships both tiers
+>
+> `scripts/convert_moge3_to_gguf.py` now converts all 86 `refiner.*` tensors to
+> `ref.*` and stamps `moge3.has_refiner=true` / `moge3.refine_steps=3`.
+> `--no-refiner` reproduces the published Stage-A file, and that was verified
+> rather than asserted: a regenerated `--no-refiner` f16 file is **`cmp`
+> byte-identical** to `models/gguf/moge3-f16.gguf` (715467904 bytes), and
+> independently has the same 614 tensor names, the same shapes and dtypes, and
+> an identical KV set (values AND types).
+>
+> The 5-D submanifold kernels `(Co,3,3,3,Ci)` cannot go into a GGUF
+> (`GGML_MAX_DIMS = 4`), so they are written as 2-D `(Co, 27*Ci)` and gguf-py
+> reverses that to `ne = (27*Ci, Co)`:
+>
+> ```
+> ggml_flat(ci, v, co) = ci + v*Ci + co*(27*Ci)
+> v = t0*9 + t1*3 + t2      delta(v) = (t0-1, t1-1, t2-1)
+> ```
+>
+> which is exactly flex_gemm's own `weight.flatten(1, -2)`, so a gathered
+> neighbour tensor laid out `ne = (Ci, 27, M)` reshapes to `(27*Ci, M)` and
+> feeds ONE `ggml_mul_mat`. Read back through `GGUFReader` and compared with
+> `w[co, t0, t1, t2, ci]` on four `(co, v, ci)` triples per tensor: **exact**.
+> Every `Ci` is a multiple of 32, so a q8_0 block along `ne0` never straddles
+> two taps; the converter asserts that instead of trusting it.
+>
+> ### Q6: which refiner tensors may follow `--outtype` (measured, not default)
+>
+> moge2's `_LINEAR_PAT` matches NO refiner tensor, so inheriting it verbatim
+> would have shipped all 39.4M refiner parameters in f32 out of an f16 GGUF.
+> Rounding the weights through f16 / q8_0 in torch (TF32 pinned off, shim on,
+> 518x518 gate frame) and comparing the point map against all-f32 weights:
+>
+> | storage | conv only (20 kernels) | linear only (13) | all | all @ 3 steps |
+> |---|---|---|---|---|
+> | f16 | **5.66e-07** | 1.98e-06 | 2.12e-06 | **8.91e-05** |
+> | q8_0 | 1.73e-05 | 7.04e-05 | 7.45e-05 | 3.33e-04 |
+>
+> The f16 conv figure is BELOW the implicit-vs-masked fp32 rounding floor
+> (7.4e-07) measured in the third update. Against moge3's own gate floors of
+> 0.0105 (local_points) / 0.0095 (depth) both are two to four orders of
+> magnitude inside the budget, so the refiner's conv kernels and Linears follow
+> `--outtype`; its 1-D biases and LayerNorm affine parameters stay f32.
+> `--refiner-f32` is the escape hatch.
+>
+> ### Q7: the existing gate cannot see a missing refiner
+>
+> The refiner residual is small: `out_logz` absmean **1.026e-02** at step 1 and
+> **4.66e-03** at step 3, against `logz` absmean 0.677 -- i.e. ~1.5% / 0.7% of
+> log-depth. So the question is whether the EXISTING moge3 thresholds would
+> notice a refiner that never ran. Same protocol as `spy_torch_moge2.py`
+> (`infer`, `apply_mask=False`, `force_projection=True`), same metric as
+> `cmp_gate_matrix.py`'s `rep_rel` (median of `|a-b| / max(|b|, 0.05)`):
+>
+> | cpp arm vs torch ref arm | points med_rel | gate 0.0105 | depth med_rel | gate 0.0095 | intrinsics rel | gate 0.0015 |
+> |---|---|---|---|---|---|---|
+> | steps=0 vs steps=1 (**refiner absent**) | **0.007125** | **would PASS** | 0.006953 | would PASS | 0.000992 | would PASS |
+> | steps=0 vs steps=3 | 0.012481 | WOULD FAIL | 0.011733 | WOULD FAIL | 0.001986 | WOULD FAIL |
+> | steps=1 vs steps=3 (**1 step, not 3**) | **0.006806** | **would PASS** | 0.006420 | would PASS | 0.000995 | would PASS |
+>
+> Read that table as a Stage-B requirement, not a curiosity:
+>
+> * a Stage-B implementation whose refiner silently no-ops **passes every row**
+>   at `refine_steps=1`, which is exactly the tier Stage B is defined to ship;
+> * even at three steps the margin is only **1.19x** on points, and the Vulkan
+>   f16 floor is already 0.00683 of the 0.0105 budget;
+> * implementing one step instead of three is likewise invisible.
+>
+> A gate that cannot fail is not a gate. Stage B therefore needs a
+> **refiner-only metric** -- the natural one is `out_logz` itself, whose effect
+> size is 100% of the refiner rather than 1.5% of the point map -- dumped from
+> both sides. The end-to-end rows stay as they are; they are a necessary
+> condition, not a sufficient one.
+>
+> ### The builder refuses rather than pretends
+>
+> Because the converter now emits the refiner tier by default, `MoGe3Impl::init`
+> hard-fails on `moge3.refine_steps > 0` instead of running the un-refined
+> graph under refined metadata. Verified: the refiner GGUF exits 1 with the
+> explanation, the shipped Stage-A GGUF still writes all six outputs, and
+> `cmp_gate_matrix.py moge3 <prefix> f16` on CPU still reads **PASS** with the
+> exact calibration-table numbers (lp 0.00033 / depth 0.00035 / mask 0.000019 /
+> fx 0.000041 / scale 0.000235 / normal 0.00004).
+>
+> Stages B and C remain UNSTARTED in `src/`. What is done is the reference side
+> being trustworthy, the weights being convertible, and the gate being known to
+> be insufficient -- three preconditions, none of them the graph itself.
+
+> **FIFTH STATUS UPDATE (2026-12-10): the refiner-only gate now exists, on both
+> sides, and it can fail.**
+>
+> The fourth update ended with "the gate being known to be insufficient". That
+> is now fixed, and the fix is measured rather than asserted.
+>
+> - **Reference** — `scripts/spy_torch_moge3_refiner.py` (new) runs the real
+>   `moge/model/v3.py` with the refiner enabled, flex_gemm shim on, and BOTH
+>   TF32 knobs off (`pin_fp32` for torch matmul, and
+>   `flex_gemm.config.SPCONV_ALLOW_TF32 = False` — the refiner output moves
+>   rel(mean) 3.79e-05 between those two settings). It wraps
+>   `MoGeModel._refine_logz` rather than guessing at module names, and then
+>   checks ITSELF: `logz_in + out_logz == refined_logz` holds with
+>   `max|d| = 0.0` on every step, and `logz_in_step2`'s md5 equals
+>   `logz_refined_step1`'s.
+> - **Geometry** — the refiner runs at the **points-head** resolution
+>   `592 x 592` (37 base tokens x 16), NOT at the 518x518 output, with
+>   `M = 350464 = 592^2` active voxels and `z_extent` 197 -> 195 -> 195. The
+>   per-step residual absmeans are 1.026222e-02 / 6.089162e-03 / 4.657686e-03,
+>   reproducing the fourth update's 1.026e-02 and 4.66e-03.
+> - **Gate rows** — `cmp_gate_matrix.py`'s moge3 branch gains a step-count row
+>   plus per-step `logz_in` / `out_logz` / `logz_refined` rows, active only when
+>   the reference directory carries `refiner_meta.json`. `out_logz` is judged on
+>   correlation AND absmean ratio AND med_rel at once.
+> - **cpp plumbing** — `VGGTOutputs::{refiner_logz_in, refiner_out_logz,
+>   refiner_logz_refined, refiner_steps, refiner_h, refiner_w}` + `cli.cpp`
+>   write-out + `"refine_steps"` in `meta.json`. `refiner_steps` is the count
+>   actually RUN, so a no-op refiner cannot reach the numeric rows. The
+>   Stage-A GGUF writes `refine_steps: 0` and no `*_step*.bin`, so the existing
+>   output contract is unchanged.
+> - **Measured power** (four synthetic cpp arms, recalibrated f16 thresholds):
+>   a second torch run PASSES; a missing refiner FAILS; one-step-vs-three FAILS
+>   on the step count; and a refined-outputs arm whose residual is zeroed
+>   **passes every end-to-end row at 0.00000 and fails only the refiner row**
+>   (corr nan, ratio 0.0000, med_rel 0.152503). Full numbers: RESULTS.md 14.9.
+>
+> One more correction to the FIRST status update above: its claim that moge3's
+> Vulkan f16 floor is "a checkpoint property, proven by four measurements" is
+> **FALSIFIED**. Disabling `NV_coopmat2` moves that cell from 0.00683 to
+> 0.00034 — 20x, and below CUDA's 0.00113. All four supporting measurements are
+> equally consistent with a shader-path difference, and the f32-GGUF one does
+> not discriminate at all, because coopmat2 rounds its operands to fp16
+> whatever the weight dtype is. RESULTS.md 14.8.
+>
+> Stages B and C remain UNSTARTED in `src/`. What is done is the reference
+> being trustworthy, the weights being convertible, the gate being able to
+> fail, and the dump contract existing on both sides — four preconditions,
+> none of them the graph itself.
 
 Date: 2026-12-08. Scope: decide whether and how to add
 `Ruicheng/moge-3-vitl` / `Ruicheng/moge-3-vitg` to the registry. This document
@@ -199,6 +433,11 @@ order-preserving parallelization of the index build was a **net loss** (pitfall
 #23) — measure before shipping any of it.
 
 ## 8. Open questions (not verified — do not assume)
+
+> **ANSWERED 2026-12-09 — see the third status update at the top of this file.**
+> All five are measured there, on a neighbor map that was itself repaired first
+> (the torch reference was computing a 3-tap sparse convolution). The answers
+> below are kept verbatim as the pre-implementation reasoning.
 
 1. **Nearest upsample**: whether pi4's convex-upsample path can be re-parameterized
    to nearest, or whether a new ggml op + CUDA/Vulkan kernel is required. The

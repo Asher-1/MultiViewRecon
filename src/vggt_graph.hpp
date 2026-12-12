@@ -140,6 +140,26 @@ struct VGGTOutputs {
     // normal head (moge-2-vitl has none).
     std::vector<float> intrinsics;       // {S, 3, 3} row-major
     std::vector<float> normal;           // {S, H, W, 3}
+    // MoGe-3 refiner (Stage B). Empty / zero for every other builder and for
+    // refine_steps == 0, so the Stage-A output contract is byte-identical.
+    // All three buffers are at the POINTS-HEAD resolution {refiner_w,
+    // refiner_h, 1, S} (ggml ne0 = column, i.e. numpy (S, refiner_h,
+    // refiner_w)), concatenated per step in step order: step k occupies
+    // [k * S * refiner_h * refiner_w, (k+1) * S * refiner_h * refiner_w).
+    //   refiner_logz_in       logz fed into step k
+    //   refiner_out_logz      the Sparse3DUNet residual (the refiner-only gate
+    //                         metric: its effect size is 100% refiner, where
+    //                         the end-to-end rows see only ~1.5% of it)
+    //   refiner_logz_refined  logz_in + out_logz (== step k+1's input)
+    // refiner_steps is the number of steps the runtime ACTUALLY ran, not the
+    // number the GGUF metadata asks for: the gate compares it against the
+    // reference's step count, so a refiner that silently no-ops fails.
+    std::vector<float> refiner_logz_in;
+    std::vector<float> refiner_out_logz;
+    std::vector<float> refiner_logz_refined;
+    int refiner_steps = 0;
+    int refiner_h = 0;
+    int refiner_w = 0;
     // Token-consumer support (RuntimeOptions::expose_tokens): the
     // aggregator's cached-layer outputs {2*embed_dim, Nagg, S} f32, appended
     // per layer in cached_layer_idx order (each block contiguous, ne[0]
