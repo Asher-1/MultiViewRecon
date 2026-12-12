@@ -1,0 +1,24 @@
+
+=== moge2, 518x518 S=1 (shipped ggml 0.27.0 binaries) ===
+  torch-CUDA fp32   min=  50.10 ms  spread= 2.28%  [r1:51.24  r2:50.17  r3:50.10]  n=30
+  cpp-CUDA f16      min=  33.26 ms  spread= 0.06%  [r1:33.28  r2:33.26  r3:33.26]  n=30
+                    -> vs official pytorch-cuda: 1.5063x  AHEAD
+  cpp-Vulkan f16    min=  40.70 ms  spread= 0.29%  [r1:40.82  r2:40.76  r3:40.70]  n=30
+                    -> vs official pytorch-cuda: 1.2310x  AHEAD
+  cpp-CUDA q8_0     min=  31.13 ms  spread= 0.71%  [r1:31.35  r2:31.13  r3:31.29]  n=30
+                    -> vs official pytorch-cuda: 1.6094x  AHEAD
+  cpp-Vulkan q8_0   min=  39.62 ms  spread= 0.33%  [r1:39.62  r2:39.70  r3:39.75]  n=30
+                    -> vs official pytorch-cuda: 1.2645x  AHEAD
+
+
+=== moge3, 518x518 S=1 (shipped ggml 0.27.0 binaries) ===
+  torch-CUDA fp32   min=  53.95 ms  spread= 1.17%  [r1:53.95  r2:54.41  r3:54.58]  n=30
+  cpp-CUDA f16      min=  38.81 ms  spread= 0.33%  [r1:38.88  r2:38.94  r3:38.81]  n=30
+                    -> vs official pytorch-cuda: 1.3901x  AHEAD
+  cpp-Vulkan f16    min=  46.63 ms  spread= 0.21%  [r1:46.66  r2:46.73  r3:46.63]  n=30
+                    -> vs official pytorch-cuda: 1.1570x  AHEAD
+  cpp-CUDA q8_0     min=  36.54 ms  spread= 0.88%  [r1:36.69  r2:36.54  r3:36.86]  n=30
+                    -> vs official pytorch-cuda: 1.4765x  AHEAD
+  cpp-Vulkan q8_0   min=  45.54 ms  spread= 0.46%  [r1:45.73  r2:45.75  r3:45.54]  n=30
+                    -> vs official pytorch-cuda: 1.1847x  AHEAD
+

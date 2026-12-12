@@ -1,0 +1,30 @@
+# same-load INTERLEAVED torch CUDA vs cpp CUDA vs cpp Vulkan — 2026-12-10c
+# FINAL binaries (ggml patch 0010 with its MAPGGML_NO_CPU_IM2COL_ROWSPLIT
+# control arm). torch CUDA / cpp CUDA / cpp Vulkan alternate inside ONE
+# loop so a co-tenant burst hits all three arms equally. 3 rounds,
+# min-of-30 each. harness: benchmarks/results/moge3/vk0010_ab/run_interleaved.sh
+#
+# label                    backend       min_ms     p50_ms   reps
+  moge2_r1_cuda            CUDA0          33.50      34.22     30
+  moge2_r1_torch           torch          49.62      51.89     30
+  moge2_r1_vulkan          Vulkan0        40.52      41.00     30
+  moge2_r2_cuda            CUDA0          33.55      34.29     30
+  moge2_r2_torch           torch          49.77      51.96     30
+  moge2_r2_vulkan          Vulkan0        40.53      41.00     30
+  moge2_r3_cuda            CUDA0          33.51      34.29     30
+  moge2_r3_torch           torch          50.35      52.02     30
+  moge2_r3_vulkan          Vulkan0        40.49      40.95     30
+  moge3_r1_cuda            CUDA0          39.19      39.72     30
+  moge3_r1_torch           torch          52.89      55.01     30
+  moge3_r1_vulkan          Vulkan0        46.47      46.93     30
+  moge3_r2_cuda            CUDA0          39.10      39.68     30
+  moge3_r2_torch           torch          53.34      55.53     30
+  moge3_r2_vulkan          Vulkan0        46.44      46.87     30
+  moge3_r3_cuda            CUDA0          39.18      39.66     30
+  moge3_r3_torch           torch          53.81      55.20     30
+  moge3_r3_vulkan          Vulkan0        46.48      46.84     30
+
+# min over the 3 rounds (each round is itself min-of-30)
+# model       torch   cpp_cuda cpp_vulkan   cuda/torch      vk/cuda
+  moge3       52.89      39.10      46.44       1.353x       1.188x
+  moge2       49.62      33.50      40.49       1.481x       1.209x

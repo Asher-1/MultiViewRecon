@@ -1,0 +1,600 @@
+################ ROUND 1 ################
+BACKEND OPTIONS: production (BackendOptions::vk_coopmat2=false -> GGML_VK_DISABLE_COOPMAT2=1 -> KHR_coopmat)
+device line (stderr, from ggml_vulkan init): matrix cores should read KHR_coopmat
+backend: Vulkan0
+
+[A] DEVICE CEILING  elementwise add 2x807 MB in + 807 MB out  min    2.551 ms  =>   949.7 GB/s  [readback 2*det(i) OK]
+
+[B] CONCAT: builder pad_replicate_moge chain vs ONE ggml_pad_ext
+    shape               chain chain-nocont    pad_ext  chain/pad    bytes
+    592x592x64         0.993ms     0.798ms     0.201ms      4.93x      90MB
+                   (pad_ext: 90 MB read + 90 MB write = 180 MB @ 894 GB/s)
+    296x296x64         0.153ms     0.127ms     0.034ms      4.49x      23MB
+                   (pad_ext: 22 MB read + 23 MB write = 45 MB @ 1329 GB/s)
+    148x148x128        0.084ms     0.076ms     0.032ms      2.63x      12MB
+                   (pad_ext: 11 MB read + 12 MB write = 23 MB @ 714 GB/s)
+    74x74x256          0.060ms     0.056ms     0.032ms      1.90x       6MB
+                   (pad_ext: 6 MB read + 6 MB write = 12 MB @ 362 GB/s)
+    weighted by the real node counts (4/14/14/14):
+      chain             8.128 ms
+      chain-nocont      6.813 ms   (outer ggml_cont costs 1.315 ms)
+      pad_ext           2.173 ms
+      WIN AVAILABLE     5.955 ms  (3.74x on the pad chain)
+
+[C] CONT: conv_2d_f32 tail cont(permute(r,0,1,3,2)) vs reshape_4d
+    shape          cont(perm)    reshape      ratio  bit-exact
+    592x592x32         0.088ms     0.031ms      2.83x  IDENTICAL
+    296x296x64         0.032ms     0.031ms      1.02x  IDENTICAL
+    148x148x128        0.032ms     0.031ms      1.03x  IDENTICAL
+    74x74x256          0.032ms     0.031ms      1.02x  IDENTICAL
+    37x37x1024         0.032ms     0.031ms      1.02x  IDENTICAL
+    weighted by the real node counts (8/18/18/18/13):
+      cont(permute)     2.847 ms
+      reshape_4d        2.339 ms
+      WIN AVAILABLE     0.508 ms
+
+[D] IM2COL: F32 dst (Vulkan today) vs F16 dst (CUDA's conv_2d_p16_moge)
+    shape               f32 min   f32 GB/s    f16 min   f16 GB/s    f32/f16
+    lvl0 592             1.161ms     695.4     0.681ms     593.1      1.71x
+    lvl1 296             0.314ms     643.0     0.201ms     501.8      1.56x
+    lvl2 148             0.173ms     583.8     0.116ms     433.2      1.48x
+    lvl3  74             0.060ms     840.3     0.060ms     420.0      1.00x
+    weighted by the real node counts (4/14/14/14):
+      F32 dst          12.301 ms
+      F16 dst           8.011 ms
+      WIN AVAILABLE     4.290 ms  (1.54x)
+    NOTE the profile's IM2COL total is 12161 us over 74 nodes; this
+    bench covers 46 of them (the 3x3 ConvStack ones).
+
+[E] FULL CONV (im2col+mul_mat+tail): F32 vs F16 im2col dst
+    shape               f32/f32 f16im/f32w f16im/f16w     vs f32     vs f32
+    lvl0 592             2.140ms     1.517ms     1.482ms      1.41x      1.44x  bit-exact NO/NO
+    lvl1 296             0.576ms     0.376ms     0.376ms      1.53x      1.53x  bit-exact NO/NO
+    lvl2 148             0.265ms     0.178ms     0.179ms      1.49x      1.48x  bit-exact NO/NO
+    lvl3  74             0.207ms     0.150ms     0.150ms      1.38x      1.37x  bit-exact NO/NO
+    weighted by the real node counts (4/14/14/14):
+      F32 im2col + F32 w    23.230 ms
+      F16 im2col + F32 w    15.928 ms   win   7.303 ms (1.46x)
+      F16 im2col + F16 w    15.797 ms   win   7.433 ms (1.47x)  <- CUDA parity
+
+[F] MUL_MAT encoder linears: F32 weight (Vulkan today) vs F16 weight
+    src1 (activation) is F32 in the shipped arm; the F16/F16 column is an UPPER BOUND, not implementable.
+    every time below is PER-OP: n_rep INDEPENDENT copies in one graph, so the ~0.032 ms
+    per-graph floor is amortised instead of dominating the measurement.
+    src0{k,m}x src1{k,n}  cnt rep   f32w ms   f16w ms   f16/f16   f32 TF   f16 TF    ratio   max rel
+    qkv/proj 1024x1024     96  16    0.044ms    0.032ms    0.029ms    64.6    89.6    1.39x  6.69e-03
+    fc1 4096->1024         24   8    0.205ms    0.162ms    0.147ms    56.0    71.1    1.27x  1.89e-02
+    fc2 1024->4096         24   8    0.124ms    0.080ms    0.077ms    93.0   143.2    1.54x  6.69e-03
+    neck 1024x1369          4  16    0.047ms    0.034ms    0.032ms    61.1    85.1    1.39x  6.69e-03
+    patch 588x1369          1   8    0.155ms    0.137ms    0.117ms    10.7    12.0    1.13x  9.05e-02
+    weighted by the real node counts (96/24/24/4/1):
+      F32 w + F32 act     12.499 ms   <- what Vulkan runs today
+      F16 w + F32 act      9.157 ms   win   3.342 ms (1.36x)
+      F16 w + F16 act      8.444 ms   win   4.055 ms (1.48x)  <- upper bound only
+    profile rows these cover: 96 x 70.572 + 24 x 246.953 + 24 x 156.125 + 4 x 60.672 + 1 x 144.384 = 16835.9 us
+
+[G] ADD bandwidth (is the 221 x {1024,1370} row already at the ceiling?)
+    PER-OP times, n_rep independent copies per graph.
+    shape           cnt rep     min ms  traffic MB       GB/s   vs ceil
+    1024x1370       221  32     0.020ms       16.8     856.9     0.90x
+    4096x1370        24  16     0.073ms       67.3     927.3     0.98x
+    74x74x256        31  32     0.020ms       16.8     856.7     0.90x
+    148x148x128      31  16     0.038ms       33.6     875.2     0.92x
+    296x296x64       31  16     0.073ms       67.3     918.4     0.97x
+    592x592x32       12   8     0.143ms      134.6     938.7     0.99x
+    37x37x1024       12  32     0.020ms       16.8     854.6     0.90x
+    weighted over the real counts:   12.113 ms
+    profile ADD total is 6056.16 us over 368 nodes (221 of them {1024,1370}).
+
+[H] FLASH_ATTN_EXT {64,16,1370} x24: F32 K/V (Vulkan today) vs F16 K/V
+    PER-OP times, n_rep independent copies per graph.
+    kv dtype    per-op ms     GFLOPS     ratio    max rel
+    f32 k/v        0.204ms    37630.6         -          -
+    f16 k/v        0.172ms    44629.9     1.19x   0.00e+00
+    weighted (24 nodes): f32    4.903 ms -> f16    4.134 ms  win   0.769 ms (1.19x)
+    profile row: 24 x 223.957 us = 5374.98 us
+
+[I] IM2COL 1x1 convs + patch embed (28 nodes section D missed)
+    PER-OP times, n_rep independent copies per graph.
+    shape                 cnt rep    f32 ms    f16 ms    ratio  f32 GB/s  f16 GB/s
+    1x1 IC1024 @37          7  16    0.018ms    0.017ms    1.08x    311.5    168.6
+    1x1 IC32  @592          6   8    0.107ms    0.104ms    1.03x    419.7    215.7
+    1x1 IC256 @74           3  16    0.021ms    0.020ms    1.01x    271.4    136.8
+    1x1 IC128 @148          3  16    0.044ms    0.045ms    1.00x    252.0    125.9
+    1x1 IC64  @296          3  16    0.082ms    0.082ms    1.00x    274.1    136.4
+    1x1 IC2   @592          1   8    0.044ms    0.047ms    0.94x     63.3     29.8
+    1x1 IC2   @296          1  16    0.014ms    0.014ms    1.00x     49.7     24.8
+    1x1 IC2   @148          1  32    0.005ms    0.005ms    1.00x     32.5     16.2
+    1x1 IC2   @74           1  32    0.004ms    0.004ms    0.99x     11.8      5.8
+    14x14 IC3 @37           1  16    0.010ms    0.007ms    1.44x    310.3    223.3
+    weighted over these 27 nodes: f32    1.286 ms -> f16    1.260 ms  win   0.027 ms (1.02x)
+    profile IM2COL total is 8195.01 us over 74 nodes; section D covers 46, this covers 27 of the rest.
+
+[J] FLASH_ATTN_EXT with an EXPLICIT ggml_cast of K/V to F16 (the shippable form of H)
+    PER-OP times, n_rep independent copies per graph, cast INCLUDED in the graph.
+    arm                         per-op ms    max rel
+    f32 k/v (production)           0.201ms          -
+    cast + f16 k/v                 0.170ms   0.00e+00
+    weighted (24 nodes):    4.815 ms ->    4.085 ms  win   0.730 ms (1.179x)
+    H measured the same kernel with F16 LEAVES (no cast): 1.17x. The difference
+    between H and J is the cast, and it is the whole verdict.
+################ ROUND 2 ################
+BACKEND OPTIONS: production (BackendOptions::vk_coopmat2=false -> GGML_VK_DISABLE_COOPMAT2=1 -> KHR_coopmat)
+device line (stderr, from ggml_vulkan init): matrix cores should read KHR_coopmat
+backend: Vulkan0
+
+[A] DEVICE CEILING  elementwise add 2x807 MB in + 807 MB out  min    2.554 ms  =>   948.5 GB/s  [readback 2*det(i) OK]
+
+[B] CONCAT: builder pad_replicate_moge chain vs ONE ggml_pad_ext
+    shape               chain chain-nocont    pad_ext  chain/pad    bytes
+    592x592x64         0.993ms     0.798ms     0.201ms      4.94x      90MB
+                   (pad_ext: 90 MB read + 90 MB write = 180 MB @ 895 GB/s)
+    296x296x64         0.154ms     0.128ms     0.034ms      4.46x      23MB
+                   (pad_ext: 22 MB read + 23 MB write = 45 MB @ 1311 GB/s)
+    148x148x128        0.083ms     0.076ms     0.032ms      2.60x      12MB
+                   (pad_ext: 11 MB read + 12 MB write = 23 MB @ 714 GB/s)
+    74x74x256          0.060ms     0.056ms     0.032ms      1.89x       6MB
+                   (pad_ext: 6 MB read + 6 MB write = 12 MB @ 362 GB/s)
+    weighted by the real node counts (4/14/14/14):
+      chain             8.120 ms
+      chain-nocont      6.829 ms   (outer ggml_cont costs 1.292 ms)
+      pad_ext           2.178 ms
+      WIN AVAILABLE     5.942 ms  (3.73x on the pad chain)
+
+[C] CONT: conv_2d_f32 tail cont(permute(r,0,1,3,2)) vs reshape_4d
+    shape          cont(perm)    reshape      ratio  bit-exact
+    592x592x32         0.088ms     0.031ms      2.83x  IDENTICAL
+    296x296x64         0.032ms     0.031ms      1.02x  IDENTICAL
+    148x148x128        0.032ms     0.031ms      1.03x  IDENTICAL
+    74x74x256          0.032ms     0.031ms      1.03x  IDENTICAL
+    37x37x1024         0.032ms     0.031ms      1.02x  IDENTICAL
+    weighted by the real node counts (8/18/18/18/13):
+      cont(permute)     2.848 ms
+      reshape_4d        2.340 ms
+      WIN AVAILABLE     0.509 ms
+
+[D] IM2COL: F32 dst (Vulkan today) vs F16 dst (CUDA's conv_2d_p16_moge)
+    shape               f32 min   f32 GB/s    f16 min   f16 GB/s    f32/f16
+    lvl0 592             1.147ms     703.9     0.681ms     593.1      1.69x
+    lvl1 296             0.314ms     643.0     0.201ms     502.1      1.56x
+    lvl2 148             0.173ms     583.6     0.116ms     433.2      1.48x
+    lvl3  74             0.060ms     839.0     0.060ms     420.2      1.00x
+    weighted by the real node counts (4/14/14/14):
+      F32 dst          12.248 ms
+      F16 dst           8.009 ms
+      WIN AVAILABLE     4.239 ms  (1.53x)
+    NOTE the profile's IM2COL total is 12161 us over 74 nodes; this
+    bench covers 46 of them (the 3x3 ConvStack ones).
+
+[E] FULL CONV (im2col+mul_mat+tail): F32 vs F16 im2col dst
+    shape               f32/f32 f16im/f32w f16im/f16w     vs f32     vs f32
+    lvl0 592             2.147ms     1.523ms     1.492ms      1.41x      1.44x  bit-exact NO/NO
+    lvl1 296             0.584ms     0.376ms     0.380ms      1.55x      1.54x  bit-exact NO/NO
+    lvl2 148             0.265ms     0.178ms     0.178ms      1.49x      1.49x  bit-exact NO/NO
+    lvl3  74             0.207ms     0.150ms     0.150ms      1.37x      1.38x  bit-exact NO/NO
+    weighted by the real node counts (4/14/14/14):
+      F32 im2col + F32 w    23.376 ms
+      F16 im2col + F32 w    15.962 ms   win   7.414 ms (1.46x)
+      F16 im2col + F16 w    15.891 ms   win   7.485 ms (1.47x)  <- CUDA parity
+
+[F] MUL_MAT encoder linears: F32 weight (Vulkan today) vs F16 weight
+    src1 (activation) is F32 in the shipped arm; the F16/F16 column is an UPPER BOUND, not implementable.
+    every time below is PER-OP: n_rep INDEPENDENT copies in one graph, so the ~0.032 ms
+    per-graph floor is amortised instead of dominating the measurement.
+    src0{k,m}x src1{k,n}  cnt rep   f32w ms   f16w ms   f16/f16   f32 TF   f16 TF    ratio   max rel
+    qkv/proj 1024x1024     96  16    0.045ms    0.032ms    0.030ms    64.5    89.6    1.39x  6.69e-03
+    fc1 4096->1024         24   8    0.205ms    0.161ms    0.148ms    56.1    71.2    1.27x  1.89e-02
+    fc2 1024->4096         24   8    0.123ms    0.080ms    0.074ms    93.2   143.0    1.53x  6.69e-03
+    neck 1024x1369          4  16    0.047ms    0.034ms    0.032ms    61.0    85.5    1.40x  6.69e-03
+    patch 588x1369          1   8    0.151ms    0.137ms    0.119ms    10.9    12.1    1.10x  9.05e-02
+    weighted by the real node counts (96/24/24/4/1):
+      F32 w + F32 act     12.495 ms   <- what Vulkan runs today
+      F16 w + F32 act      9.154 ms   win   3.342 ms (1.37x)
+      F16 w + F16 act      8.398 ms   win   4.097 ms (1.49x)  <- upper bound only
+    profile rows these cover: 96 x 70.572 + 24 x 246.953 + 24 x 156.125 + 4 x 60.672 + 1 x 144.384 = 16835.9 us
+
+[G] ADD bandwidth (is the 221 x {1024,1370} row already at the ceiling?)
+    PER-OP times, n_rep independent copies per graph.
+    shape           cnt rep     min ms  traffic MB       GB/s   vs ceil
+    1024x1370       221  32     0.020ms       16.8     858.3     0.90x
+    4096x1370        24  16     0.072ms       67.3     936.1     0.99x
+    74x74x256        31  32     0.020ms       16.8     856.6     0.90x
+    148x148x128      31  16     0.038ms       33.6     874.6     0.92x
+    296x296x64       31  16     0.073ms       67.3     916.9     0.97x
+    592x592x32       12   8     0.142ms      134.6     945.5     1.00x
+    37x37x1024       12  32     0.020ms       16.8     855.9     0.90x
+    weighted over the real counts:   12.081 ms
+    profile ADD total is 6056.16 us over 368 nodes (221 of them {1024,1370}).
+
+[H] FLASH_ATTN_EXT {64,16,1370} x24: F32 K/V (Vulkan today) vs F16 K/V
+    PER-OP times, n_rep independent copies per graph.
+    kv dtype    per-op ms     GFLOPS     ratio    max rel
+    f32 k/v        0.204ms    37657.5         -          -
+    f16 k/v        0.172ms    44618.4     1.18x   0.00e+00
+    weighted (24 nodes): f32    4.900 ms -> f16    4.135 ms  win   0.764 ms (1.18x)
+    profile row: 24 x 223.957 us = 5374.98 us
+
+[I] IM2COL 1x1 convs + patch embed (28 nodes section D missed)
+    PER-OP times, n_rep independent copies per graph.
+    shape                 cnt rep    f32 ms    f16 ms    ratio  f32 GB/s  f16 GB/s
+    1x1 IC1024 @37          7  16    0.018ms    0.017ms    1.08x    313.0    168.8
+    1x1 IC32  @592          6   8    0.107ms    0.104ms    1.03x    419.2    216.7
+    1x1 IC256 @74           3  16    0.021ms    0.020ms    1.00x    273.5    137.1
+    1x1 IC128 @148          3  16    0.045ms    0.044ms    1.01x    251.1    126.7
+    1x1 IC64  @296          3  16    0.082ms    0.082ms    1.00x    273.6    136.4
+    1x1 IC2   @592          1   8    0.047ms    0.047ms    1.00x     59.7     29.8
+    1x1 IC2   @296          1  16    0.014ms    0.014ms    1.00x     49.5     24.9
+    1x1 IC2   @148          1  32    0.005ms    0.005ms    1.00x     32.5     16.2
+    1x1 IC2   @74           1  32    0.004ms    0.004ms    0.99x     11.7      5.8
+    14x14 IC3 @37           1  16    0.010ms    0.007ms    1.42x    307.4    218.3
+    weighted over these 27 nodes: f32    1.290 ms -> f16    1.256 ms  win   0.034 ms (1.03x)
+    profile IM2COL total is 8195.01 us over 74 nodes; section D covers 46, this covers 27 of the rest.
+
+[J] FLASH_ATTN_EXT with an EXPLICIT ggml_cast of K/V to F16 (the shippable form of H)
+    PER-OP times, n_rep independent copies per graph, cast INCLUDED in the graph.
+    arm                         per-op ms    max rel
+    f32 k/v (production)           0.202ms          -
+    cast + f16 k/v                 0.171ms   0.00e+00
+    weighted (24 nodes):    4.837 ms ->    4.095 ms  win   0.742 ms (1.181x)
+    H measured the same kernel with F16 LEAVES (no cast): 1.17x. The difference
+    between H and J is the cast, and it is the whole verdict.
+################ ROUND 3 ################
+BACKEND OPTIONS: production (BackendOptions::vk_coopmat2=false -> GGML_VK_DISABLE_COOPMAT2=1 -> KHR_coopmat)
+device line (stderr, from ggml_vulkan init): matrix cores should read KHR_coopmat
+backend: Vulkan0
+
+[A] DEVICE CEILING  elementwise add 2x807 MB in + 807 MB out  min    2.553 ms  =>   949.0 GB/s  [readback 2*det(i) OK]
+
+[B] CONCAT: builder pad_replicate_moge chain vs ONE ggml_pad_ext
+    shape               chain chain-nocont    pad_ext  chain/pad    bytes
+    592x592x64         0.993ms     0.800ms     0.201ms      4.93x      90MB
+                   (pad_ext: 90 MB read + 90 MB write = 180 MB @ 894 GB/s)
+    296x296x64         0.154ms     0.129ms     0.034ms      4.53x      23MB
+                   (pad_ext: 22 MB read + 23 MB write = 45 MB @ 1327 GB/s)
+    148x148x128        0.084ms     0.076ms     0.032ms      2.63x      12MB
+                   (pad_ext: 11 MB read + 12 MB write = 23 MB @ 714 GB/s)
+    74x74x256          0.061ms     0.056ms     0.032ms      1.89x       6MB
+                   (pad_ext: 6 MB read + 6 MB write = 12 MB @ 360 GB/s)
+    weighted by the real node counts (4/14/14/14):
+      chain             8.149 ms
+      chain-nocont      6.858 ms   (outer ggml_cont costs 1.291 ms)
+      pad_ext           2.176 ms
+      WIN AVAILABLE     5.973 ms  (3.74x on the pad chain)
+
+[C] CONT: conv_2d_f32 tail cont(permute(r,0,1,3,2)) vs reshape_4d
+    shape          cont(perm)    reshape      ratio  bit-exact
+    592x592x32         0.088ms     0.031ms      2.83x  IDENTICAL
+    296x296x64         0.032ms     0.031ms      1.02x  IDENTICAL
+    148x148x128        0.032ms     0.031ms      1.03x  IDENTICAL
+    74x74x256          0.032ms     0.031ms      1.03x  IDENTICAL
+    37x37x1024         0.032ms     0.031ms      1.02x  IDENTICAL
+    weighted by the real node counts (8/18/18/18/13):
+      cont(permute)     2.861 ms
+      reshape_4d        2.349 ms
+      WIN AVAILABLE     0.511 ms
+
+[D] IM2COL: F32 dst (Vulkan today) vs F16 dst (CUDA's conv_2d_p16_moge)
+    shape               f32 min   f32 GB/s    f16 min   f16 GB/s    f32/f16
+    lvl0 592             1.161ms     695.8     0.680ms     593.3      1.71x
+    lvl1 296             0.314ms     642.8     0.201ms     501.4      1.56x
+    lvl2 148             0.173ms     583.3     0.117ms     432.7      1.48x
+    lvl3  74             0.060ms     838.3     0.060ms     420.3      1.00x
+    weighted by the real node counts (4/14/14/14):
+      F32 dst          12.304 ms
+      F16 dst           8.013 ms
+      WIN AVAILABLE     4.291 ms  (1.54x)
+    NOTE the profile's IM2COL total is 12161 us over 74 nodes; this
+    bench covers 46 of them (the 3x3 ConvStack ones).
+
+[E] FULL CONV (im2col+mul_mat+tail): F32 vs F16 im2col dst
+    shape               f32/f32 f16im/f32w f16im/f16w     vs f32     vs f32
+    lvl0 592             2.150ms     1.501ms     1.486ms      1.43x      1.45x  bit-exact NO/NO
+    lvl1 296             0.574ms     0.376ms     0.376ms      1.53x      1.53x  bit-exact NO/NO
+    lvl2 148             0.268ms     0.179ms     0.179ms      1.50x      1.50x  bit-exact NO/NO
+    lvl3  74             0.207ms     0.151ms     0.151ms      1.37x      1.37x  bit-exact NO/NO
+    weighted by the real node counts (4/14/14/14):
+      F32 im2col + F32 w    23.281 ms
+      F16 im2col + F32 w    15.886 ms   win   7.395 ms (1.47x)
+      F16 im2col + F16 w    15.818 ms   win   7.463 ms (1.47x)  <- CUDA parity
+
+[F] MUL_MAT encoder linears: F32 weight (Vulkan today) vs F16 weight
+    src1 (activation) is F32 in the shipped arm; the F16/F16 column is an UPPER BOUND, not implementable.
+    every time below is PER-OP: n_rep INDEPENDENT copies in one graph, so the ~0.032 ms
+    per-graph floor is amortised instead of dominating the measurement.
+    src0{k,m}x src1{k,n}  cnt rep   f32w ms   f16w ms   f16/f16   f32 TF   f16 TF    ratio   max rel
+    qkv/proj 1024x1024     96  16    0.045ms    0.032ms    0.030ms    64.4    89.4    1.39x  6.69e-03
+    fc1 4096->1024         24   8    0.205ms    0.161ms    0.147ms    56.1    71.4    1.27x  1.89e-02
+    fc2 1024->4096         24   8    0.126ms    0.080ms    0.074ms    90.9   143.0    1.57x  6.69e-03
+    neck 1024x1369          4  16    0.047ms    0.034ms    0.032ms    60.9    85.0    1.40x  6.69e-03
+    patch 588x1369          1   8    0.151ms    0.137ms    0.126ms    10.9    12.0    1.10x  9.05e-02
+    weighted by the real node counts (96/24/24/4/1):
+      F32 w + F32 act     12.575 ms   <- what Vulkan runs today
+      F16 w + F32 act      9.147 ms   win   3.428 ms (1.37x)
+      F16 w + F16 act      8.420 ms   win   4.155 ms (1.49x)  <- upper bound only
+    profile rows these cover: 96 x 70.572 + 24 x 246.953 + 24 x 156.125 + 4 x 60.672 + 1 x 144.384 = 16835.9 us
+
+[G] ADD bandwidth (is the 221 x {1024,1370} row already at the ceiling?)
+    PER-OP times, n_rep independent copies per graph.
+    shape           cnt rep     min ms  traffic MB       GB/s   vs ceil
+    1024x1370       221  32     0.020ms       16.8     856.4     0.90x
+    4096x1370        24  16     0.072ms       67.3     933.5     0.98x
+    74x74x256        31  32     0.020ms       16.8     856.6     0.90x
+    148x148x128      31  16     0.038ms       33.6     874.2     0.92x
+    296x296x64       31  16     0.073ms       67.3     917.7     0.97x
+    592x592x32       12   8     0.143ms      134.6     938.3     0.99x
+    37x37x1024       12  32     0.020ms       16.8     857.4     0.90x
+    weighted over the real counts:   12.107 ms
+    profile ADD total is 6056.16 us over 368 nodes (221 of them {1024,1370}).
+
+[H] FLASH_ATTN_EXT {64,16,1370} x24: F32 K/V (Vulkan today) vs F16 K/V
+    PER-OP times, n_rep independent copies per graph.
+    kv dtype    per-op ms     GFLOPS     ratio    max rel
+    f32 k/v        0.201ms    38301.2         -          -
+    f16 k/v        0.176ms    43732.0     1.14x   0.00e+00
+    weighted (24 nodes): f32    4.817 ms -> f16    4.219 ms  win   0.598 ms (1.14x)
+    profile row: 24 x 223.957 us = 5374.98 us
+
+[I] IM2COL 1x1 convs + patch embed (28 nodes section D missed)
+    PER-OP times, n_rep independent copies per graph.
+    shape                 cnt rep    f32 ms    f16 ms    ratio  f32 GB/s  f16 GB/s
+    1x1 IC1024 @37          7  16    0.018ms    0.017ms    1.07x    313.0    166.9
+    1x1 IC32  @592          6   8    0.105ms    0.104ms    1.01x    428.5    216.3
+    1x1 IC256 @74           3  16    0.020ms    0.021ms    0.98x    276.1    135.2
+    1x1 IC128 @148          3  16    0.045ms    0.044ms    1.01x    250.5    126.9
+    1x1 IC64  @296          3  16    0.082ms    0.082ms    1.00x    274.0    136.4
+    1x1 IC2   @592          1   8    0.047ms    0.047ms    1.00x     59.7     29.8
+    1x1 IC2   @296          1  16    0.014ms    0.013ms    1.06x     49.6     26.4
+    1x1 IC2   @148          1  32    0.005ms    0.005ms    1.00x     32.5     16.2
+    1x1 IC2   @74           1  32    0.004ms    0.004ms    1.00x     11.6      5.8
+    14x14 IC3 @37           1  16    0.011ms    0.007ms    1.41x    304.7    215.3
+    weighted over these 27 nodes: f32    1.275 ms -> f16    1.258 ms  win   0.017 ms (1.01x)
+    profile IM2COL total is 8195.01 us over 74 nodes; section D covers 46, this covers 27 of the rest.
+
+[J] FLASH_ATTN_EXT with an EXPLICIT ggml_cast of K/V to F16 (the shippable form of H)
+    PER-OP times, n_rep independent copies per graph, cast INCLUDED in the graph.
+    arm                         per-op ms    max rel
+    f32 k/v (production)           0.200ms          -
+    cast + f16 k/v                 0.171ms   0.00e+00
+    weighted (24 nodes):    4.809 ms ->    4.095 ms  win   0.714 ms (1.174x)
+    H measured the same kernel with F16 LEAVES (no cast): 1.17x. The difference
+    between H and J is the cast, and it is the whole verdict.
+################ ROUND 4 ################
+BACKEND OPTIONS: production (BackendOptions::vk_coopmat2=false -> GGML_VK_DISABLE_COOPMAT2=1 -> KHR_coopmat)
+device line (stderr, from ggml_vulkan init): matrix cores should read KHR_coopmat
+backend: Vulkan0
+
+[A] DEVICE CEILING  elementwise add 2x807 MB in + 807 MB out  min    2.558 ms  =>   947.1 GB/s  [readback 2*det(i) OK]
+
+[B] CONCAT: builder pad_replicate_moge chain vs ONE ggml_pad_ext
+    shape               chain chain-nocont    pad_ext  chain/pad    bytes
+    592x592x64         0.992ms     0.799ms     0.201ms      4.92x      90MB
+                   (pad_ext: 90 MB read + 90 MB write = 180 MB @ 894 GB/s)
+    296x296x64         0.153ms     0.129ms     0.036ms      4.23x      23MB
+                   (pad_ext: 22 MB read + 23 MB write = 45 MB @ 1247 GB/s)
+    148x148x128        0.084ms     0.077ms     0.032ms      2.62x      12MB
+                   (pad_ext: 11 MB read + 12 MB write = 23 MB @ 709 GB/s)
+    74x74x256          0.061ms     0.057ms     0.032ms      1.89x       6MB
+                   (pad_ext: 6 MB read + 6 MB write = 12 MB @ 359 GB/s)
+    weighted by the real node counts (4/14/14/14):
+      chain             8.140 ms
+      chain-nocont      6.882 ms   (outer ggml_cont costs 1.259 ms)
+      pad_ext           2.212 ms
+      WIN AVAILABLE     5.928 ms  (3.68x on the pad chain)
+
+[C] CONT: conv_2d_f32 tail cont(permute(r,0,1,3,2)) vs reshape_4d
+    shape          cont(perm)    reshape      ratio  bit-exact
+    592x592x32         0.088ms     0.031ms      2.83x  IDENTICAL
+    296x296x64         0.032ms     0.031ms      1.02x  IDENTICAL
+    148x148x128        0.032ms     0.031ms      1.02x  IDENTICAL
+    74x74x256          0.032ms     0.031ms      1.02x  IDENTICAL
+    37x37x1024         0.032ms     0.031ms      1.03x  IDENTICAL
+    weighted by the real node counts (8/18/18/18/13):
+      cont(permute)     2.854 ms
+      reshape_4d        2.347 ms
+      WIN AVAILABLE     0.507 ms
+
+[D] IM2COL: F32 dst (Vulkan today) vs F16 dst (CUDA's conv_2d_p16_moge)
+    shape               f32 min   f32 GB/s    f16 min   f16 GB/s    f32/f16
+    lvl0 592             1.162ms     695.1     0.680ms     593.4      1.71x
+    lvl1 296             0.314ms     643.0     0.201ms     501.4      1.56x
+    lvl2 148             0.173ms     583.8     0.117ms     432.5      1.48x
+    lvl3  74             0.060ms     837.8     0.060ms     419.7      1.00x
+    weighted by the real node counts (4/14/14/14):
+      F32 dst          12.306 ms
+      F16 dst           8.015 ms
+      WIN AVAILABLE     4.291 ms  (1.54x)
+    NOTE the profile's IM2COL total is 12161 us over 74 nodes; this
+    bench covers 46 of them (the 3x3 ConvStack ones).
+
+[E] FULL CONV (im2col+mul_mat+tail): F32 vs F16 im2col dst
+    shape               f32/f32 f16im/f32w f16im/f16w     vs f32     vs f32
+    lvl0 592             2.150ms     1.534ms     1.487ms      1.40x      1.45x  bit-exact NO/NO
+    lvl1 296             0.575ms     0.378ms     0.377ms      1.52x      1.53x  bit-exact NO/NO
+    lvl2 148             0.271ms     0.179ms     0.179ms      1.52x      1.52x  bit-exact NO/NO
+    lvl3  74             0.207ms     0.150ms     0.151ms      1.38x      1.37x  bit-exact NO/NO
+    weighted by the real node counts (4/14/14/14):
+      F32 im2col + F32 w    23.347 ms
+      F16 im2col + F32 w    16.038 ms   win   7.309 ms (1.46x)
+      F16 im2col + F16 w    15.837 ms   win   7.509 ms (1.47x)  <- CUDA parity
+
+[F] MUL_MAT encoder linears: F32 weight (Vulkan today) vs F16 weight
+    src1 (activation) is F32 in the shipped arm; the F16/F16 column is an UPPER BOUND, not implementable.
+    every time below is PER-OP: n_rep INDEPENDENT copies in one graph, so the ~0.032 ms
+    per-graph floor is amortised instead of dominating the measurement.
+    src0{k,m}x src1{k,n}  cnt rep   f32w ms   f16w ms   f16/f16   f32 TF   f16 TF    ratio   max rel
+    qkv/proj 1024x1024     96  16    0.046ms    0.033ms    0.030ms    63.0    86.8    1.38x  6.69e-03
+    fc1 4096->1024         24   8    0.206ms    0.162ms    0.147ms    55.8    71.1    1.27x  1.89e-02
+    fc2 1024->4096         24   8    0.124ms    0.080ms    0.074ms    92.8   143.2    1.54x  6.69e-03
+    neck 1024x1369          4  16    0.047ms    0.034ms    0.032ms    60.8    85.0    1.40x  6.69e-03
+    patch 588x1369          1   8    0.151ms    0.137ms    0.126ms    10.9    12.0    1.10x  9.05e-02
+    weighted by the real node counts (96/24/24/4/1):
+      F32 w + F32 act     12.634 ms   <- what Vulkan runs today
+      F16 w + F32 act      9.256 ms   win   3.378 ms (1.36x)
+      F16 w + F16 act      8.405 ms   win   4.229 ms (1.50x)  <- upper bound only
+    profile rows these cover: 96 x 70.572 + 24 x 246.953 + 24 x 156.125 + 4 x 60.672 + 1 x 144.384 = 16835.9 us
+
+[G] ADD bandwidth (is the 221 x {1024,1370} row already at the ceiling?)
+    PER-OP times, n_rep independent copies per graph.
+    shape           cnt rep     min ms  traffic MB       GB/s   vs ceil
+    1024x1370       221  32     0.020ms       16.8     856.5     0.90x
+    4096x1370        24  16     0.073ms       67.3     927.9     0.98x
+    74x74x256        31  32     0.020ms       16.8     855.2     0.90x
+    148x148x128      31  16     0.038ms       33.6     874.4     0.92x
+    296x296x64       31  16     0.073ms       67.3     917.7     0.97x
+    592x592x32       12   8     0.143ms      134.6     938.2     0.99x
+    37x37x1024       12  32     0.020ms       16.8     855.6     0.90x
+    weighted over the real counts:   12.118 ms
+    profile ADD total is 6056.16 us over 368 nodes (221 of them {1024,1370}).
+
+[H] FLASH_ATTN_EXT {64,16,1370} x24: F32 K/V (Vulkan today) vs F16 K/V
+    PER-OP times, n_rep independent copies per graph.
+    kv dtype    per-op ms     GFLOPS     ratio    max rel
+    f32 k/v        0.204ms    37709.4         -          -
+    f16 k/v        0.173ms    44353.5     1.18x   0.00e+00
+    weighted (24 nodes): f32    4.893 ms -> f16    4.160 ms  win   0.733 ms (1.18x)
+    profile row: 24 x 223.957 us = 5374.98 us
+
+[I] IM2COL 1x1 convs + patch embed (28 nodes section D missed)
+    PER-OP times, n_rep independent copies per graph.
+    shape                 cnt rep    f32 ms    f16 ms    ratio  f32 GB/s  f16 GB/s
+    1x1 IC1024 @37          7  16    0.018ms    0.017ms    1.09x    310.7    169.8
+    1x1 IC32  @592          6   8    0.107ms    0.103ms    1.04x    418.5    216.9
+    1x1 IC256 @74           3  16    0.020ms    0.020ms    0.99x    276.5    137.0
+    1x1 IC128 @148          3  16    0.045ms    0.044ms    1.01x    251.8    126.9
+    1x1 IC64  @296          3  16    0.082ms    0.082ms    1.00x    273.7    136.6
+    1x1 IC2   @592          1   8    0.047ms    0.047ms    1.00x     59.7     29.8
+    1x1 IC2   @296          1  16    0.014ms    0.014ms    1.00x     49.7     24.8
+    1x1 IC2   @148          1  32    0.005ms    0.005ms    1.00x     32.5     16.2
+    1x1 IC2   @74           1  32    0.004ms    0.004ms    1.01x     12.3      6.2
+    14x14 IC3 @37           1  16    0.010ms    0.008ms    1.38x    308.4    212.4
+    weighted over these 27 nodes: f32    1.290 ms -> f16    1.254 ms  win   0.036 ms (1.03x)
+    profile IM2COL total is 8195.01 us over 74 nodes; section D covers 46, this covers 27 of the rest.
+
+[J] FLASH_ATTN_EXT with an EXPLICIT ggml_cast of K/V to F16 (the shippable form of H)
+    PER-OP times, n_rep independent copies per graph, cast INCLUDED in the graph.
+    arm                         per-op ms    max rel
+    f32 k/v (production)           0.200ms          -
+    cast + f16 k/v                 0.171ms   0.00e+00
+    weighted (24 nodes):    4.808 ms ->    4.103 ms  win   0.705 ms (1.172x)
+    H measured the same kernel with F16 LEAVES (no cast): 1.17x. The difference
+    between H and J is the cast, and it is the whole verdict.
+################ ROUND 5 ################
+BACKEND OPTIONS: production (BackendOptions::vk_coopmat2=false -> GGML_VK_DISABLE_COOPMAT2=1 -> KHR_coopmat)
+device line (stderr, from ggml_vulkan init): matrix cores should read KHR_coopmat
+backend: Vulkan0
+
+[A] DEVICE CEILING  elementwise add 2x807 MB in + 807 MB out  min    2.549 ms  =>   950.2 GB/s  [readback 2*det(i) OK]
+
+[B] CONCAT: builder pad_replicate_moge chain vs ONE ggml_pad_ext
+    shape               chain chain-nocont    pad_ext  chain/pad    bytes
+    592x592x64         0.992ms     0.799ms     0.203ms      4.88x      90MB
+                   (pad_ext: 90 MB read + 90 MB write = 180 MB @ 886 GB/s)
+    296x296x64         0.154ms     0.128ms     0.060ms      2.57x      23MB
+                   (pad_ext: 22 MB read + 23 MB write = 45 MB @ 752 GB/s)
+    148x148x128        0.083ms     0.077ms     0.032ms      2.61x      12MB
+                   (pad_ext: 11 MB read + 12 MB write = 23 MB @ 715 GB/s)
+    74x74x256          0.060ms     0.056ms     0.032ms      1.90x       6MB
+                   (pad_ext: 6 MB read + 6 MB write = 12 MB @ 361 GB/s)
+    weighted by the real node counts (4/14/14/14):
+      chain             8.138 ms
+      chain-nocont      6.851 ms   (outer ggml_cont costs 1.287 ms)
+      pad_ext           2.545 ms
+      WIN AVAILABLE     5.593 ms  (3.20x on the pad chain)
+
+[C] CONT: conv_2d_f32 tail cont(permute(r,0,1,3,2)) vs reshape_4d
+    shape          cont(perm)    reshape      ratio  bit-exact
+    592x592x32         0.088ms     0.031ms      2.83x  IDENTICAL
+    296x296x64         0.032ms     0.031ms      1.02x  IDENTICAL
+    148x148x128        0.032ms     0.031ms      1.02x  IDENTICAL
+    74x74x256          0.032ms     0.031ms      1.02x  IDENTICAL
+    37x37x1024         0.032ms     0.031ms      1.03x  IDENTICAL
+    weighted by the real node counts (8/18/18/18/13):
+      cont(permute)     2.842 ms
+      reshape_4d        2.341 ms
+      WIN AVAILABLE     0.501 ms
+
+[D] IM2COL: F32 dst (Vulkan today) vs F16 dst (CUDA's conv_2d_p16_moge)
+    shape               f32 min   f32 GB/s    f16 min   f16 GB/s    f32/f16
+    lvl0 592             1.161ms     695.5     0.682ms     591.7      1.70x
+    lvl1 296             0.314ms     643.4     0.201ms     501.8      1.56x
+    lvl2 148             0.173ms     583.6     0.116ms     433.5      1.49x
+    lvl3  74             0.060ms     838.0     0.060ms     419.6      1.00x
+    weighted by the real node counts (4/14/14/14):
+      F32 dst          12.301 ms
+      F16 dst           8.017 ms
+      WIN AVAILABLE     4.284 ms  (1.53x)
+    NOTE the profile's IM2COL total is 12161 us over 74 nodes; this
+    bench covers 46 of them (the 3x3 ConvStack ones).
+
+[E] FULL CONV (im2col+mul_mat+tail): F32 vs F16 im2col dst
+    shape               f32/f32 f16im/f32w f16im/f16w     vs f32     vs f32
+    lvl0 592             2.151ms     1.519ms     1.487ms      1.42x      1.45x  bit-exact NO/NO
+    lvl1 296             0.574ms     0.379ms     0.376ms      1.51x      1.52x  bit-exact NO/NO
+    lvl2 148             0.266ms     0.178ms     0.171ms      1.49x      1.56x  bit-exact NO/NO
+    lvl3  74             0.207ms     0.150ms     0.150ms      1.38x      1.38x  bit-exact NO/NO
+    weighted by the real node counts (4/14/14/14):
+      F32 im2col + F32 w    23.253 ms
+      F16 im2col + F32 w    15.987 ms   win   7.266 ms (1.45x)
+      F16 im2col + F16 w    15.709 ms   win   7.543 ms (1.48x)  <- CUDA parity
+
+[F] MUL_MAT encoder linears: F32 weight (Vulkan today) vs F16 weight
+    src1 (activation) is F32 in the shipped arm; the F16/F16 column is an UPPER BOUND, not implementable.
+    every time below is PER-OP: n_rep INDEPENDENT copies in one graph, so the ~0.032 ms
+    per-graph floor is amortised instead of dominating the measurement.
+    src0{k,m}x src1{k,n}  cnt rep   f32w ms   f16w ms   f16/f16   f32 TF   f16 TF    ratio   max rel
+    qkv/proj 1024x1024     96  16    0.045ms    0.032ms    0.030ms    64.4    89.6    1.39x  6.69e-03
+    fc1 4096->1024         24   8    0.206ms    0.162ms    0.148ms    55.9    71.1    1.27x  1.89e-02
+    fc2 1024->4096         24   8    0.126ms    0.080ms    0.074ms    91.0   143.2    1.57x  6.69e-03
+    neck 1024x1369          4  16    0.047ms    0.034ms    0.032ms    60.9    85.4    1.40x  6.69e-03
+    patch 588x1369          1   8    0.151ms    0.137ms    0.124ms    10.9    12.0    1.10x  9.05e-02
+    weighted by the real node counts (96/24/24/4/1):
+      F32 w + F32 act     12.588 ms   <- what Vulkan runs today
+      F16 w + F32 act      9.153 ms   win   3.435 ms (1.38x)
+      F16 w + F16 act      8.435 ms   win   4.153 ms (1.49x)  <- upper bound only
+    profile rows these cover: 96 x 70.572 + 24 x 246.953 + 24 x 156.125 + 4 x 60.672 + 1 x 144.384 = 16835.9 us
+
+[G] ADD bandwidth (is the 221 x {1024,1370} row already at the ceiling?)
+    PER-OP times, n_rep independent copies per graph.
+    shape           cnt rep     min ms  traffic MB       GB/s   vs ceil
+    1024x1370       221  32     0.020ms       16.8     859.8     0.90x
+    4096x1370        24  16     0.073ms       67.3     927.0     0.98x
+    74x74x256        31  32     0.020ms       16.8     858.2     0.90x
+    148x148x128      31  16     0.038ms       33.6     874.6     0.92x
+    296x296x64       31  16     0.073ms       67.3     917.1     0.97x
+    592x592x32       12   8     0.143ms      134.6     938.2     0.99x
+    37x37x1024       12  32     0.020ms       16.8     857.8     0.90x
+    weighted over the real counts:   12.102 ms
+    profile ADD total is 6056.16 us over 368 nodes (221 of them {1024,1370}).
+
+[H] FLASH_ATTN_EXT {64,16,1370} x24: F32 K/V (Vulkan today) vs F16 K/V
+    PER-OP times, n_rep independent copies per graph.
+    kv dtype    per-op ms     GFLOPS     ratio    max rel
+    f32 k/v        0.201ms    38266.0         -          -
+    f16 k/v        0.176ms    43676.0     1.14x   0.00e+00
+    weighted (24 nodes): f32    4.822 ms -> f16    4.224 ms  win   0.597 ms (1.14x)
+    profile row: 24 x 223.957 us = 5374.98 us
+
+[I] IM2COL 1x1 convs + patch embed (28 nodes section D missed)
+    PER-OP times, n_rep independent copies per graph.
+    shape                 cnt rep    f32 ms    f16 ms    ratio  f32 GB/s  f16 GB/s
+    1x1 IC1024 @37          7  16    0.018ms    0.017ms    1.10x    308.2    168.8
+    1x1 IC32  @592          6   8    0.107ms    0.103ms    1.03x    419.3    216.8
+    1x1 IC256 @74           3  16    0.020ms    0.021ms    0.98x    275.7    135.0
+    1x1 IC128 @148          3  16    0.045ms    0.044ms    1.02x    247.6    126.0
+    1x1 IC64  @296          3  16    0.082ms    0.082ms    0.99x    274.5    136.4
+    1x1 IC2   @592          1   8    0.047ms    0.045ms    1.05x     59.7     31.5
+    1x1 IC2   @296          1  16    0.014ms    0.014ms    1.00x     49.8     24.8
+    1x1 IC2   @148          1  32    0.005ms    0.005ms    1.00x     32.2     16.2
+    1x1 IC2   @74           1  32    0.004ms    0.004ms    1.00x     11.6      5.8
+    14x14 IC3 @37           1  16    0.010ms    0.007ms    1.41x    307.6    216.1
+    weighted over these 27 nodes: f32    1.292 ms -> f16    1.255 ms  win   0.037 ms (1.03x)
+    profile IM2COL total is 8195.01 us over 74 nodes; section D covers 46, this covers 27 of the rest.
+
+[J] FLASH_ATTN_EXT with an EXPLICIT ggml_cast of K/V to F16 (the shippable form of H)
+    PER-OP times, n_rep independent copies per graph, cast INCLUDED in the graph.
+    arm                         per-op ms    max rel
+    f32 k/v (production)           0.202ms          -
+    cast + f16 k/v                 0.171ms   0.00e+00
+    weighted (24 nodes):    4.853 ms ->    4.094 ms  win   0.760 ms (1.186x)
+    H measured the same kernel with F16 LEAVES (no cast): 1.17x. The difference
+    between H and J is the cast, and it is the whole verdict.

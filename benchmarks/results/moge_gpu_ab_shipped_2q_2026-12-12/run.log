@@ -1,0 +1,27 @@
+GPU 3-arm A/B  out=benchmarks/results/moge_gpu_ab_shipped_2q_2026-12-12  repeats=30 warmup=5 rounds=3
+quant=f16 q8_0 frames=/tmp/frames518_s1.bin  start clk=495, 3105, 47, 40, 28.29
+=== moge2 round 1 ===
+  [r1] torch-moge2-cuda rc=0 clk=2730, 3105, 98, 52, 343.17
+  [r1] cpp-moge2-cuda rc=0 clk=2730, 3105, 84, 53, 339.70
+  [r1] cpp-moge2-vulkan rc=0 clk=2730, 3105, 88, 53, 322.35
+=== moge2 round 2 ===
+  [r2] cpp-moge2-vulkan rc=0 clk=2730, 3105, 88, 56, 332.37
+  [r2] cpp-moge2-cuda rc=0 clk=2730, 3105, 84, 56, 341.22
+  [r2] torch-moge2-cuda rc=0 clk=2550, 3105, 97, 61, 333.62
+=== moge2 round 3 ===
+  [r3] torch-moge2-cuda rc=0 clk=2730, 3105, 6, 48, 354.45
+  [r3] cpp-moge2-cuda rc=0 clk=2730, 3105, 83, 56, 345.71
+  [r3] cpp-moge2-vulkan rc=0 clk=2730, 3105, 84, 55, 339.89
+=== moge3 round 1 ===
+  [r1] torch-moge3-cuda rc=0 clk=2730, 3105, 7, 52, 337.82
+  [r1] cpp-moge3-cuda rc=0 clk=2730, 3105, 82, 55, 326.73
+  [r1] cpp-moge3-vulkan rc=0 clk=2730, 3105, 91, 54, 338.86
+=== moge3 round 2 ===
+  [r2] cpp-moge3-vulkan rc=0 clk=2730, 3105, 86, 54, 333.70
+  [r2] cpp-moge3-cuda rc=0 clk=2730, 3105, 81, 53, 324.04
+  [r2] torch-moge3-cuda rc=0 clk=2730, 3105, 6, 48, 327.47
+=== moge3 round 3 ===
+  [r3] torch-moge3-cuda rc=0 clk=2730, 3105, 6, 49, 316.48
+  [r3] cpp-moge3-cuda rc=0 clk=2730, 3105, 82, 57, 314.61
+  [r3] cpp-moge3-vulkan rc=0 clk=2730, 3105, 89, 51, 340.55
+DONE  end clk=2730, 3105, 89, 51, 319.13

@@ -1,0 +1,17 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 24077 MiB):
+  Device 0: NVIDIA GeForce RTX 4090, compute capability 8.9, VMM: yes, VRAM: 24077 MiB
+[mapggml] backend: CUDA0
+[mapggml] loaded models/gguf/moge3-f16.gguf: 614 tensors, dtype=f16, patch=14, dim=1024, depth=24+24
+[mapggml]   arch=moge3 mean={0.485,0.456,0.406} std={0.229,0.224,0.225} dec_dim=0 dec_heads=0
+[mapggml] weights staged: 614 tensors, buffer 0.67 GB
+[mapggml] f16 weight staging: 81 F32 weights -> F16
+[mapggml] f16 native staging: 147 F16 weights kept F16
+[mapggml] vggt: weights staged, building graph
+[mapggml] graph built: 2058 nodes (moge3: encoder + neck + 3 heads)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_cuda_r3_out.local_points.bin (804972 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_cuda_r3_out.depth.bin (268324 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_cuda_r3_out.mask.bin (268324 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_cuda_r3_out.intrinsics.bin (9 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_cuda_r3_out.scale.bin (1 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_cuda_r3_out.normal.bin (804972 floats)
+{"backend":"CUDA0","S":1,"H":518,"W":518,"image_size":512,"resize_mode":"balanced","timing_ms":{"load_model":471.34,"preprocess":2.07,"build_graphs":163.13,"graph_compute":44.05,"inference_total":44.33,"input_upload":0.28,"write_outputs":4.39,"end_to_end":2906.10,"warmup":0.00,"repeats":42.00,"inference_p50":39.92,"inference_p95":50.16,"inference_mean":44.80,"iterations_ms":[165.62,47.24,39.28,39.18,39.90,39.71,39.63,40.02,40.00,39.70,39.31,39.54,39.34,39.11,39.77,40.12,39.60,39.97,40.72,39.18,39.16,39.04,39.10,39.41,39.81,39.95,39.92,39.89,40.00,39.34,50.16,60.77,44.95,44.69,45.20,44.36,45.12,45.14,44.87,44.53,45.09,44.33]}}

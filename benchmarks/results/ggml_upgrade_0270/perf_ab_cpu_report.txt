@@ -1,0 +1,29 @@
+ggml BASE-version A/B, CPU backend only (2026-12-12)
+BASE = 0.24.0 (456172e) + the full 13-patch stack  -> build-cpu/bin/vggt-cli
+CAND = 0.27.0 (a05c992) + the SAME CPU-path patch content -> /tmp/mvr027/build-cpu
+       (0010/0011/0012/0013 land clean; 0001/0004 ggml.h+ggml.c hunks land;
+        the 7 rejected hunks are .cu/.comp/ggml-vulkan.cpp, not compiled on CPU)
+protocol: bench_latency.py --repeats 12 --warmup 3, frames /tmp/frames518_s1.bin
+          (S=1, 518x518), arms ALTERNATING inside each round, arm order
+          flipped every round
+stat    : min over the per-iteration times, then min over the rounds
+
+| model | quant | arm | r1 min | r2 min | r3 min | MIN | p50 (r1) |
+|-------|-------|-----|--------|--------|--------|-----|----------|
+| moge2 | f16 | base | 2127.56 | 2147.76 | 2145.18 | **2127.56** | 2143.11 |
+| moge2 | q8_0 | base | 2139.91 | 2153.16 | 2147.76 | **2139.91** | 2159.15 |
+| moge2 | f16 | cand | 2140.95 | 2144.13 | 2144.93 | **2140.95** | 2160.38 |
+| moge2 | q8_0 | cand | 2147.68 | 2144.60 | 2140.98 | **2140.98** | 2164.79 |
+| moge3 | f16 | base | 2379.52 | 2375.36 | 2377.04 | **2375.36** | 2402.00 |
+| moge3 | q8_0 | base | 2394.57 | 2381.76 | 2382.26 | **2381.76** | 2406.70 |
+| moge3 | f16 | cand | 2380.75 | 2370.17 | 2376.85 | **2370.17** | 2402.68 |
+| moge3 | q8_0 | cand | 2380.89 | 2372.68 | 2376.44 | **2372.68** | 2404.78 |
+
+| model | quant | 0.24.0 ms | 0.27.0 ms | delta | ratio |
+|-------|-------|-----------|-----------|-------|-------|
+| moge2 | f16 | 2127.56 | 2140.95 | +13.39 | **0.9937x** |
+| moge2 | q8_0 | 2139.91 | 2140.98 | +1.07 | **0.9995x** |
+| moge3 | f16 | 2375.36 | 2370.17 | -5.19 | **1.0022x** |
+| moge3 | q8_0 | 2381.76 | 2372.68 | -9.08 | **1.0038x** |
+
+ratio > 1 means the 0.27.0 base is FASTER.

@@ -1,0 +1,48 @@
+FINAL-binary end-to-end latency, THREE BACKENDS, ONE SESSION (2026-12-12)
+binaries: build-{cpu,cuda,vulkan}/bin/vggt-cli, all linked 2026-12-12 00:34:50
+           (the final rebuild; the round's earlier CPU rows were measured at
+            00:29-00:32 on the PREVIOUS link of the same sources)
+protocol : bench_latency.py --repeats 30 --warmup 5, one process per
+           (model, backend, quant), frames /tmp/frames518_s1.bin (S=1, 518x518)
+stat     : min over the 30 per-iteration times, then min over the 2 rounds;
+           the per-round p50 is printed as the spread
+
+1. Per (model, backend, quant)
+
+   | model | backend | quant | r1 min | r1 p50 | r2 min | r2 p50 | MIN |
+   |-------|---------|-------|--------|--------|--------|--------|-----|
+   | moge2 | CPU | f16 | 2237.64 | 2251.89 | 2238.47 | 2248.68 | **2237.64** |
+   | moge2 | CPU | q8_0 | 2213.81 | 2247.39 | 2231.79 | 2251.91 | **2213.81** |
+   | moge2 | CUDA0 | f16 | 34.05 | 34.74 | 34.07 | 34.78 | **34.05** |
+   | moge2 | CUDA0 | q8_0 | 31.44 | 31.99 | 31.51 | 32.10 | **31.44** |
+   | moge2 | Vulkan0 | f16 | 40.70 | 41.15 | 40.45 | 41.24 | **40.45** |
+   | moge2 | Vulkan0 | q8_0 | 39.45 | 40.24 | 39.58 | 40.22 | **39.45** |
+   | moge3 | CPU | f16 | 2472.42 | 2494.81 | 2489.43 | 2507.82 | **2472.42** |
+   | moge3 | CPU | q8_0 | 2489.10 | 2512.97 | 2489.22 | 2518.96 | **2489.10** |
+   | moge3 | CUDA0 | f16 | 39.54 | 40.21 | 39.23 | 39.85 | **39.23** |
+   | moge3 | CUDA0 | q8_0 | 36.74 | 37.21 | 36.95 | 37.17 | **36.74** |
+   | moge3 | Vulkan0 | f16 | 46.67 | 47.34 | 46.63 | 47.31 | **46.63** |
+   | moge3 | Vulkan0 | q8_0 | 45.88 | 46.25 | 45.71 | 46.07 | **45.71** |
+
+2. Vulkan / CUDA on the SAME binaries and the SAME session (min-of-30 x 2)
+
+   | model | quant | CUDA ms | Vulkan ms | Vulkan/CUDA |
+   |-------|-------|---------|-----------|-------------|
+   | moge3 | f16 | 39.23 | 46.63 | **1.189x** |
+   | moge3 | q8_0 | 36.74 | 45.71 | **1.244x** |
+   | moge2 | f16 | 34.05 | 40.45 | **1.188x** |
+   | moge2 | q8_0 | 31.44 | 39.45 | **1.255x** |
+
+3. cpp CPU rows (for the cpu_matched3_torch_A_D_2026-12-11.txt comparison)
+
+   | model | quant | cpp CPU ms |
+   |-------|-------|------------|
+   | moge3 | f16 | 2472.42 |
+   | moge3 | q8_0 | 2489.10 |
+   | moge2 | f16 | 2237.64 |
+   | moge2 | q8_0 | 2213.81 |
+
+NOTE: the official torch CPU arm is NOT re-run here; the two-sided
+      torch-vs-cpp comparison is cpu_matched3_torch_A_D_2026-12-11.txt,
+      which is a matched-protocol, one-session, three-arm run. This file
+      only re-anchors the cpp side on the final binaries.

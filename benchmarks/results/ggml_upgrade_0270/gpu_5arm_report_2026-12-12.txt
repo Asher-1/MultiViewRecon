@@ -1,0 +1,30 @@
+
+=== moge2 f16, 518x518 S=1 ===
+  torch-CUDA    min=  50.58 ms  spread= 2.97%  [r1:51.58  r2:50.58  r3:52.08]  n=30
+  base-CUDA     min=  33.80 ms  spread= 1.01%  [r1:33.80  r2:34.00  r3:34.14]  n=30
+  base-Vulkan   min=  40.55 ms  spread= 0.57%  [r1:40.75  r2:40.78  r3:40.55]  n=30
+  cand-CUDA     min=  33.21 ms  spread= 0.96%  [r1:33.21  r2:33.41  r3:33.53]  n=30
+  cand-Vulkan   min=  40.44 ms  spread= 0.74%  [r1:40.74  r2:40.71  r3:40.44]  n=30
+  --- speedup vs the official pytorch-CUDA arm (higher = faster) ---
+  base-CUDA       33.80 ms = 1.4964x  AHEAD
+  base-Vulkan     40.55 ms = 1.2473x  AHEAD
+  cand-CUDA       33.21 ms = 1.5230x  AHEAD
+  cand-Vulkan     40.44 ms = 1.2507x  AHEAD
+  --- upgrade gain (base/cand, >1 = 0.27.0 faster) ---
+  CUDA    1.0178x
+  Vulkan  1.0027x
+
+=== moge3 f16, 518x518 S=1 ===
+  torch-CUDA    min=  53.91 ms  spread= 1.37%  [r1:54.65  r2:54.19  r3:53.91]  n=30
+  base-CUDA     min=  39.32 ms  spread= 0.74%  [r1:39.32  r2:39.61  r3:39.59]  n=30
+  base-Vulkan   min=  46.33 ms  spread= 0.30%  [r1:46.33  r2:46.43  r3:46.47]  n=30
+  cand-CUDA     min=  38.92 ms  spread= 0.26%  [r1:38.92  r2:38.93  r3:39.02]  n=30
+  cand-Vulkan   min=  46.32 ms  spread= 0.86%  [r1:46.44  r2:46.32  r3:46.72]  n=30
+  --- speedup vs the official pytorch-CUDA arm (higher = faster) ---
+  base-CUDA       39.32 ms = 1.3711x  AHEAD
+  base-Vulkan     46.33 ms = 1.1636x  AHEAD
+  cand-CUDA       38.92 ms = 1.3851x  AHEAD
+  cand-Vulkan     46.32 ms = 1.1639x  AHEAD
+  --- upgrade gain (base/cand, >1 = 0.27.0 faster) ---
+  CUDA    1.0103x
+  Vulkan  1.0002x

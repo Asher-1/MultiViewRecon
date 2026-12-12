@@ -1,0 +1,15 @@
+### OFF arm (MAPGGML_VK_NO_IM2COL_TP4=1)
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat
+backend: Vulkan0   dst_type: f32
+DEVICE CEILING   elementwise add, 2x807 MB in + 807 MB out  min    2.614 ms  =>   926.6 GB/s achieved   [readback 3.0 == 1.0+2.0 OK]
+calib K=1 592    OW=592 IC=  64 K= 1x1  min    0.511 ms  write   175.4 GB/s  tot   350.9..  350.9 GB/s  HEADROOM  2.64x  (dst 90 MB, src 90 MB, taps 1.0x)
+moge lvl0 592    OW=592 IC=  64 K= 3x3  min    1.614 ms  write   500.2 GB/s  tot   555.8.. 1000.4 GB/s  HEADROOM  1.67x  (dst 807 MB, src 90 MB, taps 9.0x)
+moge lvl1 296    OW=296 IC=  64 K= 3x3  min    0.428 ms  write   471.6 GB/s  tot   524.0..  943.3 GB/s  HEADROOM  1.77x  (dst 202 MB, src 22 MB, taps 9.0x)
+moge lvl2 148    OW=148 IC= 128 K= 3x3  min    0.229 ms  write   440.1 GB/s  tot   489.0..  880.2 GB/s  HEADROOM  1.89x  (dst 101 MB, src 11 MB, taps 9.0x)
+moge lvl3  74    OW= 74 IC= 256 K= 3x3  min    0.088 ms  write   571.8 GB/s  tot   635.3.. 1143.5 GB/s  HEADROOM  1.46x  (dst 50 MB, src 6 MB, taps 9.0x)
+twin lvl0 noreuse OW=592 IC= 576 K= 1x1  min    6.745 ms  write   119.7 GB/s  tot   239.4..  239.4 GB/s  HEADROOM  3.87x  (dst 807 MB, src 807 MB, taps 1.0x)
+twin lvl1 noreuse OW=296 IC= 576 K= 1x1  min    1.697 ms  write   119.0 GB/s  tot   237.9..  237.9 GB/s  HEADROOM  3.89x  (dst 202 MB, src 202 MB, taps 1.0x)
+widewin 8x8 IC9  OW=592 IC=   9 K= 8x8  min    0.972 ms  write   830.3 GB/s  tot   843.6.. 1660.7 GB/s  HEADROOM  1.10x  (dst 807 MB, src 13 MB, taps 62.5x)
+widewin 24x24 IC1 OW=592 IC=   1 K=24x24 min    0.880 ms  write   917.9 GB/s  tot   919.6.. 1835.8 GB/s  HEADROOM  1.01x  (dst 807 MB, src 2 MB, taps 533.7x)
+control 8x1024   OW=  8 IC=1024 K= 3x3  min    0.032 ms  write    73.8 GB/s  tot    82.0..  147.7 GB/s  HEADROOM 11.29x  (dst 2 MB, src 0 MB, taps 9.0x)

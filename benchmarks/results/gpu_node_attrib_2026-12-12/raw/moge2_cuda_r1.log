@@ -1,0 +1,16 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 24077 MiB):
+  Device 0: NVIDIA GeForce RTX 4090, compute capability 8.9, VMM: yes, VRAM: 24077 MiB
+[mapggml] backend: CUDA0
+[mapggml] loaded models/gguf/moge2-f16.gguf: 576 tensors, dtype=f16, patch=14, dim=1024, depth=24+24
+[mapggml]   arch=moge2 mean={0.485,0.456,0.406} std={0.229,0.224,0.225} dec_dim=0 dec_heads=0
+[mapggml] weights staged: 576 tensors, buffer 0.67 GB
+[mapggml] f16 weight staging: 62 F32 weights -> F16
+[mapggml] f16 native staging: 147 F16 weights kept F16
+[mapggml] vggt: weights staged, building graph
+[mapggml] graph built: 1896 nodes (moge2: encoder + neck + 2 heads)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge2_cuda_r1_out.local_points.bin (804972 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge2_cuda_r1_out.depth.bin (268324 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge2_cuda_r1_out.mask.bin (268324 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge2_cuda_r1_out.intrinsics.bin (9 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge2_cuda_r1_out.scale.bin (1 floats)
+{"backend":"CUDA0","S":1,"H":518,"W":518,"image_size":512,"resize_mode":"balanced","timing_ms":{"load_model":538.70,"preprocess":2.08,"build_graphs":157.95,"graph_compute":39.09,"inference_total":39.37,"input_upload":0.28,"write_outputs":1.59,"end_to_end":2606.16,"warmup":0.00,"repeats":42.00,"inference_p50":34.36,"inference_p95":44.33,"inference_mean":39.39,"iterations_ms":[164.24,42.10,34.11,34.44,33.44,34.39,34.27,34.31,33.52,34.29,34.51,34.33,34.22,34.25,34.17,34.09,34.11,33.70,34.36,34.85,34.19,33.80,34.46,34.47,34.15,33.59,34.46,34.33,34.12,33.52,44.33,53.89,39.30,39.26,39.86,39.51,38.72,39.98,38.68,39.51,39.03,39.37]}}

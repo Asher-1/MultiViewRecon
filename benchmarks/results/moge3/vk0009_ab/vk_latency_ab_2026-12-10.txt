@@ -1,0 +1,14 @@
+--- moge3-f16 Vulkan 518x518 S=1, warmup 5 repeats 30, 3 ALTERNATING rounds
+   ALL-OFF    min [57.86, 57.59, 57.94]  p50 [62.68, 62.65, 62.63]
+   F16IM      min [49.82, 50.05, 49.6]  p50 [53.41, 53.39, 53.7]
+   F16IM+PAD  min [45.16, 45.76, 45.97]  p50 [48.93, 48.93, 48.48]
+   ALL-OFF    best-min   57.59 ms   vs ALL-OFF 1.000x  (delta +0.00 ms)
+   F16IM      best-min   49.60 ms   vs ALL-OFF 1.161x  (delta +7.99 ms)
+   F16IM+PAD  best-min   45.16 ms   vs ALL-OFF 1.275x  (delta +12.43 ms)
+--- moge2-f16 Vulkan 518x518 S=1, warmup 5 repeats 30, 3 ALTERNATING rounds
+   ALL-OFF    min [50.97, 50.88, 49.66]  p50 [53.82, 53.77, 53.49]
+   F16IM      min [43.67, 43.64, 42.93]  p50 [46.45, 46.52, 46.45]
+   F16IM+PAD  min [40.86, 39.87, 41.74]  p50 [43.05, 43.02, 43.02]
+   ALL-OFF    best-min   49.66 ms   vs ALL-OFF 1.000x  (delta +0.00 ms)
+   F16IM      best-min   42.93 ms   vs ALL-OFF 1.157x  (delta +6.73 ms)
+   F16IM+PAD  best-min   39.87 ms   vs ALL-OFF 1.246x  (delta +9.79 ms)

@@ -1,0 +1,16 @@
+
+=== moge2, 518x518 S=1, CPU (shipped ggml 0.27.0 binary) ===
+  torch-CPU fp32      min=  1570.33 ms  spread= 0.32%  [r1:1570.33  r2:1575.36]  n=30
+  cpp-CPU f16         min=  2069.79 ms  spread= 0.33%  [r1:2076.60  r2:2069.79]  n=30
+                      -> vs official pytorch-cpu: 0.7587x  BEHIND
+  cpp-CPU q8_0        min=  2061.82 ms  spread= 0.31%  [r1:2068.23  r2:2061.82]  n=30
+                      -> vs official pytorch-cpu: 0.7616x  BEHIND
+
+
+=== moge3, 518x518 S=1, CPU (shipped ggml 0.27.0 binary) ===
+  torch-CPU fp32      min=  1695.88 ms  spread= 0.18%  [r1:1698.94  r2:1695.88]  n=30
+  cpp-CPU f16         min=  2286.16 ms  spread= 0.23%  [r1:2286.16  r2:2291.35]  n=30
+                      -> vs official pytorch-cpu: 0.7418x  BEHIND
+  cpp-CPU q8_0        min=  2290.36 ms  spread= 0.33%  [r1:2297.87  r2:2290.36]  n=30
+                      -> vs official pytorch-cpu: 0.7404x  BEHIND
+

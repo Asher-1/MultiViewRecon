@@ -1,0 +1,23 @@
+BACKEND OPTIONS: production (BackendOptions::vk_coopmat2=false -> GGML_VK_DISABLE_COOPMAT2=1 -> KHR_coopmat)
+device line (stderr, from ggml_vulkan init): matrix cores should read KHR_coopmat
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 24077 MiB):
+  Device 0: NVIDIA GeForce RTX 4090, compute capability 8.9, VMM: yes, VRAM: 24077 MiB
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+backend: Vulkan0
+
+[Q] CUDA encoder linear 1024x1024x1370: which arm matches nsys?
+    nsys (real graph, 96 launches of
+    ampere_fp16_s1688gemm_fp16_64x64_sliced1x4_ldg8_f2f_tn): 31.07 us
+    per-graph floor cu 0.0043 ms (subtracted)
+    arm                                               unflushed      flushed
+    F16 w + ggml_prec_set_acc(F32)  [K's arm]          0.0628ms     0.0633ms
+    F16 w, env only (production)                       0.0424ms     0.0430ms
+    F16 w + ggml_prec_set_acc(DEFAULT)                 0.0425ms     0.0430ms
+    F32 w                                              0.0563ms     0.0565ms

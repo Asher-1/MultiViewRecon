@@ -1,0 +1,60 @@
+== moge2 f16 build-cpu ==
+  local_points     max 0.00388  med_rel 0.00046  (gate med < 0.0018)
+  depth            max 0.00388  med_rel 0.00039  (gate med < 0.0014)
+  mask             disagree 0.000060  (gate < 0.0006)
+  intrinsics fx    torch 1.2024586  cpp 1.2025533  rel 0.000079  (gate < 0.0006)
+  intrinsics fy    torch 1.2024586  cpp 1.2025533  rel 0.000079  (gate < 0.0006)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0006)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0006)
+  scale            torch 6.9789762  cpp 6.9759541  rel 0.000433  (gate < 0.0018)
+  GATE: PASS  [moge2 f16]
+== moge2 f16 build-cuda ==
+  local_points     max 0.01332  med_rel 0.00115  (gate med < 0.0018)
+  depth            max 0.01332  med_rel 0.00087  (gate med < 0.0014)
+  mask             disagree 0.000209  (gate < 0.0006)
+  intrinsics fx    torch 1.2024586  cpp 1.2029235  rel 0.000387  (gate < 0.0006)
+  intrinsics fy    torch 1.2024586  cpp 1.2029235  rel 0.000387  (gate < 0.0006)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0006)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0006)
+  scale            torch 6.9789762  cpp 6.9706664  rel 0.001191  (gate < 0.0018)
+  GATE: PASS  [moge2 f16]
+== moge2 f16 build-vulkan ==
+  local_points     max 0.00740  med_rel 0.00040  (gate med < 0.0018)
+  depth            max 0.00740  med_rel 0.00038  (gate med < 0.0014)
+  mask             disagree 0.000402  (gate < 0.0006)
+  intrinsics fx    torch 1.2024586  cpp 1.2024877  rel 0.000024  (gate < 0.0006)
+  intrinsics fy    torch 1.2024586  cpp 1.2024877  rel 0.000024  (gate < 0.0006)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0006)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0006)
+  scale            torch 6.9789762  cpp 6.9757853  rel 0.000457  (gate < 0.0018)
+  GATE: PASS  [moge2 f16]
+== moge2 q8_0 build-cpu ==
+  local_points     max 0.04603  med_rel 0.00192  (gate med < 0.0125)
+  depth            max 0.04603  med_rel 0.00441  (gate med < 0.0171)
+  mask             disagree 0.000790  (gate < 0.0047)
+  intrinsics fx    torch 1.2024586  cpp 1.2058380  rel 0.002810  (gate < 0.0055)
+  intrinsics fy    torch 1.2024586  cpp 1.2058380  rel 0.002810  (gate < 0.0055)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0055)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0055)
+  scale            torch 6.9789762  cpp 6.9913397  rel 0.001772  (gate < 0.0077)
+  GATE: PASS  [moge2 q8_0]
+== moge2 q8_0 build-cuda ==
+  local_points     max 0.11780  med_rel 0.00833  (gate med < 0.0125)
+  depth            max 0.11780  med_rel 0.01137  (gate med < 0.0171)
+  mask             disagree 0.003127  (gate < 0.0047)
+  intrinsics fx    torch 1.2024586  cpp 1.2066183  rel 0.003459  (gate < 0.0055)
+  intrinsics fy    torch 1.2024586  cpp 1.2066183  rel 0.003459  (gate < 0.0055)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0055)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0055)
+  scale            torch 6.9789762  cpp 7.0146623  rel 0.005113  (gate < 0.0077)
+  GATE: PASS  [moge2 q8_0]
+== moge2 q8_0 build-vulkan ==
+  local_points     max 0.02455  med_rel 0.00179  (gate med < 0.0125)
+  depth            max 0.02455  med_rel 0.00186  (gate med < 0.0171)
+  mask             disagree 0.001450  (gate < 0.0047)
+  intrinsics fx    torch 1.2024586  cpp 1.2068261  rel 0.003632  (gate < 0.0055)
+  intrinsics fy    torch 1.2024586  cpp 1.2068261  rel 0.003632  (gate < 0.0055)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0055)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0055)
+  scale            torch 6.9789762  cpp 6.9582381  rel 0.002972  (gate < 0.0077)
+  GATE: PASS  [moge2 q8_0]

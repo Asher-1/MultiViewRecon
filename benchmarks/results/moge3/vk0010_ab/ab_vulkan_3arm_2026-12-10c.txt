@@ -1,0 +1,47 @@
+# moge2/moge3 Vulkan 3-arm A/B + CUDA cross-check — 2026-12-10c
+# FINAL binaries. SAME BINARY, arms ALTERNATE inside one loop (run_ab.sh).
+#   OFF          MAPGGML_NO_F16NATIVE=1 MAPGGML_NO_VK_F16_ACC32=1
+#                  -> reproduces the pre-round behaviour (control arm)
+#   F16N_NOACC32 MAPGGML_NO_VK_F16_ACC32=1
+#                  -> F16 weights with FP16 accumulate: FAILED the gate,
+#                     measured for SPEED only, NOT a shippable config
+#   ALLON        both UNSET -> shipped
+# min-of-30 per run, 3 rounds.
+#
+# model  label                    backend       min_ms     p50_ms   reps
+  moge3  r1_cuda_ALLON            CUDA0          39.16      39.68     30
+  moge3  r1_vulkan_ALLON          Vulkan0        46.50      46.88     30
+  moge3  r1_vulkan_F16N_NOACC32   Vulkan0        43.31      43.64     30
+  moge3  r1_vulkan_OFF            Vulkan0        47.67      48.12     30
+  moge3  r2_cuda_ALLON            CUDA0          39.13      39.64     30
+  moge3  r2_vulkan_ALLON          Vulkan0        46.49      46.91     30
+  moge3  r2_vulkan_F16N_NOACC32   Vulkan0        43.53      43.68     30
+  moge3  r2_vulkan_OFF            Vulkan0        47.73      48.23     30
+  moge3  r3_cuda_ALLON            CUDA0          39.11      39.59     30
+  moge3  r3_vulkan_ALLON          Vulkan0        46.52      46.95     30
+  moge3  r3_vulkan_F16N_NOACC32   Vulkan0        43.01      43.65     30
+  moge3  r3_vulkan_OFF            Vulkan0        47.64      48.21     30
+  moge2  r1_cuda_ALLON            CUDA0          33.54      34.20     30
+  moge2  r1_vulkan_ALLON          Vulkan0        40.51      41.01     30
+  moge2  r1_vulkan_F16N_NOACC32   Vulkan0        37.51      37.58     30
+  moge2  r1_vulkan_OFF            Vulkan0        41.62      42.14     30
+  moge2  r2_cuda_ALLON            CUDA0          33.58      34.20     30
+  moge2  r2_vulkan_ALLON          Vulkan0        40.45      40.97     30
+  moge2  r2_vulkan_F16N_NOACC32   Vulkan0        37.53      37.59     30
+  moge2  r2_vulkan_OFF            Vulkan0        41.84      42.13     30
+  moge2  r3_cuda_ALLON            CUDA0          33.56      34.25     30
+  moge2  r3_vulkan_ALLON          Vulkan0        40.53      41.02     30
+  moge2  r3_vulkan_F16N_NOACC32   Vulkan0        37.59      37.66     30
+  moge2  r3_vulkan_OFF            Vulkan0        41.67      42.12     30
+
+# min over the 3 rounds
+  moge3  OFF    47.64   F16N_NOACC32    43.01   ALLON    46.49   CUDA    39.11
+         ALLON vs OFF 1.025x    ALLON vs CUDA 1.189x    F16N_NOACC32 vs OFF 1.108x
+         per-round OFF          47.67, 47.73, 47.64
+         per-round F16N_NOACC32 43.31, 43.53, 43.01
+         per-round ALLON        46.50, 46.49, 46.52
+  moge2  OFF    41.62   F16N_NOACC32    37.51   ALLON    40.45   CUDA    33.54
+         ALLON vs OFF 1.029x    ALLON vs CUDA 1.206x    F16N_NOACC32 vs OFF 1.110x
+         per-round OFF          41.62, 41.84, 41.67
+         per-round F16N_NOACC32 37.51, 37.53, 37.59
+         per-round ALLON        40.51, 40.45, 40.53

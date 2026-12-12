@@ -1,0 +1,81 @@
+################ ROUND 1 ################
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[A/B] MUL_MAT encoder linears: F32 weights (what CPU runs) vs q8_0
+    src0{k,m}x src1{k,n}  cnt     f32 ms    q8_0 ms    f32 GF     q8 GF    q8/f32
+    qkv/proj 1024x1024     96      3.13ms      3.57ms    916.6    804.2     1.14x
+    fc1 4096->1024         24     13.87ms     11.01ms    828.6   1043.6     0.79x
+    fc2 1024->4096         24     12.58ms     10.90ms    913.5   1053.9     0.87x
+    neck 1024x1369          4      3.86ms      2.58ms    744.5   1114.4     0.67x
+    weighted by the real node counts (96/24/24/4):
+      F32 weights      951.16 ms   <- what the CPU backend runs today
+      q8_0 weights     879.30 ms   (0.92x)
+
+[C] IM2COL 3x3 ConvStack shapes, F32 dst (what CPU runs)
+    shape               cnt     min ms       GB/s
+    lvl0 592              4     33.15ms      24.4
+    lvl1 296             14      8.47ms      23.8
+    lvl2 148             14      3.43ms      29.4
+    lvl3  74             14      1.61ms      31.4
+    weighted (4/14/14/14):    321.74 ms
+
+[D] SGEMM roofline probe (far larger than L2, so A is readable against it)
+    4096^3                157.13 ms  =>    874.7 GFLOP/s
+    8192x8192x2048        322.15 ms  =>    853.3 GFLOP/s
+################ ROUND 2 ################
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[A/B] MUL_MAT encoder linears: F32 weights (what CPU runs) vs q8_0
+    src0{k,m}x src1{k,n}  cnt     f32 ms    q8_0 ms    f32 GF     q8 GF    q8/f32
+    qkv/proj 1024x1024     96      3.12ms      2.61ms    921.5   1100.4     0.84x
+    fc1 4096->1024         24     13.59ms     11.25ms    846.0   1021.5     0.83x
+    fc2 1024->4096         24     12.54ms     10.70ms    916.4   1074.5     0.85x
+    neck 1024x1369          4      4.08ms      2.68ms    704.5   1069.4     0.66x
+    weighted by the real node counts (96/24/24/4):
+      F32 weights      942.62 ms   <- what the CPU backend runs today
+      q8_0 weights     788.11 ms   (0.84x)
+
+[C] IM2COL 3x3 ConvStack shapes, F32 dst (what CPU runs)
+    shape               cnt     min ms       GB/s
+    lvl0 592              4     29.85ms      27.0
+    lvl1 296             14      8.11ms      24.9
+    lvl2 148             14      4.23ms      23.8
+    lvl3  74             14      2.30ms      21.9
+    weighted (4/14/14/14):    324.54 ms
+
+[D] SGEMM roofline probe (far larger than L2, so A is readable against it)
+    4096^3                157.56 ms  =>    872.3 GFLOP/s
+    8192x8192x2048        321.77 ms  =>    854.3 GFLOP/s
+################ ROUND 3 ################
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[A/B] MUL_MAT encoder linears: F32 weights (what CPU runs) vs q8_0
+    src0{k,m}x src1{k,n}  cnt     f32 ms    q8_0 ms    f32 GF     q8 GF    q8/f32
+    qkv/proj 1024x1024     96      3.07ms      2.60ms    937.0   1103.9     0.85x
+    fc1 4096->1024         24     13.73ms     10.83ms    837.3   1061.0     0.79x
+    fc2 1024->4096         24     12.51ms     10.74ms    918.6   1070.4     0.86x
+    neck 1024x1369          4      3.98ms      2.56ms    720.6   1119.8     0.64x
+    weighted by the real node counts (96/24/24/4):
+      F32 weights      939.98 ms   <- what the CPU backend runs today
+      q8_0 weights     777.75 ms   (0.83x)
+
+[C] IM2COL 3x3 ConvStack shapes, F32 dst (what CPU runs)
+    shape               cnt     min ms       GB/s
+    lvl0 592              4     29.67ms      27.2
+    lvl1 296             14      7.05ms      28.7
+    lvl2 148             14      3.55ms      28.4
+    lvl3  74             14      1.37ms      36.8
+    weighted (4/14/14/14):    286.18 ms
+
+[D] SGEMM roofline probe (far larger than L2, so A is readable against it)
+    4096^3                157.50 ms  =>    872.6 GFLOP/s
+    8192x8192x2048        321.94 ms  =>    853.8 GFLOP/s

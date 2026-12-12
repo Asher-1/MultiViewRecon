@@ -1,0 +1,20 @@
+# same-load INTERLEAVED torch CUDA vs cpp CUDA vs cpp Vulkan — 2026-12-10b, min-of-N per round, same binary, alternating
+# label                      backend     min ms    p50 ms  reps
+  moge2_r1_cuda              CUDA0        33.56     34.43  30.0
+  moge2_r1_torch             torch        50.64     52.27  None
+  moge2_r1_vulkan            Vulkan0      40.63     41.20  30.0
+  moge2_r2_cuda              CUDA0        33.85     34.43  30.0
+  moge2_r2_torch             torch        49.48     52.15  None
+  moge2_r2_vulkan            Vulkan0      40.67     41.10  30.0
+  moge2_r3_cuda              CUDA0        33.66     34.40  30.0
+  moge2_r3_torch             torch        50.02     51.94  None
+  moge2_r3_vulkan            Vulkan0      40.64     41.18  30.0
+  moge3_r1_cuda              CUDA0        39.28     39.88  30.0
+  moge3_r1_torch             torch        54.40     55.34  None
+  moge3_r1_vulkan            Vulkan0      46.71     47.23  30.0
+  moge3_r2_cuda              CUDA0        39.31     39.87  30.0
+  moge3_r2_torch             torch        54.53     55.27  None
+  moge3_r2_vulkan            Vulkan0      46.70     47.04  30.0
+  moge3_r3_cuda              CUDA0        39.37     39.92  30.0
+  moge3_r3_torch             torch        52.93     55.33  None
+  moge3_r3_vulkan            Vulkan0      46.64     47.17  30.0

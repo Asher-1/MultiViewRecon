@@ -1,0 +1,57 @@
+FINAL-binary end-to-end latency, THREE BACKENDS, ONE SESSION (2026-12-12)
+binaries: build-{cpu,cuda,vulkan}/bin/vggt-cli, all linked 2026-12-12 14:07
+           (the rebuild after ggml patch 0013 landed)
+protocol : bench_latency.py --repeats 30 --warmup 5, one process per
+           (model, backend, quant), frames /tmp/frames518_s1.bin (S=1, 518x518)
+stat     : min over the 30 per-iteration times, then min over the 2 rounds;
+           the per-round p50 is printed as the spread
+
+1. Per (model, backend, quant)
+
+   | model | backend | quant | r1 min | r1 p50 | r2 min | r2 p50 | MIN |
+   |-------|---------|-------|--------|--------|--------|--------|-----|
+   | moge2 | CPU | f16 | 2317.58 | 2337.55 | 2269.80 | 2288.37 | **2269.80** |
+   | moge2 | CPU | q8_0 | 2278.06 | 2328.18 | 2161.09 | 2191.93 | **2161.09** |
+   | moge2 | CUDA0 | f16 | 40.41 | 42.35 | 37.40 | 39.40 | **37.40** |
+   | moge2 | CUDA0 | q8_0 | 35.80 | 38.98 | 34.93 | 36.50 | **34.93** |
+   | moge2 | Vulkan0 | f16 | 53.10 | 55.92 | 46.61 | 49.02 | **46.61** |
+   | moge2 | Vulkan0 | q8_0 | 50.70 | 54.50 | 46.20 | 48.96 | **46.20** |
+   | moge3 | CPU | f16 | 2573.21 | 2590.08 | 2514.32 | 2537.95 | **2514.32** |
+   | moge3 | CPU | q8_0 | 2566.22 | 2594.14 | 2526.58 | 2562.91 | **2526.58** |
+   | moge3 | CUDA0 | f16 | 46.79 | 49.15 | 45.68 | 48.47 | **45.68** |
+   | moge3 | CUDA0 | q8_0 | 42.01 | 45.20 | 41.63 | 44.05 | **41.63** |
+   | moge3 | Vulkan0 | f16 | 58.88 | 62.62 | 54.47 | 57.88 | **54.47** |
+   | moge3 | Vulkan0 | q8_0 | 57.27 | 60.53 | 53.99 | 55.99 | **53.99** |
+
+2. Vulkan / CUDA on the SAME binaries and the SAME session (min-of-30 x 2)
+
+   | model | quant | CUDA ms | Vulkan ms | Vulkan/CUDA |
+   |-------|-------|---------|-----------|-------------|
+   | moge3 | f16 | 45.68 | 54.47 | **1.192x** |
+   | moge3 | q8_0 | 41.63 | 53.99 | **1.297x** |
+   | moge2 | f16 | 37.40 | 46.61 | **1.246x** |
+   | moge2 | q8_0 | 34.93 | 46.20 | **1.323x** |
+
+3. patch 0013 delta: vk0011 final binaries -> vk0013 final binaries
+   (patch 0013 is CPU-only; CUDA / Vulkan must not move)
+
+   | model | backend | quant | vk0011 ms | vk0013 ms | delta | ratio |
+   |-------|---------|-------|-----------|-----------|-------|-------|
+   | moge3 | CPU | f16 | 2472.42 | 2514.32 | +41.90 | **0.9833x** |
+   | moge3 | CPU | q8_0 | 2489.10 | 2526.58 | +37.48 | **0.9852x** |
+   | moge3 | CUDA0 | f16 | 39.23 | 45.68 | +6.45 | **0.8588x** |
+   | moge3 | CUDA0 | q8_0 | 36.74 | 41.63 | +4.89 | **0.8825x** |
+   | moge3 | Vulkan0 | f16 | 46.63 | 54.47 | +7.84 | **0.8561x** |
+   | moge3 | Vulkan0 | q8_0 | 45.71 | 53.99 | +8.28 | **0.8466x** |
+   | moge2 | CPU | f16 | 2237.64 | 2269.80 | +32.16 | **0.9858x** |
+   | moge2 | CPU | q8_0 | 2213.81 | 2161.09 | -52.72 | **1.0244x** |
+   | moge2 | CUDA0 | f16 | 34.05 | 37.40 | +3.35 | **0.9104x** |
+   | moge2 | CUDA0 | q8_0 | 31.44 | 34.93 | +3.49 | **0.9001x** |
+   | moge2 | Vulkan0 | f16 | 40.45 | 46.61 | +6.16 | **0.8678x** |
+   | moge2 | Vulkan0 | q8_0 | 39.45 | 46.20 | +6.75 | **0.8539x** |
+
+NOTE: the official torch CPU arm is NOT re-run here. The two-sided
+      torch-vs-cpp comparison stays cpu_matched3_torch_A_D_2026-12-11.txt
+      (matched protocol, one session, three arms); this file only re-anchors
+      the cpp side on the patch-0013 binaries. The same-binary A/B that
+      isolates the patch is cpu_convt_e2e_2arm_2026-12-12.txt.

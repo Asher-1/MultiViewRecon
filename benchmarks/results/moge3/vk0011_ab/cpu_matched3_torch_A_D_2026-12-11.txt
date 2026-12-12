@@ -1,0 +1,39 @@
+# label                side       min_ms     p50_ms   reps
+  moge2_r1_A           cpp       2222.09    2239.82     10
+  moge2_r1_D           cpp       2298.12    2312.36     10
+  moge2_r1_T           torch     1588.58    1652.55     10
+  moge2_r2_A           cpp       2206.29    2232.87     10
+  moge2_r2_D           cpp       2292.30    2300.65     10
+  moge2_r2_T           torch     1595.87    1630.09     10
+  moge2_r3_A           cpp       2246.31    2296.91     10
+  moge2_r3_D           cpp       2283.82    2304.44     10
+  moge2_r3_T           torch     1583.15    1610.02     10
+  moge3_r1_A           cpp       2580.76    2595.95     10
+  moge3_r1_D           cpp       2702.58    2712.80     10
+  moge3_r1_T           torch     1778.20    1823.60     10
+  moge3_r2_A           cpp       2564.15    2577.57     10
+  moge3_r2_D           cpp       2695.56    2771.19     10
+  moge3_r2_T           torch     1750.94    1805.80     10
+  moge3_r3_A           cpp       2555.22    2576.29     10
+  moge3_r3_D           cpp       2689.35    2704.61     10
+  moge3_r3_T           torch     1764.76    1809.55     10
+
+# moge2  (min over 3 rounds, each round min-of-N with MATCHED N)
+   torch        1583.15 ms   per-round 1588.58, 1595.87, 1583.15
+   cpp A        2206.29 ms   per-round 2222.09, 2206.29, 2246.31
+   cpp D        2283.82 ms   per-round 2298.12, 2292.30, 2283.82
+   ratio vs torch:  A (shipped) 0.718x    D (pre-round) 0.693x
+   A vs D (same session)          1.0351x   (+77.53 ms)
+   per-round paired D-A           76.03, 86.01, 37.51 ms
+   per-round paired D/A           1.0342x, 1.0390x, 1.0167x
+
+# moge3  (min over 3 rounds, each round min-of-N with MATCHED N)
+   torch        1750.94 ms   per-round 1778.20, 1750.94, 1764.76
+   cpp A        2555.22 ms   per-round 2580.76, 2564.15, 2555.22
+   cpp D        2689.35 ms   per-round 2702.58, 2695.56, 2689.35
+   ratio vs torch:  A (shipped) 0.685x    D (pre-round) 0.651x
+   A vs D (same session)          1.0525x   (+134.13 ms)
+   per-round paired D-A           121.82, 131.41, 134.13 ms
+   per-round paired D/A           1.0472x, 1.0512x, 1.0525x
+
+raw: /tmp/vk0011_cpu_matched3

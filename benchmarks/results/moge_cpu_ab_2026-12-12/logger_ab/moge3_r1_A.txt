@@ -1,0 +1,43 @@
+# CPU per-node logger aggregation
+# log      : /tmp/cpu_logger_ab/moge3_r1_A.log
+# dot      : /tmp/cpu_logger_ab/moge3.dot
+# blocks   : 8 total, 6 steady (warmup 2); steady totals ms = 2365.14, 2366.69, 2388.30, 2403.65, 2358.91, 2451.45
+# reported : FASTEST steady block, 1052 nodes, 2358.91 ms
+# CLI --timing inference p50 = 2368.05 ms, min = 2360.25 ms (the logger's block total excludes input upload / readback)
+# conv-path MUL_MAT nodes: 74
+
+| family                   |  nodes |    ggml ms |
+|--------------------------|--------|------------|
+| linears                  |    147 |     940.80 |
+| conv family              |    148 |     801.45 |
+| FLASH_ATTN_EXT           |     24 |     215.88 |
+| ADD                      |    368 |     140.97 |
+| UNARY                    |     56 |     104.91 |
+| CONV_TRANSPOSE_2D        |     12 |      51.15 |
+| PAD                      |     46 |      32.63 |
+| UPSCALE                  |      7 |      31.48 |
+| MUL                      |    100 |      15.87 |
+| CONT                     |     87 |      12.05 |
+| NORM                     |     52 |       9.89 |
+| CONCAT                   |      2 |       1.07 |
+| SUB                      |      1 |       0.51 |
+| REPEAT                   |      1 |       0.13 |
+| DIV                      |      1 |       0.12 |
+| TOTAL                    |   1052 |    2358.91 |
+
+# per-op (all ops, for the family mapping audit)
+  MUL_MAT                     221    1401.72
+  IM2COL                       74     340.53
+  FLASH_ATTN_EXT               24     215.88
+  ADD                         368     140.97
+  UNARY                        56     104.91
+  CONV_TRANSPOSE_2D            12      51.15
+  PAD                          46      32.63
+  UPSCALE                       7      31.48
+  MUL                         100      15.87
+  CONT                         87      12.05
+  NORM                         52       9.89
+  CONCAT                        2       1.07
+  SUB                           1       0.51
+  REPEAT                        1       0.13
+  DIV                           1       0.12

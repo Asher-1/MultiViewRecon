@@ -1,0 +1,14 @@
+# moge2 3-arm A/B (OFF / F16N_NOACC32 / ALLON) + CUDA cross-check — 2026-12-10b, min-of-N per round, same binary, alternating
+# label                      backend     min ms    p50 ms  reps
+  r1_cuda_ALLON              CUDA0        33.51     34.20  30.0
+  r1_vulkan_ALLON            Vulkan0      40.47     40.97  30.0
+  r1_vulkan_F16N_NOACC32     Vulkan0      37.49     37.56  30.0
+  r1_vulkan_OFF              Vulkan0      41.65     42.18  30.0
+  r2_cuda_ALLON              CUDA0        33.49     34.15  30.0
+  r2_vulkan_ALLON            Vulkan0      40.52     41.00  30.0
+  r2_vulkan_F16N_NOACC32     Vulkan0      37.49     37.60  30.0
+  r2_vulkan_OFF              Vulkan0      41.72     42.14  30.0
+  r3_cuda_ALLON              CUDA0        33.52     34.13  30.0
+  r3_vulkan_ALLON            Vulkan0      40.56     41.07  30.0
+  r3_vulkan_F16N_NOACC32     Vulkan0      37.59     37.65  30.0
+  r3_vulkan_OFF              Vulkan0      41.78     42.17  30.0

@@ -1,0 +1,27 @@
+BACKEND OPTIONS: production (BackendOptions::vk_coopmat2=false -> GGML_VK_DISABLE_COOPMAT2=1 -> KHR_coopmat)
+device line (stderr, from ggml_vulkan init): matrix cores should read KHR_coopmat
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 24077 MiB):
+  Device 0: NVIDIA GeForce RTX 4090, compute capability 8.9, VMM: yes, VRAM: 24077 MiB
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+backend: Vulkan0
+
+[P] L2 residency sweep: ADD {1024,1370}+{1024,1370}, 16.8 MB/op
+    4090 L2 = 72 MB, DRAM peak 1.008 TB/s; 16.8 MB/op x n_rep = working set
+    un-flushed (run_per_op) and L2-flushed (run_flushed) side by side
+     n_rep      ws MB    vk ms/op    cu ms/op   vk GB/s   cu GB/s |    vk fl ms    cu fl ms   vk GB/s   cu GB/s
+         1       16.1     0.0320ms     0.0078ms       526      2152 |     0.0602ms     0.0244ms       280       689
+         2       32.1     0.0165ms     0.0063ms      1021      2679 |     0.0305ms     0.0222ms       552       757
+         4       64.2     0.0086ms     0.0055ms      1947      3074 |     0.0235ms     0.0213ms       717       789
+         8      128.4     0.0224ms     0.0193ms       751       873 |     0.0224ms     0.0204ms       752       827
+        16      256.9     0.0206ms     0.0190ms       816       886 |     0.0215ms     0.0196ms       784       860
+        32      513.8     0.0201ms     0.0189ms       838       891 |     0.0203ms     0.0192ms       829       875
+        64     1027.5     0.0201ms     0.0188ms       839       893 |     0.0203ms     0.0190ms       830       885

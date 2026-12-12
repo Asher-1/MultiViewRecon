@@ -1,0 +1,16 @@
+
+=== moge2 f16, 518x518 S=1 ===
+  torch-CUDA    min=  49.51 ms  p50/round=[52.28, 52.33, 52.36]  spread=3.51%  [r1:51.25  r2:51.14  r3:49.51]  n=30
+  cpp-CUDA      min=  33.34 ms  p50/round=[34.04, 34.05, 34.05]  spread=0.39%  [r1:33.43  r2:33.47  r3:33.34]  n=30
+  cpp-Vulkan    min=  40.64 ms  p50/round=[41.29, 41.33, 41.26]  spread=0.39%  [r1:40.64  r2:40.80  r3:40.68]  n=30
+  --- speedup vs the official pytorch-CUDA arm (higher = faster) ---
+  cpp-CUDA        33.34 ms  = 1.4850x  AHEAD
+  cpp-Vulkan      40.64 ms  = 1.2183x  AHEAD
+
+=== moge3 f16, 518x518 S=1 ===
+  torch-CUDA    min=  53.13 ms  p50/round=[55.52, 55.61, 55.8]  spread=1.68%  [r1:54.02  r2:53.96  r3:53.13]  n=30
+  cpp-CUDA      min=  38.81 ms  p50/round=[39.41, 39.13, 39.5]  spread=0.31%  [r1:38.93  r2:38.81  r3:38.82]  n=30
+  cpp-Vulkan    min=  46.61 ms  p50/round=[47.4, 47.37, 47.27]  spread=0.19%  [r1:46.69  r2:46.61  r3:46.70]  n=30
+  --- speedup vs the official pytorch-CUDA arm (higher = faster) ---
+  cpp-CUDA        38.81 ms  = 1.3690x  AHEAD
+  cpp-Vulkan      46.61 ms  = 1.1399x  AHEAD

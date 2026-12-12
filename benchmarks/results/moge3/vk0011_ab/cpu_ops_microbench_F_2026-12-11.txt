@@ -1,0 +1,18 @@
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[F] ggml_pad_ext_replicate on the CPU backend (patch 0011)
+    SAME-PROCESS arms, alternating inside one loop:
+      chain   = the builder's old CPU fallback (4 cont + 4 concat)
+      pad     = ggml_pad_ext_replicate, row-copy path (shipped)
+      generic = same op, MAPGGML_NO_CPU_PAD_REPLICATE=1 (clamped loop)
+    src {W,H,C}       cnt   chain ms     pad ms     gen ms chain/pad     bytes
+     592x592x64          4     16.65ms      3.91ms      4.58ms     4.26x     IDENT
+     296x296x64         14      2.29ms      0.16ms      0.70ms    14.36x     IDENT
+     148x148x128        14      0.54ms      0.08ms      0.36ms     6.52x     IDENT
+     74x74x256          14      0.33ms      0.07ms      0.23ms     5.10x     IDENT
+     weighted (4/14/14/14): chain    110.84 ms  pad     19.94 ms  generic     36.43 ms
+     chain/pad 5.56x   generic/pad 1.83x
+     dst bytes chain vs pad vs generic, all 4 shapes: IDENTICAL

@@ -1,0 +1,17 @@
+round 1  ALL-OFF      min   51.34  p50   54.14  [Vulkan0]
+round 1  +F16IM       min   45.03  p50   47.20  [Vulkan0]
+round 1  +F16IM+PAD   min   41.27  p50   44.04  [Vulkan0]
+round 1  ALL-ON       min   40.30  p50   42.75  [Vulkan0]
+round 2  ALL-OFF      min   50.82  p50   53.64  [Vulkan0]
+round 2  +F16IM       min   45.29  p50   47.02  [Vulkan0]
+round 2  +F16IM+PAD   min   41.15  p50   43.29  [Vulkan0]
+round 2  ALL-ON       min   39.96  p50   41.93  [Vulkan0]
+round 3  ALL-OFF      min   50.88  p50   53.59  [Vulkan0]
+round 3  +F16IM       min   44.62  p50   46.97  [Vulkan0]
+round 3  +F16IM+PAD   min   41.17  p50   43.86  [Vulkan0]
+round 3  ALL-ON       min   39.89  p50   42.96  [Vulkan0]
+
+ALL-OFF      best-min   50.82 ms  rounds ['51.34', '50.82', '50.88']  vs ALL-OFF 1.000x
++F16IM       best-min   44.62 ms  rounds ['45.03', '45.29', '44.62']  vs ALL-OFF 1.139x
++F16IM+PAD   best-min   41.15 ms  rounds ['41.27', '41.15', '41.17']  vs ALL-OFF 1.235x
+ALL-ON       best-min   39.89 ms  rounds ['40.30', '39.96', '39.89']  vs ALL-OFF 1.274x

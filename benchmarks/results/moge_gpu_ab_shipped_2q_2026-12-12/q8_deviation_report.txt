@@ -1,0 +1,53 @@
+# q8_0 promotion deviation — measured, not restated
+# session : moge_gpu_ab_shipped_2q_2026-12-12 (rounds r1, r2, r3)
+# statistic: min-of-30 per round, then min over rounds
+# old promote: one FILE per backend = the round holding the f16 minimum
+
+== moge2 CUDA0  (latency_moge2_518x518x1_CUDA0.json)
+   r1: f16 33.280 ms (n=30)   q8_0 31.350 ms (n=30)
+   r2: f16 33.260 ms (n=30)   q8_0 31.130 ms (n=30)
+   r3: f16 33.260 ms (n=30)   q8_0 31.290 ms (n=30)
+   f16-best round = r2   q8_0-best round = r2
+   promoted q8_0 (old script) = 31.130 ms
+   session q8_0 minimum       = 31.130 ms
+   deviation                  = +0.0000%
+   worst case possible in this session (q8_0 round spread) = 0.7067%
+
+== moge2 Vulkan0  (latency_moge2_518x518x1_Vulkan0.json)
+   r1: f16 40.820 ms (n=30)   q8_0 39.620 ms (n=30)
+   r2: f16 40.760 ms (n=30)   q8_0 39.700 ms (n=30)
+   r3: f16 40.700 ms (n=30)   q8_0 39.750 ms (n=30)
+   f16-best round = r3   q8_0-best round = r1
+   promoted q8_0 (old script) = 39.750 ms
+   session q8_0 minimum       = 39.620 ms
+   deviation                  = +0.3281%
+   worst case possible in this session (q8_0 round spread) = 0.3281%
+
+== moge3 CUDA0  (latency_moge3_518x518x1_CUDA0.json)
+   r1: f16 38.880 ms (n=30)   q8_0 36.690 ms (n=30)
+   r2: f16 38.940 ms (n=30)   q8_0 36.540 ms (n=30)
+   r3: f16 38.810 ms (n=30)   q8_0 36.860 ms (n=30)
+   f16-best round = r3   q8_0-best round = r2
+   promoted q8_0 (old script) = 36.860 ms
+   session q8_0 minimum       = 36.540 ms
+   deviation                  = +0.8758%
+   worst case possible in this session (q8_0 round spread) = 0.8758%
+
+== moge3 Vulkan0  (latency_moge3_518x518x1_Vulkan0.json)
+   r1: f16 46.660 ms (n=30)   q8_0 45.730 ms (n=30)
+   r2: f16 46.730 ms (n=30)   q8_0 45.750 ms (n=30)
+   r3: f16 46.630 ms (n=30)   q8_0 45.540 ms (n=30)
+   f16-best round = r3   q8_0-best round = r3
+   promoted q8_0 (old script) = 45.540 ms
+   session q8_0 minimum       = 45.540 ms
+   deviation                  = +0.0000%
+   worst case possible in this session (q8_0 round spread) = 0.4611%
+
+# measured maximum deviation over the 4 cells : +0.8758%
+# largest in-session bound (q8_0 round spread): 0.8758%
+#
+# verdict on the §22.9 wording 'up to 0.9%': the bound HOLDS for this
+# session (measured max 0.8758% < 0.9%), but it is not a constant —
+# it equals the q8_0 inter-round spread of whatever session is promoted,
+# and a cell whose f16 and q8_0 minima sit in the same round deviates by
+# exactly 0.

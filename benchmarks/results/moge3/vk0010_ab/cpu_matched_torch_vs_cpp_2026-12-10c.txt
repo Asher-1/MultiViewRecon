@@ -1,0 +1,25 @@
+# MATCHED-protocol CPU comparison — official torch CPU vs cpp CPU (f16 GGUF)
+# 2026-12-10c, FINAL binaries. warmup 5 / repeats 10 on BOTH sides, and the
+# two arms ALTERNATE inside one loop (run_cpu_matched.sh).
+# label                  side           min_ms     p50_ms   reps
+  moge2_r1_cpp           cpp-CPU       2387.12    2403.40     10
+  moge2_r1_torch         torch-CPU     1560.13    1588.56     10
+  moge2_r2_cpp           cpp-CPU       2306.78    2314.22     10
+  moge2_r2_torch         torch-CPU     1545.65    1599.42     10
+  moge2_r3_cpp           cpp-CPU       2306.84    2327.35     10
+  moge2_r3_torch         torch-CPU     1544.55    1591.46     10
+  moge3_r1_cpp           cpp-CPU       2586.50    2597.44     10
+  moge3_r1_torch         torch-CPU     1732.84    1762.00     10
+  moge3_r2_cpp           cpp-CPU       2596.98    2602.66     10
+  moge3_r2_torch         torch-CPU     1713.78    1780.50     10
+  moge3_r3_cpp           cpp-CPU       2588.66    2611.33     10
+  moge3_r3_torch         torch-CPU     1731.21    1769.15     10
+
+# min over the rounds (each round is itself min-of-N with MATCHED N)
+  moge2  torch   1544.55 ms   cpp   2306.78 ms   ratio 0.670x
+         per-round torch 1560.13, 1545.65, 1544.55
+         per-round cpp   2387.12, 2306.78, 2306.84
+  moge3  torch   1713.78 ms   cpp   2586.50 ms   ratio 0.663x
+         per-round torch 1732.84, 1713.78, 1731.21
+         per-round cpp   2586.50, 2596.98, 2588.66
+raw: /tmp/vk0010_cpu_matched

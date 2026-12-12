@@ -89,50 +89,50 @@ Per-benchmark worst |delta|:
 | iBims-1 | 17 | 0.01551 | fov_x / mae |
 | mean | 17 | 0.02693 | fov_x / deviation |
 
-## Gate matrix (`gate_matrix_moge3_2026-12-08.txt`)
+## Gate matrix (`gate_matrix_moge3_2026-12-12_0270.txt`)
 
 Thresholds are calibrated to moge3's OWN noise floor (worst measured cell x1.5), not inherited from moge2 — see the Vulkan note below.
 
 | quant | backend | local_points med_rel | depth med_rel | mask disagree | scale rel | normal med_rel |
 | --- | --- | --- | --- | --- | --- | --- |
-| f16 | cpu | 0.000330 / 0.0105 | 0.000350 / 0.0095 | 0.000019 / 0.0005 | 0.000235 / 0.0095 | 0.000040 / 0.0015 |
-| f16 | cuda | 0.001030 / 0.0105 | 0.001560 / 0.0095 | 0.000112 / 0.0005 | 0.001005 / 0.0095 | 0.000180 / 0.0015 |
-| f16 | vulkan | 0.006830 / 0.0105 | 0.006130 / 0.0095 | 0.000272 / 0.0005 | 0.006113 / 0.0095 | 0.000730 / 0.0015 |
-| q8_0 | cpu | 0.006400 / 0.01 | 0.007460 / 0.0115 | 0.000347 / 0.0013 | 0.002130 / 0.008 | 0.000940 / 0.003 |
-| q8_0 | cuda | 0.002940 / 0.01 | 0.003400 / 0.0115 | 0.000801 / 0.0013 | 0.005273 / 0.008 | 0.001500 / 0.003 |
-| q8_0 | vulkan | 0.002630 / 0.01 | 0.004030 / 0.0115 | 0.000641 / 0.0013 | 0.001315 / 0.008 | 0.001290 / 0.003 |
+| f16 | cpu | 0.000330 / 0.0017 | 0.000350 / 0.0021 | 0.000019 / 0.00017 | 0.000235 / 0.0019 | 0.000040 / 0.00032 |
+| f16 | cuda | 0.001130 / 0.0017 | 0.001370 / 0.0021 | 0.000060 / 0.00017 | 0.000375 / 0.0019 | 0.000160 / 0.00032 |
+| f16 | vulkan | 0.000440 / 0.0017 | 0.000390 / 0.0021 | 0.000142 / 0.00017 | 0.001221 / 0.0019 | 0.000260 / 0.00032 |
+| q8_0 | cpu | 0.006400 / 0.0096 | 0.007460 / 0.0112 | 0.000347 / 0.0009 | 0.002130 / 0.0067 | 0.000940 / 0.002 |
+| q8_0 | cuda | 0.002830 / 0.0096 | 0.002920 / 0.0112 | 0.000578 / 0.0009 | 0.004415 / 0.0067 | 0.001340 / 0.002 |
+| q8_0 | vulkan | 0.002490 / 0.0096 | 0.002680 / 0.0112 | 0.000581 / 0.0009 | 0.002857 / 0.0067 | 0.001340 / 0.002 |
 
 Cells read `measured / threshold`, both taken from the gate log's own output; every cell is PASS.
 
 ## Latency (same session, 518x518 S=1)
 
-CUDA/Vulkan warmup 3 / repeats 10, CPU warmup 1 / repeats 3 — the repo-wide convention. Only ratios measured in the SAME session are meaningful; absolute milliseconds are not comparable across sessions.
+The `moge3` rows come from the 2026-12-12 shipped-binary (ggml 0.27.0) sessions: warmup 5 / repeats 30 on every arm, torch and cpp alternating inside each round. Only ratios measured in the SAME session are meaningful; absolute milliseconds are not comparable across sessions.
 
-The `moge2` rows are same-session controls from `benchmarks/results/moge3/ab/` (see its README), NOT moge2's shipped numbers — they exist so the moge2-vs-moge3 delta here is like-for-like.
+The `moge2` rows are same-session controls from `benchmarks/results/moge3/ab/` (see its README), NOT moge2's shipped numbers and NOT from the 2026-12-12 session — they exist so the moge2-vs-moge3 delta here is like-for-like.
 
 | model | backend | quant | p50 ms |
 | --- | --- | --- | --- |
-| moge3 | CPU | f16 | 2630.4 |
-| moge3 | CPU | q8_0 | 2627.2 |
-| moge3 | CUDA | f16 | 38.0 |
-| moge3 | CUDA | q8_0 | 35.4 |
-| moge3 | Vulkan | f16 | 89.5 |
-| moge3 | Vulkan | q8_0 | 88.2 |
+| moge3 | CPU | f16 | 2327.5 |
+| moge3 | CPU | q8_0 | 2309.7 |
+| moge3 | CUDA | f16 | 39.3 |
+| moge3 | CUDA | q8_0 | 37.2 |
+| moge3 | Vulkan | f16 | 47.2 |
+| moge3 | Vulkan | q8_0 | 46.1 |
 | moge2 | CPU | f16 | 2292.8 |
 | moge2 | CPU | q8_0 | 2287.3 |
 | moge2 | CUDA | f16 | 32.7 |
 | moge2 | CUDA | q8_0 | 30.1 |
 | moge2 | Vulkan | f16 | 74.9 |
 | moge2 | Vulkan | q8_0 | 74.5 |
-| moge3 torch fp32 CPU | 330.9M params | fp32 | 2348.41 |
-| moge3 torch fp32 CUDA | 330.9M params | fp32 | 39.95 |
+| moge3 torch fp32 CPU | 330.9M params | fp32 | 1729.29 |
+| moge3 torch fp32 CUDA | 330.9M params | fp32 | 55.34 |
 
 Speedup vs the same model + same backend torch arm (higher is faster):
 
 | model | backend | f16 | q8_0 |
 | --- | --- | --- | --- |
-| moge3 | CPU | 0.89x | 0.89x |
-| moge3 | CUDA | 1.05x | 1.13x |
+| moge3 | CPU | 0.74x | 0.75x |
+| moge3 | CUDA | 1.41x | 1.49x |
 
 No ratio for: moge2/CPU, moge2/CUDA, moge2/Vulkan, moge3/Vulkan (no persisted torch arm for that model+backend).
 
@@ -141,9 +141,10 @@ No ratio for: moge2/CPU, moge2/CUDA, moge2/Vulkan, moge3/Vulkan (no persisted to
 ### `recon_comparison.md`
 
 
-- image: `data/eval/NYUv2/00000/image.jpg`
+- image: `/home/asher/develop/code/dl/MultiViewRecon/data/eval/NYUv2/00000/image.jpg`
 - geometry: square 518x518 (S=1)
 - cli: `/home/asher/develop/code/dl/MultiViewRecon/build-cuda/bin/vggt-cli`
+- cli (vulkan arm): `/home/asher/develop/code/dl/MultiViewRecon/build-vulkan/bin/vggt-cli`
 - torch: official `moge.model.v3.MoGeModel` (fp32, apply_mask=False, refine_steps=0)
 - cpp: `vggt-cli` (`src/vggt_graph.cpp::MoGe3Impl`)
 - all deltas are vs the torch reference
@@ -153,15 +154,18 @@ No ratio for: moge2/CPU, moge2/CUDA, moge2/Vulkan, moge3/Vulkan (no persisted to
 | run | depth med_rel | points med_rel | mask disagree | fx | fx rel | mask px | normal med_rel | normal cos |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | torch | 0.00000 | 0.00000 | 0.000000 | 0.85554 | 0.00000 | 268324 | 0.00000 | 1.000000 |
-| f16 | 0.00005 | 0.00007 | 0.000000 | 0.85548 | 0.00008 | 268324 | 0.00044 | 1.000000 |
-| q8_0 | 0.00042 | 0.00032 | 0.000000 | 0.85506 | 0.00057 | 268324 | 0.00219 | 0.999995 |
+| f16 | 0.00017 | 0.00010 | 0.000000 | 0.85535 | 0.00022 | 268324 | 0.00041 | 1.000000 |
+| f16 (vulkan) | 0.00019 | 0.00018 | 0.000000 | 0.85555 | 0.00001 | 268324 | 0.00048 | 1.000000 |
+| q8_0 | 0.00029 | 0.00023 | 0.000000 | 0.85544 | 0.00013 | 268324 | 0.00216 | 0.999994 |
+| q8_0 (vulkan) | 0.00231 | 0.00141 | 0.000000 | 0.85463 | 0.00106 | 268324 | 0.00212 | 0.999998 |
 
 ### `recon_comparison_eth3d_2048x1365.md`
 
 
-- image: `data/eval/ETH3D/courtyard/DSC_0286/image.jpg`
+- image: `/home/asher/develop/code/dl/MultiViewRecon/data/eval/ETH3D/courtyard/DSC_0286/image.jpg`
 - geometry: native 1365x2048, official grid 49x73 (num_tokens=3600) -> encoder 686x1022, --out-size 1365 2048
 - cli: `/home/asher/develop/code/dl/MultiViewRecon/build-cuda/bin/vggt-cli`
+- cli (vulkan arm): `/home/asher/develop/code/dl/MultiViewRecon/build-vulkan/bin/vggt-cli`
 - torch: official `moge.model.v3.MoGeModel` (fp32, apply_mask=False, refine_steps=0)
 - cpp: `vggt-cli` (`src/vggt_graph.cpp::MoGe3Impl`)
 - all deltas are vs the torch reference
@@ -171,15 +175,18 @@ No ratio for: moge2/CPU, moge2/CUDA, moge2/Vulkan, moge3/Vulkan (no persisted to
 | run | depth med_rel | points med_rel | mask disagree | fx | fx rel | mask px | normal med_rel | normal cos |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | torch | 0.00000 | 0.00000 | 0.000000 | 0.51017 | 0.00000 | 2795520 | 0.00000 | 1.000000 |
-| f16 | 0.00300 | 0.00273 | 0.000000 | 0.50983 | 0.00067 | 2795520 | 0.00113 | 0.999999 |
-| q8_0 | 0.00817 | 0.00723 | 0.000000 | 0.50937 | 0.00157 | 2795520 | 0.00335 | 0.999996 |
+| f16 | 0.00303 | 0.00270 | 0.000000 | 0.50980 | 0.00072 | 2795520 | 0.00111 | 1.000000 |
+| f16 (vulkan) | 0.00009 | 0.00048 | 0.000000 | 0.51047 | 0.00060 | 2795520 | 0.00073 | 1.000000 |
+| q8_0 | 0.00607 | 0.00580 | 0.000000 | 0.50999 | 0.00036 | 2795520 | 0.00326 | 0.999996 |
+| q8_0 (vulkan) | 0.00217 | 0.00160 | 0.000000 | 0.51193 | 0.00346 | 2795520 | 0.00293 | 0.999998 |
 
 ### `recon_comparison_kitti_1242x375.md`
 
 
-- image: `data/eval/KITTI/2011_09_26_drive_0002/image_02/0000000006/image.jpg`
+- image: `/home/asher/develop/code/dl/MultiViewRecon/data/eval/KITTI/2011_09_26_drive_0002/image_02/0000000006/image.jpg`
 - geometry: native 375x1242, official grid 33x109 (num_tokens=3600) -> encoder 462x1526, --out-size 375 1242
 - cli: `/home/asher/develop/code/dl/MultiViewRecon/build-cuda/bin/vggt-cli`
+- cli (vulkan arm): `/home/asher/develop/code/dl/MultiViewRecon/build-vulkan/bin/vggt-cli`
 - torch: official `moge.model.v3.MoGeModel` (fp32, apply_mask=False, refine_steps=0)
 - cpp: `vggt-cli` (`src/vggt_graph.cpp::MoGe3Impl`)
 - all deltas are vs the torch reference
@@ -189,15 +196,18 @@ No ratio for: moge2/CPU, moge2/CUDA, moge2/Vulkan, moge3/Vulkan (no persisted to
 | run | depth med_rel | points med_rel | mask disagree | fx | fx rel | mask px | normal med_rel | normal cos |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | torch | 0.00000 | 0.00000 | 0.000000 | 0.53045 | 0.00000 | 413488 | 0.00000 | 1.000000 |
-| f16 | 0.00058 | 0.00113 | 0.000021 | 0.53094 | 0.00092 | 413478 | 0.00263 | 0.999997 |
-| q8_0 | 0.00237 | 0.00344 | 0.000037 | 0.53145 | 0.00188 | 413483 | 0.00933 | 0.999970 |
+| f16 | 0.00089 | 0.00136 | 0.000021 | 0.53085 | 0.00075 | 413478 | 0.00266 | 0.999997 |
+| f16 (vulkan) | 0.00031 | 0.00024 | 0.000011 | 0.53065 | 0.00038 | 413485 | 0.00106 | 0.999999 |
+| q8_0 | 0.00151 | 0.00256 | 0.000039 | 0.53140 | 0.00180 | 413478 | 0.00908 | 0.999971 |
+| q8_0 (vulkan) | 0.00125 | 0.00135 | 0.000026 | 0.53057 | 0.00022 | 413488 | 0.00411 | 0.999990 |
 
 ### `recon_comparison_nyuv2_624x464.md`
 
 
-- image: `data/eval/NYUv2/00000/image.jpg`
+- image: `/home/asher/develop/code/dl/MultiViewRecon/data/eval/NYUv2/00000/image.jpg`
 - geometry: native 464x624, official grid 52x70 (num_tokens=3600) -> encoder 728x980, --out-size 464 624
 - cli: `/home/asher/develop/code/dl/MultiViewRecon/build-cuda/bin/vggt-cli`
+- cli (vulkan arm): `/home/asher/develop/code/dl/MultiViewRecon/build-vulkan/bin/vggt-cli`
 - torch: official `moge.model.v3.MoGeModel` (fp32, apply_mask=False, refine_steps=0)
 - cpp: `vggt-cli` (`src/vggt_graph.cpp::MoGe3Impl`)
 - all deltas are vs the torch reference
@@ -207,8 +217,10 @@ No ratio for: moge2/CPU, moge2/CUDA, moge2/Vulkan, moge3/Vulkan (no persisted to
 | run | depth med_rel | points med_rel | mask disagree | fx | fx rel | mask px | normal med_rel | normal cos |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | torch | 0.00000 | 0.00000 | 0.000000 | 0.80524 | 0.00000 | 289536 | 0.00000 | 1.000000 |
-| f16 | 0.00161 | 0.00127 | 0.000000 | 0.80490 | 0.00043 | 289536 | 0.00082 | 1.000000 |
-| q8_0 | 0.00139 | 0.00247 | 0.000000 | 0.80637 | 0.00140 | 289536 | 0.00320 | 0.999996 |
+| f16 | 0.00152 | 0.00118 | 0.000000 | 0.80490 | 0.00043 | 289536 | 0.00087 | 1.000000 |
+| f16 (vulkan) | 0.00028 | 0.00017 | 0.000000 | 0.80543 | 0.00023 | 289536 | 0.00042 | 1.000000 |
+| q8_0 | 0.00072 | 0.00131 | 0.000000 | 0.80605 | 0.00100 | 289536 | 0.00333 | 0.999997 |
+| q8_0 (vulkan) | 0.00100 | 0.00094 | 0.000000 | 0.80518 | 0.00008 | 289536 | 0.00229 | 0.999998 |
 
 ### `recon_comparison_teaser_518.md`
 
@@ -216,6 +228,7 @@ No ratio for: moge2/CPU, moge2/CUDA, moge2/Vulkan, moge3/Vulkan (no persisted to
 - image: `/home/asher/develop/code/dl/MultiViewRecon/third_party/mapanything-src/assets/teaser.png`
 - geometry: square 518x518 (S=1)
 - cli: `/home/asher/develop/code/dl/MultiViewRecon/build-cuda/bin/vggt-cli`
+- cli (vulkan arm): `/home/asher/develop/code/dl/MultiViewRecon/build-vulkan/bin/vggt-cli`
 - torch: official `moge.model.v3.MoGeModel` (fp32, apply_mask=False, refine_steps=0)
 - cpp: `vggt-cli` (`src/vggt_graph.cpp::MoGe3Impl`)
 - all deltas are vs the torch reference
@@ -225,8 +238,10 @@ No ratio for: moge2/CPU, moge2/CUDA, moge2/Vulkan, moge3/Vulkan (no persisted to
 | run | depth med_rel | points med_rel | mask disagree | fx | fx rel | mask px | normal med_rel | normal cos |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | torch | 0.00000 | 0.00000 | 0.000000 | 1.03910 | 0.00000 | 139603 | 0.00000 | 1.000000 |
-| f16 | 0.00038 | 0.00163 | 0.000280 | 1.03740 | 0.00164 | 139672 | 0.00085 | 1.000000 |
-| q8_0 | 0.03064 | 0.02767 | 0.001047 | 1.04271 | 0.00347 | 139450 | 0.00409 | 0.999991 |
+| f16 | 0.00299 | 0.00345 | 0.000119 | 1.03826 | 0.00081 | 139609 | 0.00098 | 0.999999 |
+| f16 (vulkan) | 0.00219 | 0.00239 | 0.000157 | 1.03873 | 0.00036 | 139629 | 0.00064 | 1.000000 |
+| q8_0 | 0.02298 | 0.02533 | 0.001122 | 1.03592 | 0.00307 | 139402 | 0.00579 | 0.999981 |
+| q8_0 (vulkan) | 0.00927 | 0.00990 | 0.000566 | 1.03780 | 0.00126 | 139659 | 0.00477 | 0.999988 |
 
 ## Coverage caveats
 

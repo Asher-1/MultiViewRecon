@@ -1,0 +1,29 @@
+CPU-only latency, FINAL patch-0013 binaries, ONE SESSION (2026-12-12 14:33-14:43)
+binaries: build-cpu/bin/vggt-cli linked 2026-12-12 14:29 (after the memset sizing fix)
+protocol : bench_latency.py --repeats 30 --warmup 5, one process per (model, quant),
+           frames /tmp/frames518_s1.bin (S=1, 518x518)
+stat     : min over the 30 per-iteration times; both rounds printed; MIN is the
+           better round
+
+Why CPU only: patch 0013 changes ggml-cpu only. The GPU rows of this round could
+NOT be measured: an unnamed co-tenant pinned the SM clock to 405-480 MHz of 3105
+(see gpu_state.log), which moves the floor itself -- refresh_latency_charts.sh's
+own predicate (clk*2 >= maxclk) refuses exactly that state, and min-of-N cannot
+recover a moved floor. The CUDA0 / Vulkan0 rows therefore stay at the vk0011
+final-binary values (unchanged code; the 12-cell gate cells are byte-identical).
+
+| model | quant | r1 min | r1 p50 | r2 min | r2 p50 | MIN | vk0011 | MIN/vk0011 |
+|-------|-------|--------|--------|--------|--------|-----|--------|------------|
+| moge2 | f16 | 2142.45 | 2165.62 | 2152.98 | 2164.29 | **2142.45** | 2237.64 | **1.0444x** |
+| moge2 | q8_0 | 2149.13 | 2166.98 | 2142.35 | 2167.98 | **2142.35** | 2213.81 | **1.0334x** |
+| moge3 | f16 | 2380.94 | 2399.26 | 2385.58 | 2408.56 | **2380.94** | 2472.42 | **1.0384x** |
+| moge3 | q8_0 | 2382.27 | 2406.18 | 2385.64 | 2405.36 | **2382.27** | 2489.10 | **1.0448x** |
+
+The installed results/moge{2,3}/latency_*_CPU.json is ROUND 1 of the two rounds
+(it carries the lower f16 min for both models); the round-2 values are above, and
+the min-over-rounds column is what the report quotes.
+
+Cross-check against the same-binary A/B (cpu_convt_e2e_2arm_2026-12-12.txt,
+which alternates the two arms inside one loop and is immune to session drift):
+moge2 f16 1.0407x, moge3 f16 1.0476x -- the same direction and size as the
+1.0444x / 1.0384x the cross-session rows above show.

@@ -1,0 +1,32 @@
+ggml-CPU op families, ONE steady block (the fair single-iteration basis)
+source : cpu_perf_nodes_raw_moge3_2026-12-12.txt, the fastest of the 4
+         steady blocks (blocks 3-6; 1-2 are warmup)
+block  : 1052 nodes, 2659.54 ms
+torch  : torch_cpu_profile_moge3_2026-12-11.txt, ONE profiled iteration
+         (self CPU sum 1647.20 ms, unprofiled wall 1758.62 ms)
+
+   | ggml family | nodes | ggml ms | torch op(s) | torch ms |
+   |-------------|-------|---------|-------------|----------|
+   | MUL_MAT (encoder linears + conv GEMM) | 221 | 1490.81 | addmm 786.90 + linear 1.81 | 788.71 |
+   | IM2COL + conv GEMM -> mkldnn | 74 | 378.44 | mkldnn_convolution | 422.07 |
+   | CONV_TRANSPOSE_2D | 12 | 170.50 | NOT in the profile (see torch_convt_shapes) | 56.47 |
+   | FLASH_ATTN_EXT | 24 | 226.65 | _scaled_dot_product_flash_attention_for_cpu | 234.14 |
+   | ADD | 368 | 166.40 | add | 28.14 |
+   | UNARY (gelu/relu) | 56 | 108.52 | gelu 16.94 + clamp_min 6.00 | 22.94 |
+   | UPSCALE | 7 | 29.52 | upsample_bilinear2d | 21.92 |
+   | PAD | 46 | 47.52 | replication_pad2d | 27.15 |
+   | NORM | 52 | 11.41 | native_layer_norm 4.27 + linalg_vector_norm 18.99 | 23.26 |
+   | MUL | 100 | 15.06 | mul | 4.68 |
+   | CONT | 87 | 13.22 | copy_ | 32.81 |
+   | CONCAT | 2 | 0.96 | cat | 1.85 |
+   | SUB (unmapped) | 1 | 0.20 | - | - |
+   | DIV (unmapped) | 1 | 0.20 | - | - |
+   | REPEAT (unmapped) | 1 | 0.13 | - | - |
+   | **TOTAL** | 1052 | **2659.54** | | **1647.20** |
+
+CAVEAT: the ggml MUL_MAT row covers BOTH the encoder linears and the
+conv-path GEMM (the conv weights are a mul_mat too), while torch splits
+them into addmm and mkldnn_convolution. The split on the ggml side is in
+cpu_perf_join_moge3_2026-12-12.txt: encoder linears 958.64 ms, conv-path
+GEMM 441.11 ms (both as per-node mins; the block-level ratio is the same
+to within the 11% min-sum effect).

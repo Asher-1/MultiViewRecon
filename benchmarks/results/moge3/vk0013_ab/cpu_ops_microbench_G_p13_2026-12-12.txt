@@ -1,0 +1,23 @@
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[G] CONV_TRANSPOSE_2D k==s==2, the three REAL moge3 shapes
+    ggml_conv_transpose_2d_p0(kernel{2,2,Cout,Cin}, in{IW,IH,Cin}, 2)
+    SAME-PROCESS two-arm A/B on patch 0013's control variable:
+      OFF = MAPGGML_NO_CPU_CONVT_GEMM=1 (upstream: serial permutes +
+            memset + per-(Cout,pixel,tap) vec_dot + strided scatter-add)
+      ON  = variable UNSET              (repack + tinyBLAS GEMM +
+            phase scatter)
+    in -> out                     cnt     OFF ms      ON ms   OFF/ON   ON GF/s     bytes
+    37x37x1024 -> 74x74x256         4     13.62ms      3.72ms    3.66x    770.8    DIFFER
+                                      max_abs 2.289e-05  max_abs/max|off| 9.875e-07  median rel 2.227e-07  (1401856 dst floats)
+    148x148x128 -> 296x296x64       4     12.70ms      4.36ms    2.91x    329.0    DIFFER
+                                      max_abs 2.623e-06  max_abs/max|off| 4.682e-07  median rel 2.705e-07  (5607424 dst floats)
+    74x74x256 -> 148x148x128        4      7.21ms      2.40ms    3.01x    598.1    DIFFER
+                                      max_abs 6.676e-06  max_abs/max|off| 5.545e-07  median rel 1.422e-07  (2803712 dst floats)
+    weighted (4/4/4): OFF    134.16 ms   ON     41.95 ms   3.20x
+    dst bytes OFF vs ON, all 3 shapes: DIFFERENT
+    (torch spends 56.47 ms on the SAME 12 calls, 24 threads, mkldnn:
+     benchmarks/results/moge3/vk0012_ab/torch_convt_shapes_2026-12-12.txt)

@@ -1,0 +1,18 @@
+== replay: HEAD + 12 patches (ascending, apply_ggml_patches.sh logic) ==
+  applied: 0001-ggml-generic-kernels.patch
+  applied: 0002-ggml-pi4-refiner-and-submconv.patch
+  applied: 0003-ggml-pi4-refiner-pool-and-tc-bias.patch
+  applied: 0004-ggml-generic-pad-replicate.patch
+  applied: 0005-ggml-generic-f16-gemm-fp32-accum.patch
+  applied: 0006-ggml-generic-im2col-adjacent-iow.patch
+  applied: 0007-ggml-generic-convt-gemm.patch
+  applied: 0008-ggml-generic-vk-im2col-adjacent-ow.patch
+  applied: 0009-ggml-generic-vk-pad-replicate.patch
+  applied: 0010-ggml-generic-cpu-im2col-row-split.patch
+  applied: 0011-ggml-generic-cpu-pad-replicate.patch
+  applied: 0012-ggml-generic-cpu-perf-logger.patch
+== replay vs live worktree ==
+  byte-identical
+== reverse-apply (descending) ==
+  back to pristine HEAD
+RESULT: PASS

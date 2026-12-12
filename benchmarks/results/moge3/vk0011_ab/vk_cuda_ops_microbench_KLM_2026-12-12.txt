@@ -1,0 +1,82 @@
+BACKEND OPTIONS: production (BackendOptions::vk_coopmat2=false -> GGML_VK_DISABLE_COOPMAT2=1 -> KHR_coopmat)
+device line (stderr, from ggml_vulkan init): matrix cores should read KHR_coopmat
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 24077 MiB):
+  Device 0: NVIDIA GeForce RTX 4090, compute capability 8.9, VMM: yes, VRAM: 24077 MiB
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_cuda_graph_update_executable: CUDA graph update failed
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_cuda_graph_update_executable: CUDA graph update failed
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_cuda_graph_update_executable: CUDA graph update failed
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+backend: Vulkan0
+
+[K] encoder linears: Vulkan vs CUDA, and the accumulate mode
+    backend cuda: CUDA0
+    MAPGGML_F16_GEMM_ACC32=1 (production sets it in configure_backend_env)
+    per-graph floor: vk 0.0320 ms   cu 0.0042 ms   (subtracted below;
+    at n_rep=8 that is 4.0 us (vk) / 0.5 us (cu) per op)
+    shape                 cnt    vk f32 vk f16a16 vk f16a32 cu f16a32    cu f32   max rel vk f16a32 vs vk f32
+    qkv/proj 1024x1024     96    0.059ms    0.045ms    0.055ms    0.062ms    0.055ms   0.00e+00
+    fc1 4096->1024         24    0.208ms    0.161ms    0.194ms    0.223ms    0.202ms   0.00e+00
+    fc2 1024->4096         24    0.120ms    0.077ms    0.119ms    0.177ms    0.159ms   0.00e+00
+    neck 1024x1369          4    0.059ms    0.048ms    0.055ms    0.063ms    0.055ms   0.00e+00
+    weighted by the real node counts (96/24/24/4):
+      vk  F32 w                   13.756 ms   (round-1 behaviour)
+      vk  F16 w, FP16 accumulate   10.195 ms   (1.349x, gate FAIL)
+      vk  F16 w, FP32 accumulate   13.015 ms   (1.057x, SHIPPED)
+      cuda F16 w, COMPUTE_32F     15.764 ms   (0.873x, SHIPPED)
+      cuda F32 w                  14.130 ms   (0.973x)
+      vk FP32-acc vs cuda FP32-acc: 0.826x  (-2.749 ms over the 149 nodes)
+      the FP32 accumulate costs vk 2.820 ms of the 3.561 ms the FP16-accumulate
+      arm would save (79.2% of it)
+
+[L] full conv (im2col F16 dst + GEMM + tail), Vulkan vs CUDA
+    per-graph floor: vk 0.0320 ms   cu 0.0042 ms (n_rep=1, subtracted)
+    shape                   cnt vk conv ms cu conv ms    vk/cu  vk im2col    vk gemm
+    lvl2 148x148x128         14     0.144ms     0.155ms    0.93x     0.085ms     0.056ms
+    lvl1 296x296x64          14     0.342ms     0.361ms    0.95x     0.169ms     0.169ms
+    lvl3 74x74x256           14     0.116ms     0.095ms    1.22x     0.028ms     0.057ms
+    lvl0 592x592x64->32       4     1.416ms     1.346ms    1.05x     0.659ms     0.734ms
+    weighted by the real node counts (14/14/14/4):
+      vk full conv     14.082 ms   (im2col alone    6.588, gemm alone    6.887)
+      cu full conv     13.943 ms
+      vk / cu           1.010x  (+0.139 ms over the 46 convs)
+
+[M] per-node dispatch cost: N tiny ops on a {8,8,1,1} tensor
+    layout              N        vk ms        cu ms vk us/node
+    independent       256       1.373ms       0.272ms      5.362
+    independent       512       4.962ms       0.541ms      9.691
+    independent      1024      18.879ms       1.081ms     18.436
+    independent      2048      75.236ms       2.188ms     36.736
+    serial            256       0.097ms       0.048ms      0.380
+    serial            512       0.156ms       0.092ms      0.305
+    serial           1024       0.267ms       0.186ms      0.261
+    serial           2048       0.415ms       0.367ms      0.202
+    (moge3's Vulkan graph has 2058 nodes of which ~1050 are real
+     compute nodes; the rest are reshape/view/permute no-ops)

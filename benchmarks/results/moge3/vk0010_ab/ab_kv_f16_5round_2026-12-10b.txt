@@ -1,0 +1,12 @@
+# K/V F16 cast 5-round A/B (FALSIFIED end to end) — 2026-12-10b, min-of-N per round, same binary, alternating
+# label                      backend     min ms    p50 ms  reps
+  r1_ALLON                   Vulkan0      43.40     43.59  30.0
+  r1_F16N                    Vulkan0      43.33     43.47  30.0
+  r2_ALLON                   Vulkan0      43.26     43.59  30.0
+  r2_F16N                    Vulkan0      43.29     43.58  30.0
+  r3_ALLON                   Vulkan0      43.36     43.56  30.0
+  r3_F16N                    Vulkan0      43.32     43.57  30.0
+  r4_ALLON                   Vulkan0      43.35     43.57  30.0
+  r4_F16N                    Vulkan0      43.28     43.57  30.0
+  r5_ALLON                   Vulkan0      43.21     43.55  30.0
+  r5_F16N                    Vulkan0      43.32     43.59  30.0

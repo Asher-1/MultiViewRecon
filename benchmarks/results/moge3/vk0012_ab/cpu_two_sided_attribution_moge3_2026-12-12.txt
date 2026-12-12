@@ -1,0 +1,33 @@
+TWO-SIDED CPU ATTRIBUTION, one iteration per side, joined per node
+ggml : patch-0012 logger, fastest of the 4 steady blocks, moge3 f16 CPU
+torch: official moge3 CPU arm, 24 threads, mkldnn, one profiled iteration
+
+   | family | nodes | ggml ms | torch op(s) | torch ms | gap |
+   |--------|-------|---------|-------------|----------|-----|
+   | MUL_MAT encoder linears (qkv/proj/fc1/fc2) | 144 | 991.12 | aten::addmm 786.90 + aten::linear 1.81 | 788.71 | +202.41 |
+   | MUL_MAT conv-path GEMM (im2col dst x weight) | 65 | 463.67 | (part of mkldnn_convolution, see IM2COL row) | 0.00 | +463.67 |
+   | IM2COL (conv im2col) | 74 | 378.44 | aten::mkldnn_convolution 422.07 + aten::_convolution 30.49 | 452.56 | -74.12 |
+   | FLASH_ATTN_EXT | 24 | 226.65 | aten::_scaled_dot_product_flash_attention_for_cpu | 234.14 | -7.49 |
+   | CONV_TRANSPOSE_2D | 12 | 170.50 | NOT in the profiler; measured: torch_convt_shapes_2026-12-12.txt | 56.47 | +114.03 |
+   | ADD | 368 | 166.40 | aten::add | 28.14 | +138.26 |
+   | UNARY | 56 | 108.52 | aten::gelu 16.94 + aten::clamp_min 6.00 | 22.94 | +85.58 |
+   | PAD | 46 | 47.52 | aten::replication_pad2d | 27.15 | +20.37 |
+   | MUL_MAT other | 12 | 36.02 | - | 0.00 | +36.02 |
+   | UPSCALE | 7 | 29.52 | aten::upsample_bilinear2d | 21.92 | +7.59 |
+   | MUL | 100 | 15.06 | aten::mul | 4.68 | +10.38 |
+   | CONT | 87 | 13.22 | aten::copy_ | 32.81 | -19.59 |
+   | NORM | 52 | 11.41 | native_layer_norm 4.27 + linalg_vector_norm 18.99 | 23.26 | -11.85 |
+   | CONCAT | 2 | 0.96 | aten::cat | 1.85 | -0.89 |
+   | SUB | 1 | 0.20 | - | 0.00 | +0.20 |
+   | DIV | 1 | 0.20 | - | 0.00 | +0.20 |
+   | REPEAT | 1 | 0.13 | - | 0.00 | +0.13 |
+   | **TOTAL** | 1052 | **2659.54** | | **1647.20** | |
+
+Sum of the mapped gaps: +464.69 ms
+End-to-end gap in the matched 3-arm session (cpu_matched3_torch_A_D_2026-12-11.txt): 2555.22 - 1750.94 = +804.28 ms
+Residual = torch's own non-op time (self sum 1647.20 vs wall 1758.62 = 111.4 ms) + ggml's preprocess/upload/write + the two sides' protocol differences. It is NOT attributed to any op family and is not guessed.
+
+NOTE on the conv family: ggml pays IM2COL + a GEMM where torch pays one
+mkldnn_convolution, so the two rows must be read TOGETHER:
+  ggml  IM2COL + conv-path GEMM = 842.11 ms
+  torch mkldnn_convolution + _convolution = 452.56 ms

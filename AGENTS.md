@@ -15,8 +15,10 @@
 1. **Every change to third_party/ggml must go through a git patch**
    (`third_party/ggml-patches/NNNN-*.patch`, applied idempotently
    at CMake configure time by `scripts/apply_ggml_patches.sh`).
-   Hand-editing the vendored ggml sources is forbidden. Since 2026-12-08
-   the stack is SEVEN patches — `0001-ggml-generic-kernels` (kernels every
+   Hand-editing the vendored ggml sources is forbidden. Since 2026-12-12 the
+   submodule is pinned at ggml **v0.27.0** (`a05c992`; it was v0.24.0
+   `456172e` until then) and the stack is FIFTEEN patches —
+   `0001-ggml-generic-kernels` (kernels every
    model may execute), `0002-ggml-pi4-refiner-and-submconv` and
    `0003-ggml-pi4-refiner-pool-and-tc-bias` (both pi4-only, CUDA-only),
    `0004-ggml-generic-pad-replicate` (generic, CUDA-only: a third
@@ -26,15 +28,59 @@
    pitfall #49),
    `0006-ggml-generic-im2col-adjacent-iow` (generic, CUDA-only, BIT-EXACT:
    one block owns 4 adjacent iow so the 9x window reuse reaches L1,
-   pitfall #50) and
+   pitfall #50),
    `0007-ggml-generic-convt-gemm` (generic, CUDA-only, NOT bit-exact:
-   k==s==2 conv_transpose as 4 cuBLAS GEMMs + a phase scatter, pitfall #50);
+   k==s==2 conv_transpose as 4 cuBLAS GEMMs + a phase scatter, pitfall #50),
+   `0008-ggml-generic-vk-im2col-adjacent-ow` (generic, Vulkan-only, BIT-EXACT:
+   the Vulkan mirror of 0006 — one workgroup owns 4 adjacent ow, pitfall #53) and
+   `0009-ggml-generic-vk-pad-replicate` (generic, Vulkan-only, BIT-EXACT: the
+   Vulkan half of 0004 — `pad.comp` dispatches on `p.circular` as a MODE so
+   `ggml_pad_ext_replicate` runs there too, pitfall #55),
+   `0010-ggml-generic-cpu-im2col-row-split` (generic, CPU-only, BIT-EXACT:
+   parallelise im2col over the OUTPUT ROWS instead of over IC, so each thread
+   owns a contiguous dst slice and the IC-split false sharing disappears,
+   pitfall #61)
+   and `0011-ggml-generic-cpu-pad-replicate` (generic, CPU-only, BIT-EXACT:
+   the CPU third of 0004 — `ggml_compute_forward_pad` read `op_params[8]`
+   through a `(bool)` cast, so mode 2 would have silently run the CIRCULAR
+   path; the new `ggml_compute_forward_pad_f32_replicate` has a row-copy fast
+   path and a generic clamped loop selected PER CALL by
+   `MAPGGML_NO_CPU_PAD_REPLICATE`, 2026-12-11)
+   and `0012-ggml-generic-cpu-perf-logger` (generic, CPU-only, INSTRUMENTATION
+   ONLY: a per-node wall-clock recorder in `ggml_graph_compute_thread`, gated
+   by `MAPGGML_CPU_PERF_LOGGER` read on EVERY `ggml_graph_compute` call, printing
+   `CPU_PERF <node_n> <n_fused> <op> <type> <n_dims> ne0..ne3 <us>` per node;
+   no math touched, 6/6 output md5s identical with the logger on vs off, gate
+   log md5-identical to the pre-patch one, 2026-12-12)
+   and `0013-ggml-generic-cpu-convt-gemm` (generic, CPU-only, NOT bit-exact:
+   the CPU half of 0007 — with k==s==2 every output pixel belongs to exactly
+   one phase p = kh*2+kw, so the op is four GEMMs sharing X, stacked into ONE
+   tinyBLAS call with m = co*4+p, plus a phase scatter that writes every dst
+   element exactly once; the upstream path's serial permutes + memset + per-
+   (Cout,pixel,tap) vec_dot ran at 109-206 GFLOP/s against ~850 for the same
+   backend's GEMM. `MAPGGML_NO_CPU_CONVT_GEMM` is the control arm, read per
+   CALL; a false return from llamafile_sgemm falls through to the upstream
+   path. 3.37x on the family microbench, 1.0506x / 1.0649x end to end on
+   moge2 / moge3 CPU f16, gate 12/12 with only last-digit CPU movement,
+   2026-12-12, pitfall #70),
+   `0014-ggml-0270-cuda-repoint` and `0015-ggml-0270-vulkan-repoint` (the
+   2026-12-12 0.24→0.27 port overlays — the 37 of 183 hunks the mechanical
+   replay rejected, re-ported by hand: CUDA norm/group-norm F16 on upstream's
+   NEW `norm_f32(nchannels, nsamples, stride_row/channel/sample)` signature,
+   im2col's `int64_t N` parameter, pad replicate on the rewritten pad kernel,
+   the `GGML_OP_CUSTOM` `supports_op` case 0.27.0's switch no longer has at
+   all, the Vulkan pipeline declarations + push-constant structs that moved
+   into `ggml-vulkan-types.h` / `ggml-vulkan-push-constants.h`, and the
+   `ldc = nb1 / sizeof(cuda_t)` fix for the direct-F16-dst path —
+   pitfall #73);
    all are applied for every build, the split is organisational. The former 21
    per-lever patches are archived verbatim in
-   `ggml-patches/archive-2026-11-27_per-lever/` (not applied); code comments,
+   `ggml-patches/archive-2026-11-27_per-lever/` (not applied) and the pre-port
+   13-patch v0.24.0 stack in
+   `ggml-patches/archive-2026-12-12_0.24.0-stack/` (not applied); code comments,
    reports and this file still cite them as lever ids — the old-number ->
    new-patch table is `ggml-patches/README.md`. A NEW ggml change is appended
-   as `0008-<generic|pi4>-*.patch`; never hand-edit 0001..0007
+   as `0016-<generic|pi4>-*.patch`; never hand-edit 0001..0015
    (regenerating them means re-running the line-level splitter documented in
    the README).
    Verification:
@@ -386,22 +432,6 @@ source of truth).
     ~1e-2 for an f16 island), and new must reproduce its pre-probe md5.
     An env-var A/B toggle (MAPGGML_SYNC_UPLOAD) avoids the whole
     control-binary problem when the change is branch-local.
-27. **GPU empty-marker atomics have two compounding traps** (pi4 lev6
-    GPU index build, patch 0009): (a) `cudaMemsetAsync` fills BYTES —
-    `0x7F` gives 0x7F7F7F7F = 2139062143, NOT INT_MAX (2147483647), so a
-    `prev == INT_MAX` empty check silently never fires (n_claimed=0 →
-    grid-0 invalid launch). Use -1 / memset 0xFF (byte-correct). (b)
-    SIGNED `atomicMin(-1, t) = -1` forever (-1 is the smallest signed
-    int) — the empty marker is never replaced and EVERY thread claims
-    (n_claimed == n_parents). Use UNSIGNED atomicMin: 0xFFFFFFFF =
-    UINT_MAX > any t >= 0, and the returned prev reinterpreted as int
-    == -1 still detects empty. Decisive evidence was a prev-value dump
-    (prev0=2139062143 exposed (a); t0/t1 same cell both prev=-1 exposed
-    (b)). Also: a kernel that reads a per-slot coordinate array must
-    special-case any level whose coords are IMPLICIT (level 0 slot t ==
-    pixel t; only slot_z materialized) — reading the unmaterialized
-    slot_r/c gives uninitialized memory (up3 fully wrong while 36 other
-    index buffers were bit-exact).
 29. **Exactly-half-zero output = tile arithmetic vs instruction shape,
     not a race** (pi4 lev7 tc submconv): rel mean EXACTLY 0.5 on every
     Co>=64 shape survived six falsified hypotheses (buf-parity race,
@@ -858,6 +888,560 @@ source of truth).
     `nvidia-smi --query-gpu=temperature.gpu` before trusting a delta smaller
     than the thermal headroom.
 
+51. **A per-checkpoint noise floor is not an integration bug — prove it by
+    ELIMINATING, not by arguing** (moge3, 2026-12-08). moge3's Vulkan f16 gate
+    floor came out 3.6x moge2's (0.00683 vs 0.00190) on the SAME build, same
+    frames, same graph shape. Three cheap controls settled it in one session:
+    (a) a new output branch cannot be the cause if it never feeds the metric —
+    binary-patching the GGUF's `has_normal_head` bool to false (ONE byte, every
+    tensor kept) reproduced local_points / depth / scale BIT-IDENTICALLY;
+    (b) build an f32 GGUF of BOTH checkpoints: moge3 stays at 0.00678 while
+    moge2 gives 0.00180, so the backend's f32 shaders are fine and the floor
+    tracks the WEIGHTS; (c) if the QUANTIZED tier is MORE accurate than f16/f32
+    (Vulkan q8_0 0.00263 vs f16 0.00683), the cause is a shader-path difference
+    (quantized matmul vs f32 GEMM), not precision loss. Then calibrate the new
+    model its OWN thresholds instead of inheriting a sibling's — and re-check
+    any placeholder floor while you are there: moge3's normal gate had been
+    `0.050 * scale`, two orders of magnitude too loose to ever catch a
+    regression.
+
+52. **A shared /tmp output prefix turns a "regenerated" chart into a lie —
+    verify the dump's PROVENANCE, not its shape** (moge3, 2026-12-09).
+    `e2e_gate_matrix.sh` writes EVERY cell to the SAME `/tmp/gate_matrix/out`
+    prefix, so a path that held moge2 f16 CUDA an hour ago holds whatever the
+    last cell wrote. Regenerating moge2's parity scatter from it produced
+    local_points corr 0.97108 and depth corr **-0.44055** — a figure that
+    reads as a catastrophic regression and is really a moge3 q8_0 Vulkan dump
+    scored against moge2's torch reference. The decisive detail: the two dumps
+    are the SAME SIZE (both 1x518x518x3), so `np.fromfile().reshape` raises
+    nothing and every downstream size assertion passes. Fix:
+    `plot_charts_model.py::check_cpp_prefix` reads the CLI's own
+    `<prefix>.meta.json` and refuses a dump whose gguf stem is not this arch,
+    or whose quant is not the f16 the scatter's title asserts (a backend
+    mismatch only warns, since the panels stay meaningful). Generalize: when
+    several producers share one scratch path, the consumer must validate
+    provenance — which model, which tier — because size and dtype are not
+    identity. Corollary: after a bad regeneration, `git restore <chart>`
+    immediately; the wrong figure is otherwise one `git add -A` away from
+    being committed as a measured result.
+
+53. **A Vulkan im2col "dispatch bound" story was wrong — build a TWIN shape
+    that isolates the READ PATTERN, and measure the device ceiling instead of
+    quoting the spec sheet** (moge3/moge2 Vulkan, 2026-12-10, patch 0008).
+    Vulkan's IM2COL was the single largest op (74 x 233 us = 26.5% of the
+    moge3 profile) and the 0006 CUDA fix did not exist on this backend. Three
+    things had to be settled by measurement before writing any shader:
+    (a) **"Zero reuse, so it must be bandwidth bound" was FALSIFIED twice.**
+    A twin shape with `K=1, p=0` and IC inflated 9x (dst and `CHW` byte-for-byte
+    identical to lvl0, taps constructively unable to reuse) ran 6.745 ms against
+    lvl0's 1.613 ms — the real kernel is 4.18x FASTER than a no-reuse kernel
+    writing the same bytes. Independently, zero reuse would require 1019.1 GB/s,
+    above the measured ceiling. A "theoretical" lower bound that a measurement
+    contradicts is a wrong bound, not a noisy measurement.
+    (b) **The device ceiling is 925.9 GB/s, not the 1008 GB/s spec sheet.**
+    Measured with a `ggml_add` 2:1 stream (2x807 MB in, 807 MB out) with a
+    readback guard. The first attempt used `ggml_cpy` and reported 51676 GB/s —
+    physically impossible, because `ggml_cpy(a, b)`'s dst is a view of an
+    unmarked tensor, so the graph was EMPTY. Whenever a rate is physically
+    impossible, the graph did not run; always read a value back.
+    (c) **A wide-window twin isolates the read pattern exactly.** `24x24 IC1`
+    with the same dst (807 MB) and the same `CHW` (576) runs 0.880 ms /
+    917.7 GB/s — already AT the measured ceiling — while the moge lvl0 `3x3
+    IC64` shape runs 1.584 ms / 509.6 GB/s. Same bytes written, same dispatch
+    shape, 1.80x difference: the op was **read-locality bound**, never dispatch
+    bound. Porting 0006 (one workgroup owns 4 adjacent `ow`) then gave 1.33-1.48x
+    on the moge shapes and 1.081-1.093x end to end (moge2 f16 53.96 -> 49.92 ms,
+    moge3 f16 63.80 -> 58.60 ms), bit-exact.
+    (d) **In `im2col.comp`, `layout(local_size_x_id = 0)` and
+    `layout(constant_id = 0) const uint BLOCK_SIZE = 32` share the SAME
+    specialization id**, so the effective `local_size_x` is `BLOCK_SIZE` (32 on
+    this device), NOT the 512 the pipeline is created with. The 512-element
+    reach per workgroup comes from `BLOCK_SIZE` threads x `NUM_ITER =
+    512/BLOCK_SIZE` unrolled steps, and the `delta_ic/delta_rem/delta_ky/
+    delta_kx` wrap chain is what makes those steps walk the whole `chw_idx`
+    space. Deleting `NUM_ITER` (an earlier 0008 draft) silently wrote only 32 of
+    every 512 slots — exactly 64 of 576 dst slots correct (chw 0..31 and
+    512..543), with the timing side reporting a physically impossible
+    4663 GB/s. The tiling loop goes INSIDE the `NUM_ITER` loop, never instead
+    of it.
+    (e) **A control arm that changes only the dispatch is not a control arm.**
+    Gating on `s0 == 1` inside the shader while `MAPGGML_VK_NO_IM2COL_TP4` only
+    shrank the grid made the "OFF" arm run shader-TILE=4 on a 4x-oversized grid,
+    which is exactly as fast — the A/B was empty. The tile width must travel as
+    a PUSH CONSTANT (`vk_op_im2col_push_constants::tile`) so one env var
+    disables BOTH the grid and the shader. Verify the OFF arm reproduces the
+    pre-patch numbers (1.613/0.431/0.230/0.089 vs 1.584/0.427/0.229/0.088) before
+    trusting the ON arm. And per pitfall #30, `getenv() != nullptr` counts as
+    SET: the ON arm must UNSET the variable.
+    (f) **Bit-exactness must be proved against the ORIGINAL shader's dumps.**
+    Comparing "control" vs "new" when both run the new shader is an empty
+    check. Dump the original shader's output first (with `cmp`-verified
+    restored sources), then re-apply the patch and `cmp` the two dump sets.
+
+54. **GPU empty-marker atomics have two compounding traps** (pi4 lev6
+    GPU index build, patch 0009): (a) `cudaMemsetAsync` fills BYTES —
+    `0x7F` gives 0x7F7F7F7F = 2139062143, NOT INT_MAX (2147483647), so a
+    `prev == INT_MAX` empty check silently never fires (n_claimed=0 →
+    grid-0 invalid launch). Use -1 / memset 0xFF (byte-correct). (b)
+    SIGNED `atomicMin(-1, t) = -1` forever (-1 is the smallest signed
+    int) — the empty marker is never replaced and EVERY thread claims
+    (n_claimed == n_parents). Use UNSIGNED atomicMin: 0xFFFFFFFF =
+    UINT_MAX > any t >= 0, and the returned prev reinterpreted as int
+    == -1 still detects empty. Decisive evidence was a prev-value dump
+    (prev0=2139062143 exposed (a); t0/t1 same cell both prev=-1 exposed
+    (b)). Also: a kernel that reads a per-slot coordinate array must
+    special-case any level whose coords are IMPLICIT (level 0 slot t ==
+    pixel t; only slot_z materialized) — reading the unmaterialized
+    slot_r/c gives uninitialized memory (up3 fully wrong while 36 other
+    index buffers were bit-exact).
+
+55. **A Vulkan "f32" mul_mat is already F16 at m,n >= 64 — but ONLY under
+    `NV_coopmat2`, which production does not run, so the "FREE bit-exact 2.16x"
+    this lever first reported was a microbench artefact** (moge3/moge2 Vulkan,
+    2026-12-10, patch 0009 + builder; corrected by pitfall #58). Three things
+    had to be measured before any of it was believable, and the first two of
+    them only hold on the non-production shader path:
+    (a) **The dtype is invisible in the profile.** All 2679 moge3 graph nodes
+    are f32 on Vulkan, so nothing in the per-op profile hints that an F16 im2col
+    dst could matter. The evidence is `is_f16_exact(out)` over the mul_mat dst
+    (`fp16_to_fp32(fp32_to_fp16(v)) == v`): 64x64x1024 4096/4096,
+    256x256x1024 256/256, 1369x1024x1024 272/272, 350464x32x576 512/512
+    f16-exact with a condition-scaled error of 2.5e-3..4.8e-3, while 1x1x1024
+    and 8x8x1024 stay true f32 at 4e-9..9e-8. **That table describes
+    `NV_coopmat2`** — the path that rounds src0 to F16 itself, which makes
+    pre-rounding the im2col dst a numerical NO-OP and the conv BIT-EXACT.
+    Production runs `KHR_coopmat` (`BackendOptions::vk_coopmat2 = false` ->
+    `GGML_VK_DISABLE_COOPMAT2`), where the same probe reads NO/NO on every
+    shape and the conv is NOT bit-exact. A dtype-exactness probe is a property
+    of the SHADER PATH, not of the lever — never carry it across one (pitfall
+    #58).
+    (b) **Measuring the op alone is not measuring the lever.** im2col alone is
+    1.54-1.56x with an F16 dst, but the dtype also changes the GEMM's src0, so
+    the conv had to be benched end to end. Under the PRODUCTION options that is
+    **23.97-24.25 -> 15.90-16.06 ms = 1.49-1.53x, and NOT bit-exact**, 6 rounds,
+    win 7.90-8.36 ms, weighted over the real 4/14/14/14 ConvStack shapes. The
+    2.16x (31.631 -> 14.618 ms) this pitfall originally carried came from the
+    single-round `NV_coopmat2` run and is RETRACTED. The CUDA-parity F16-WEIGHT
+    arm is a WASH under production (15.91-16.41 ms, i.e. 1.48-1.52x), so the
+    shipped change keeps the weights F32 on Vulkan — as a non-decision, not
+    because F16 weights were measured slower.
+    (c) **A transposed reference index looks exactly like a broken GEMM.**
+    `ggml_mul_mat`'s dst ne is `{a->ne[1], b->ne[1]}` = {m, n}, so element
+    (i, j) sits at flat `j*m + i`, NOT `i*n + j`. With the wrong index every
+    non-(0,0) element read as catastrophically wrong (cond-rel 2.3) on BOTH
+    backends — CPU and Vulkan agreed with each other and disagreed with the
+    reference. Two backends agreeing against your reference is the tell that
+    the REFERENCE is wrong (pitfall #5), not the kernels.
+    Also in the same round, and all bit-exact by md5 / memcmp: the S==1 conv
+    tail `cont(permute(r,0,1,3,2))` -> `reshape_4d` (the permute only swaps a
+    size-1 axis with the channel axis, so the cont copies nothing), and
+    dropping the `ggml_cont` on the pad output (`ggml_cont_impl` has NO
+    contiguous early-return, so a cont of an already-contiguous concat/pad
+    output is a full-tensor copy of nothing — 46 nodes, 923.7 MB, 36.7% of the
+    graph's CONT bytes). `vggt-cli --dot` is what made all three attributions
+    possible: the perf logger prints CONCAT/CONT/IM2COL as shape-less rows, and
+    the dot graph showed 184 of 186 concats are the pad ring and 46 of 386
+    conts are the redundant copy.
+
+56. **A microbench arm whose working set STRADDLES the L2 size is BIMODAL —
+    quote the RANGE, and read a rate above the measured DRAM ceiling as a
+    cache signal** (moge3/moge2 Vulkan, 2026-12-10, pad chain). The CONCAT
+    verdict of this round was published twice from SINGLE runs and the two
+    disagreed: 3.74x (chain 8.273 / pad 2.209 ms) in the source comment,
+    3.11x (8.241 / 2.650 ms) in the archived record. **Neither of those draws
+    is in the archive for the 3.74x** — the ten rounds on disk
+    (`vk_ops_microbench_prod` 6 + `_final` 3 + the first single-round run)
+    give chain 8.241-8.406 ms against pad_ext 2.283-2.700 ms =
+    **3.11x-3.63x, median 3.52x**, and the 3.11x low end is REPRODUCIBLE
+    (two of the ten rounds), not a busy-box outlier. The entire spread comes
+    from ONE shape: 296x296x64 moves 45 MB, which FITS the 4090's 72 MB L2,
+    so it runs 0.034 ms / 1318 GB/s when cache-resident and 0.050-0.060 ms /
+    754-900 GB/s when it does not — 1318 GB/s is above the measured
+    921.3-925.7 GB/s DRAM ceiling and is only reachable from L2. Rules:
+    (a) never publish one draw of a bimodal arm, never let a code comment and
+    a record quote different draws, and never quote a draw that is not in an
+    archived log — the fix is to cite the FILE and the round count, so any
+    reader can recompute the range; (b) an impossible-looking rate has TWO
+    candidate causes — the graph did not run (pitfall #53b, always read a value
+    back) or the working set is cache-resident — and the discriminator is
+    WHICH shapes move: a floor-bound shape keeps its time while a
+    cache-resident one jumps; (c) report the shapes that are genuinely
+    DRAM-bound (592x592x64, 180 MB) and floor-bound (74x74x256) as "no
+    bandwidth headroom, dispatch win only" — they are the stable ones.
+
+57. **A source edit that lands while a build or a gate is in flight silently
+    contaminates BOTH — verify binary identity BEHAVIOURALLY before trusting
+    any archived number** (moge3/moge2 Vulkan, 2026-12-10). This round shipped
+    four changes; `src/vggt_graph.cpp` was last edited at 19:48:40, but
+    `build-vulkan`/`build-cpu` had been linked at 19:45/19:46 and `build-cuda`
+    at 19:48:56. Consequences: the 19:47 gate log ran a MIX of binaries, and
+    the 19:58 end-to-end A/B ran on a Vulkan binary that did not contain two of
+    the four changes (the conv-tail reshape and the pad-cont removal), so their
+    Vulkan effect had never been measured at all — the round's headline
+    1.275x was really 1.315x once they were included. What exposed it was
+    `strings bin/vggt-cli | grep -c MAPGGML_NO_CONV_TAIL_RESHAPE`: 0 for
+    cpu/vulkan, 1 for cuda. Mtimes alone would NOT have caught it. Rules:
+    (a) after any source edit rebuild EVERY build dir and check object mtime >
+    source mtime; (b) confirm the lever is IN the binary with a string only the
+    new code emits — an env-var control-arm name is ideal (pitfall #28);
+    (c) a gate log is valid only if it was produced after the last build, so
+    record the binary identity next to it. The re-run gate came out
+    byte-identical to the contaminated one (the two structural changes are
+    bit-exact at MODEL level, not just in the microbench memcmp), which is
+    exactly why the stale log looked plausible and survived a first read.
+
+58. **A tests-only microbench that inits a backend ITSELF does not inherit the
+    production backend options — it can measure a shader path production never
+    runs** (moge3/moge2 Vulkan, 2026-12-10). `BackendOptions::vk_coopmat2` is
+    false by default, so `src/backend.cpp` does
+    `setenv("GGML_VK_DISABLE_COOPMAT2", "1", 0)` and the CLI runs **KHR_coopmat**.
+    `tests/vk_ops_bench.cpp` calls `ggml_backend_vk_init(0)` directly, so it ran
+    **NV_coopmat2** — and every GEMM-touching number of this round was measured
+    on a configuration that never ships: the F16-im2col conv read **2.20-2.24x
+    and BIT-EXACT** under NV_coopmat2 when production gives **1.49-1.53x and NOT
+    bit-exact** under KHR_coopmat, and the F16-weight arm went from "slower" to
+    "a wash". The tell is in the device line every run prints:
+    `matrix cores: NV_coopmat2` (bench) vs `KHR_coopmat` (CLI profile). Two
+    independent checks exposed it: (a) the end-to-end A/B delta was 8.31 ms
+    while the bench predicted 17.5 ms, i.e. the microbench and the shipped
+    binary disagreed by 2x; (b) the gate's Vulkan cells MOVED, which is
+    impossible if the conv were bit-exact. Rules: (a) a bench that inits a
+    backend itself must replay the production option set (or read it from
+    `BackendOptions`) and must print the device line so the configuration is in
+    the record; (b) when a microbench and the end-to-end A/B disagree by more
+    than the A/B's own noise, the MICROBENCH is the suspect — reconcile before
+    quoting either; (c) a "bit-exact" claim contradicted by a moved gate cell is
+    false by construction. The copy-only sections (CONCAT / CONT / im2col-alone)
+    were unaffected, which is why only the conv verdict had to be retracted.
+59. **A per-op view (microbench OR perf logger) can predict a win the
+    end-to-end schedule never delivers — the end-to-end A/B is the only
+    arbiter** (moge3 Vulkan flash K/V, 2026-12-10b). The lever: cast K/V to
+    F16 before `ggml_flash_attn_ext`, because ggml-vulkan converts F32 K/V to
+    F16 internally anyway, so the output is bit-identical and only the
+    conversion KERNEL changes. THREE measurements, two of them wrong:
+    (a) `tests/vk_ops_bench.cpp` section J, 5 rounds, production KHR_coopmat,
+    the whole cast+flash chain in one graph: 0.201-0.204 -> 0.170-0.171 ms per
+    attention = **1.173-1.194x**, win 0.713-0.797 ms, max rel 0.00e+00;
+    (b) `GGML_VK_PERF_LOGGER` agreed: FLASH_ATTN_EXT 24 x 225.724 -> 24 x
+    189.952 us = **-858.5 us**;
+    (c) the 5-round alternating end-to-end A/B gave **median +0.040 ms**
+    (per-round +0.07 / -0.03 / +0.04 / +0.07 / -0.11), i.e. nothing outside the
+    0.1 ms round-to-round noise. The change was reverted.
+    Why both per-op views over-predict: the perf logger times every node with
+    its own sync, which destroys the command-buffer overlap the production path
+    has, so removing 858 us of GPU-busy time can free no wall-clock time at all;
+    a microbench that puts N independent copies in one graph has the same blind
+    spot from the other side (its N copies overlap far better than the real
+    graph's serial chain). Rule: a per-op win is a HYPOTHESIS until the
+    end-to-end A/B confirms it, and the A/B's noise floor has to be measured
+    (several alternating rounds), not assumed — a single round cannot
+    distinguish 0.8 ms from noise.
+60. **ggml-vulkan's F16 GEMM accumulates in FP16 BY DEFAULT — reading the
+    shader generator's default is not enough** (moge3 Vulkan F16 weights,
+    2026-12-10b). `vulkan-shaders-gen.cpp` emits two variants
+    (`base_dict["ACC_TYPE"] = f16acc ? "float16_t" : "float"`), so it is
+    tempting to conclude FP32 is the default. It is not: the RUNTIME picks the
+    variant in `ggml_vk_get_mul_mat_mat_f16acc()`, which for `src0 == F16`
+    returns `prec == GGML_PREC_DEFAULT && device->fp16 &&
+    !(device->coopmat_support && !device->coopmat_acc_f16_support)` — true on
+    this box. Shipping the F16 weights on that assumption cost a 2-cell gate
+    FAIL: moge3 f16 Vulkan failed FOUR metrics (local_points 0.00240 > 0.0017,
+    mask 0.000205 > 0.00017, intrinsics fx 0.001433 > 0.0005, normal 0.00080 >
+    0.00032). The fix is the public API `ggml_prec_set_acc(r, GGML_PREC_F32)`,
+    which writes `op_params[0]`, which
+    `ggml_vk_get_mul_mat_mat_pipeline_map()` reads as `prec`, so
+    `prec == GGML_PREC_DEFAULT` fails and f16acc becomes false — the Vulkan
+    equivalent of what ggml patch 0005 (`MAPGGML_F16_GEMM_ACC32`) does for
+    CUDA's cuBLAS. With it the gate is 12/12 again AND the Vulkan cells are
+    **digit-for-digit identical to the F32-weight run**, i.e. the lever is
+    bit-exact: GGUF-F16 weights widen to F32 losslessly, so F16 operands with
+    FP32 accumulation compute the same values. The speed cost is real and was
+    measured (same binary, arms alternating, min over 3 rounds): moge3 f16
+    Vulkan FP16 accumulate 43.01 ms, FP32 accumulate 46.49 ms, F32 weights
+    47.64 ms — so the shipped lever is 1.025x, not the 1.108x the FP16 arm
+    would have given (moge2: 37.51 / 40.45 / 41.62 ms, 1.029x vs 1.110x).
+61. **ggml-cpu's im2col parallelises over IC, so every thread walks the whole
+    output space and writes into shared cache lines** (moge3 CPU, 2026-12-10b/c,
+    patch `0010-ggml-generic-cpu-im2col-row-split`). The upstream loop is
+    `for (ioh) for (iow) for (iic = ith; iic < IC; iic += nth)`: the in/ioh/iow
+    nests are serial, so the outer loop overhead is paid `nth` times, and each
+    thread's writes land at `dst_data + iic*(KH*KW)` — `nth` runs only
+    `KH*KW*4` bytes apart, i.e. false sharing. Splitting the OUTPUT ROWS instead
+    (`for (ioh = ith; ioh < OH; ioh += nth)`, inner IC loop whole) gives each
+    thread a contiguous dst slice. Measured SAME-PROCESS, arms alternating, 3
+    process rounds, on the real moge3 ConvStack shapes at 32 threads:
+    **372.37 / 381.81 / 392.38 -> 286.02 / 280.09 / 282.15 ms weighted =
+    1.30 / 1.36 / 1.39x**, and end to end **1.050x** (moge3) / **1.041x**
+    (moge2). Bit-exact, MEASURED rather than argued: the bench compares the two
+    arms' dst bytes and they are IDENTICAL on all four shapes in all three
+    rounds, and the 12/12 gate log is byte-identical before and after. The
+    per-shape numbers are NOT uniform and must be quoted as such: lvl0 592
+    1.55-1.72x, lvl1 296 1.18-1.35x, lvl2 148 1.04-1.19x, **lvl3 74 0.76-0.79x,
+    SLOWER** — with OH=74 and nth=32 each thread gets 2-3 rows, so the
+    contiguous-slice benefit is smaller than the split granularity costs. The
+    weighted win is real; the per-shape regression is real; report both.
+    Corollary for attribution: the CPU gap is NOT the GEMMs. On the same shapes
+    with the same protocol, ggml-cpu's F32 encoder linears run **930.82-947.63 ms
+    weighted against torch's 1159.30-1283.91 ms (1.22-1.38x faster)**, so a
+    whole-graph 0.66x says nothing about where the time goes — measure the ops
+    before blaming the biggest-looking one. The per-shape result is not uniform
+    either: on `fc1 4096->1024` torch is FASTER (9.00-10.93 ms vs 13.56-13.97).
+
+62. **A before/after pair measured across two DIFFERENT binaries is not a
+    measurement, and neither is a number from an ad-hoc snippet that was never
+    landed** (moge3/moge2 CPU, 2026-12-10c). The first pass of the round shipped
+    a CPU im2col pair of `421.40 -> 294.98 ms (1.43x)` and a CPU end-to-end pair
+    of `2653.6 -> 2591.7 ms`, plus a torch-side `1302.49 ms` from an inline
+    snippet. None of the three can be reproduced from any landed log: patch 0010
+    had no control arm, so the two sides were two different binaries, and the
+    quoted "after" value matches NONE of the landed rounds (321.74 / 324.54 /
+    286.18). The fix is not "re-measure and quote a new number" but to give the
+    change its own control arm and land the harness:
+    (a) the patch gained `MAPGGML_NO_CPU_IM2COL_ROWSPLIT`, read **per CALL**
+    rather than `static const` — a `static` would force process-level arms and
+    defeat the same-process A/B; the cost was measured, not assumed (30 ns per
+    getenv with a 92-entry environment, 74 im2col nodes x 32 threads = 2368 calls
+    per moge inference = 0.071 ms on a 2590 ms CPU run, 0.003%);
+    (b) `tests/cpu_ops_bench.cpp` section C alternates the two arms inside ONE
+    process and compares the two arms' dst BYTES, so bit-exactness is a
+    measurement rather than an argument;
+    (c) `tests/torch_cpu_linear_bench.py` is the landed, re-runnable torch twin
+    instead of an inline snippet;
+    (d) `run_cpu_matched.sh` fixes the CPU RATIO, which until then divided a
+    10-rep torch min by a 30-rep cpp min — the exact mismatch the moge2 report
+    itself flags as invalid ("more repeats make a GPU min better but a CPU min
+    worse"). The corrected ratios are 0.663x (moge3) / 0.670x (moge2).
+    Check before quoting: every number in a report must be greppable in a landed
+    log, and a superseded number must stay in the record with the reason
+    (RESULTS.md §18.9), not be silently overwritten.
+
+63. **A normalisation key that STRIPS a distinguishing token silently drops
+    rows when two of them normalise to the same key** (moge3 Vulkan profile
+    parser, 2026-12-12). `parse_vk_profiles.py` stripped the src0 dtype from
+    the MUL_MAT label so the three arms of an A/B share a key set, then stored
+    rows with a plain `block[key] = (cnt, per, tot)`. `MUL_MAT f16 m=1369
+    n=1024 k=1024` (3 nodes) and `MUL_MAT f32 m=1369 n=1024 k=1024` (4 nodes)
+    therefore collided and the later row OVERWROTE the earlier one: 3 nodes
+    (165.9 us) vanished from every arm and the sum-of-per-op-mins was 153.6 us
+    too low, with no error and no warning. The fix is to SUM colliding rows
+    (cnt and total) — the only lossless merge — and to add an independent
+    cross-check: the corrected table's node total is 1052 and
+    `dot_op_census.py`'s census of the same graph is also 1052. A parser that
+    aggregates by a normalised key must always assert a total it did not
+    derive from the same rows.
+
+64. **A microbench arm that ADDS an explicit precision call on top of an
+    env-selected compute type is not the production configuration** (moge3
+    encoder linears, 2026-12-12). `tests/vk_ops_bench.cpp` section K called
+    `ggml_prec_set_acc(r, GGML_PREC_F32)` **and** set
+    `MAPGGML_F16_GEMM_ACC32=1`, while production only sets the env (the
+    builder's `vk_f16_acc32()` hook is Vulkan-only, so on CUDA the FP32
+    accumulate comes from `get_compute_type()` alone). On `1024x1024x1370` the
+    two differ by **1.48x**: `prec_set_acc(F32)` + env 0.0628 ms, env only
+    0.0424 ms, `prec_set_acc(DEFAULT)` 0.0425 ms, F32 weights 0.0563 ms. The
+    first version of K therefore reported "Vulkan 0.826x of CUDA" when the
+    production arm says **1.348x the other way** — a 2x error in the sign of
+    the round's headline ratio. Rule: when a bench needs a knob production
+    does not set, measure the production arm too and print both; "more
+    explicit" is not "more correct".
+
+65. **An `n_rep`-copies-per-graph microbench measures L2, not DRAM, whenever
+    `n_rep x bytes_per_copy` is under the L2 size — and the Vulkan/CUDA ratio
+    FLIPS across that line** (moge3, 2026-12-12). On `ADD
+    {1024,1370}+{1024,1370}` (16.8 MB/op) on an RTX 4090 (72 MB L2, 1.008
+    TB/s DRAM peak): n_rep=4 (64.2 MB working set) gives vk 0.0086 ms / cu
+    0.0055 ms = **1947 / 3074 GB/s**, i.e. 1.9x / 2.9x the DRAM peak, and a
+    vk/cu of 1.56x; n_rep>=8 (>=128 MB) gives 0.0206 / 0.0190 ms = 816 / 886
+    GB/s and a vk/cu of 1.07x. So the same op, same process, same binary
+    reports a 1.46x different ratio depending only on `n_rep`. Two fixes, both
+    needed: (a) `run_flushed()` in `tests/vk_ops_bench.cpp` computes a 256 MB
+    add (768 MB of traffic) untimed before every timed iteration, control arm
+    `MAPGGML_BENCH_NO_L2_FLUSH=1`; (b) decide which cache state MODELS the
+    real graph before quoting anything — the real graph's ops consume data the
+    previous op just produced, so they are L2-**warm**, and that is verified
+    by matching the perf logger: un-flushed reproduces the Vulkan profile
+    within 6% per family (encoder linears 12.586 vs 13.43 ms, flash 4.965 vs
+    4.320, conv_transpose 1.778 vs 1.810) while flushed does not (7.661 /
+    3.637 / 1.487). A number without a stated cache state is not a
+    measurement.
+
+66. **A per-op microbench SUM is not an attribution of an end-to-end gap, even
+    when every row is individually correct** (moge3 Vulkan, 2026-12-12). The
+    L2-warm, production-arm sum of the five op families is vk 44.837 ms / cu
+    43.740 ms = **+1.097 ms**, against an end-to-end gap of **+7.34 ms**
+    (46.44 vs 39.10). The reason is measurable and one-sided: the microbench's
+    CUDA sum (43.740 + ~3 ms for the 28 convs section L does not cover) is
+    46.7 ms against nsys's 40.64 ms of kernel time for the same run, a **15%
+    over-estimate on CUDA only** (the Vulkan side matches the perf logger
+    within 6%). Consequence: the per-family vk/cu RATIOS may be quoted, the
+    SUM may not, and the "which family is the gap" question needs a per-node
+    GPU-time attribution on BOTH backends with the SAME method — `ggml-cuda`
+    has no `GGML_VK_PERF_LOGGER` counterpart, and nsys cannot separate patch
+    0007's four conv_transpose cuBLAS GEMMs from the encoder GEMMs by kernel
+    name (that mis-attribution is what produced the false "CONV_TRANSPOSE is
+    4.92x behind" hypothesis; the microbench shows Vulkan is 2.9x FASTER).
+    The CPU side got the missing instrument in the same round: ggml patch 0012
+    is a per-node wall-clock logger on the REAL CPU graph, which is what
+    turned the CPU attribution from "415 of 804 ms" into a complete table
+    (pitfalls #67-#69).
+
+67. **A symbol-level profiler can make an entire op family INVISIBLE** (moge3
+    CPU, 2026-12-12). `perf record` attributed ggml's CPU
+    `CONV_TRANSPOSE_2D` family to **10.8 ms**; the patch-0012 per-node logger
+    measures it at **170.50 ms** per iteration (152.36 ms as per-node mins),
+    i.e. 6.4% of the iteration. The cause is mechanical: that op runs no GEMM
+    symbol, so perf filed its time under generic loop/memcpy symbols, and the
+    round's whole "the gap is conv path + encoder GEMM + GELU" story was built
+    on the resulting hole. When an op family is missing from a symbol profile,
+    suspect the profiler before the model — and get a per-NODE timer.
+
+68. **A per-node MIN over several iterations sums to LESS than any single
+    iteration** (moge3 CPU, 2026-12-12). The patch-0012 logger's per-node min
+    over 4 steady blocks sums to 2392.64 ms while the fastest single block
+    sums to 2659.54 ms — 11% low, because each node's minimum comes from a
+    different iteration. Any comparison against another implementation's
+    SINGLE profiled run must use one iteration per side, not a min-sum.
+
+69. **Aggregating a per-node profile by DST shape hides the operand shapes**
+    (moge3 CPU, 2026-12-12). The 120 MUL_MAT nodes with dst (1024,1370) are
+    96 x src0{1024,1024} (qkv/proj) and 24 x src0{4096,1024} (fc2) — a 4x
+    FLOP difference behind one row — and the conv path has the src0/src1 roles
+    **inverted** relative to the linears (src0 is the im2col dst there, not the
+    weight). The dot label's leading integer IS the node index
+    (`ggml_graph_dump_dot` prints the loop variable), so join the profile with
+    the dot graph BY NODE INDEX and classify by src shapes; a dst-shape table
+    silently averages fc2 into proj.
+70. **A GEMM's output layout is `[n][m]` with m FASTEST — reading it as
+    `[m][n]` is not a rounding difference, it lands unrelated products in
+    every element** (moge3 CPU conv_transpose, patch 0013, 2026-12-12).
+    `llamafile_sgemm(params, m, n, k, A, lda, B, ldb, C, ldc, ...)` writes
+    `C[ldc*(jj+j) + (ii+i)]`, i.e. ggml's `{m, n}` convention, so a scatter
+    that consumes the staged output must index `o[pix*ldc + m]`. The first
+    version indexed `o[m*NP + pix]`: it ran 3.5x faster, produced no NaN, no
+    crash and a plausible-looking 3.4x speedup — and every value was wrong
+    (`max_abs` 36.7, `max_rel` 4e6 against the control arm). A timing-only A/B
+    would have shipped it. Two rules follow: (a) any staged-buffer rewrite
+    needs a VALUE-level diff against the control arm in the microbench, never
+    a timing comparison; (b) a boolean "bytes DIFFERENT" is not a measurement —
+    a real layout bug (`max_abs` 36.7) and a legitimate summation-order change
+    (`max_abs` 2.3e-5) print identically. Print `max_abs`, `max_abs/max|off|`
+    and the median relative error.
+71. **A per-element RELATIVE error is meaningless for a cancelling inner
+    product** (same round). A 1024-term dot that cancels to ~1e-6 has a
+    relative error of 4e6 for a 1e-9 absolute rounding difference, so
+    `max_rel` over all elements flags a correct kernel as broken. Report
+    `max_abs`, the same `max_abs` normalised by the tensor's own max magnitude,
+    and the MEDIAN relative error over the elements that are not ~0 (which is
+    the statistic the gate uses anyway).
+72. **Choose the GEMM's m ordering to make the CONSUMER's reads contiguous**
+    (patch 0013). The four conv_transpose phases can be stacked along m as
+    `p*Cout + co` or as `co*4 + p`; both are one GEMM of the same size, but
+    with `co*4 + p` the four phases of one output channel are adjacent floats,
+    so the phase scatter reads ONE cache line per (pixel, co) instead of four.
+    Measured on the 148x148x128 shape: 5.41 -> 4.64 ms for the same arithmetic.
+    When a GEMM feeds a scatter, pick the row order from the scatter's access
+    pattern, not from the natural loop nesting.
+
+73. **An upstream version bump can change an ASSUMPTION a local patch depends
+    on, and the failure only shows up on ONE backend and ONE model** (0.24.0 ->
+    0.27.0, patch 0014). ggml 0.27.0 derives the cuBLAS leading dimension as
+    `ldc = nb1 / sizeof(float)`, which is right only for an F32 dst; our
+    direct-output path (old lever 0022) writes dst in the COMPUTE type, so an
+    F16 dst needs `nb1 / sizeof(cuda_t)`. The symptom was
+    `cublasGemmEx ... GEMM_EX parameter number 16 had an illegal value` and a
+    SIGABRT in **pi4 CUDA only** — CPU, Vulkan, moge2 and moge3 all passed,
+    because none of them ever produce an F16 dst. Two lessons: (a) a version
+    bump is not a rebase, it is a re-audit of every line the local patches
+    READ (here a single `ldc`), and (b) the fleet gate must include the model
+    that exercises the unusual path — moge2/moge3 alone would have shipped a
+    CUDA build that aborts on pi4. Note also that a wrong `ldc` is only
+    REJECTED when it drops below `m`; a shape with `ne0/2 >= ne01` would have
+    produced a silently wrong GEMM instead.
+
+74. **A candidate build tree configured with `-DGGML_CUDA=ON` but not
+    `-DMAP_GGML_CUDA=ON` gates every GPU cell on the CPU** (0.27.0 candidate,
+    2026-12-12). `GGML_*` only builds the backend library; `MAP_GGML_*` is what
+    defines `MAP_USE_CUDA` / `MAP_USE_VULKAN` in `src/backend.cpp`, and without
+    it `init_backend("auto")` falls through to CPU. The first candidate's
+    "12/12 PASS" matrix had CPU, CUDA and Vulkan rows printing IDENTICAL
+    numbers to 7 digits — that is the tell. Always read the `backend:` line of a
+    GPU gate log (or the `backend` field of the `--timing` JSON) before quoting
+    any GPU gate or latency row; a byte-identical CPU/CUDA/Vulkan triple is
+    evidence of a mis-wired build, not of a bit-exact port.
+
+75. **A per-node GPU profile is NOT the composition of the production gap —
+    the method inflates the two backends by DIFFERENT factors** (2026-12-12,
+    `results/gpu_node_attrib_2026-12-12/`). Splitting the graph into
+    single-node views (the only way to get per-node times without a ggml patch)
+    removes whole-graph CUDA-graph replay AND Vulkan command-buffer batching
+    and adds one synchronize per node. Measured on moge3 f16: CUDA
+    profiled/production = **1.0413x**, Vulkan = **1.5566x** (per-submitted-node
+    overhead 1.52 us vs 24.55 us), so the profiled Vulkan/CUDA gap is +31.89 ms
+    against a production gap of +7.66 ms — 4.2x. Two "corrections" (uniform
+    inflation; fixed per-node overhead) both reproduce the production total BY
+    CONSTRUCTION and disagree about which family carries the gap, which is the
+    evidence that neither assumption holds. Report the profiled table as the
+    measurement, print the residual, and write **未归因** for the production
+    composition unless GPU-side timestamps (CUDA events / Vulkan query pool)
+    were added. Related: pitfall #59 (the Vulkan perf logger syncs every node
+    and already destroys command-buffer overlap) — the same trap, now quantified.
+
+76. **A post-run SM-clock sample measures the IDLE state, not the run** — this
+    box idles at 360-900 MHz between jobs, so sampling `clocks.sm` after an arm
+    finishes both rejects good runs and accepts nothing useful. Sample every
+    0.25 s WHILE the arm runs and gate on the BUSY samples only (util >= 20%):
+    a run also contains model load / graph build / output writes, during which
+    the GPU is legitimately downclocked (one CUDA arm's unfiltered median was
+    dragged to 795 MHz by 495 MHz idle samples while its busy median was
+    2640 MHz). Measured 2026-12-12: 12/12 arms valid on attempt 1 with busy
+    medians 2640-2730 of 3105 MHz.
+
+77. **Promoting ONE FILE per backend silently carries the other quant's bar
+    from the wrong round** (2026-12-12, `moge_gpu_ab_shipped_2q_2026-12-12/`).
+    The v1 promote copied the round holding the **f16** minimum, so the q8_0
+    entry inside that file could sit above the session q8_0 minimum — measured
+    deviations 0.0000 / 0.3281 / 0.8758 / 0.0000 % across the four cells. The
+    real bound is that quant's inter-round spread, NOT a constant (the "up to
+    0.9%" wording only held because 0.9 happened to be just above this
+    session's spread). Promote PER QUANT and write the provenance into the file
+    (`promoted_from`); merging entries across rounds is fine only because every
+    entry still comes from the SAME alternating session.
+
+78. **`LD_PRELOAD` interposition of `ggml_backend_graph_compute` gives a
+    per-node GPU profile with ZERO source change** — no ggml patch, no `src/`
+    edit, shipped binaries stay byte-identical, so no gate has to be re-run for
+    a measurement tool (`results/gpu_node_attrib_2026-12-12/node_prof_preload.c`).
+    Three practical details: (a) `struct ggml_cgraph` lives in the internal
+    `src/ggml-impl.h`, and `ggml_graph_view` is NOT exported by
+    `libggml-base.so.0.27.0`, so build the view by hand with designated
+    initialisers (`.nodes = graph->nodes + i`, `.n_nodes = 1`, `.uid = 0` —
+    uid 0 is what makes ggml-cuda key its graph cache on the node and settle);
+    (b) the real function is `async + synchronize`, so every single-node call
+    is wall-clock closed; (c) the interposer writes a prof call's NODE lines
+    BEFORE its CALL line, so a parser must attach them lazily. Views/no-op
+    nodes must be skipped (the backends skip them too) and recorded as 0 us.
+
+79. **A binary's string table is NOT evidence about which source produced it —
+    GCC splits literals into 16-byte vector constants** (2026-12-12,
+    `results/gpu_node_attrib_2026-12-12/shipped_binary_reproducibility_2026-12-12.txt`).
+    When a TU's mtime is newer than the shipped binary, the cheap check ("does
+    `strings bin | grep -F <literal>` find every literal of the current
+    source?") produces FALSE positives: the operands of vectorized string
+    comparisons are emitted as 16-byte constants in `.rodata.cst16`, so
+    `"bb.rope_embed.periods"` is stored as `bb.rope_embed.pe` + a separate tail
+    chunk and `"gdec.global_gates"` as `gdec.global_gate`. Five production-path
+    literals looked "missing" that way and would have been reported as a stale
+    binary. The decisive check is a deterministic recompile: rebuild ONLY the
+    suspect TU with that build dir's own `flags.make` into a scratch object
+    OUTSIDE the build dirs (no build state touched) and `cmp` it against the
+    object actually linked into `bin/vggt-cli` — with no `__DATE__`/`__TIME__`
+    in the source the result is byte-stable. Measured: build-cpu / build-cuda /
+    build-vulkan objects all BYTE-IDENTICAL, i.e. the shipped binaries WERE the
+    current source and the newer mtime was a content-neutral write. Corollary:
+    `make -n` reporting "would rebuild" is a mtime statement only, never a
+    content statement; verify by recompile-and-compare before concluding
+    anything about binary/source drift.
+
 ## 5. Debugging methodology (proven localization chain)
 
 ```
@@ -939,43 +1523,6 @@ all of the above ─────────────────────
 ## 8. Integrated models and current status (accuracy/latency re-measured 2026-11-27 — mapanything latency 2026-11-28, gate re-run 2026-11-28 after the CPU encoder dequant-staging fix: 57/57 PASS + 3/3 for the mapanything q5_K tier added later that day, thresholds unchanged; per-lever history of pi4 in its row)
 
 | Model | gate | official bench | paper protocol | recon/charts | speed vs official |
-51. **A per-checkpoint noise floor is not an integration bug — prove it by
-    ELIMINATING, not by arguing** (moge3, 2026-12-08). moge3's Vulkan f16 gate
-    floor came out 3.6x moge2's (0.00683 vs 0.00190) on the SAME build, same
-    frames, same graph shape. Three cheap controls settled it in one session:
-    (a) a new output branch cannot be the cause if it never feeds the metric —
-    binary-patching the GGUF's `has_normal_head` bool to false (ONE byte, every
-    tensor kept) reproduced local_points / depth / scale BIT-IDENTICALLY;
-    (b) build an f32 GGUF of BOTH checkpoints: moge3 stays at 0.00678 while
-    moge2 gives 0.00180, so the backend's f32 shaders are fine and the floor
-    tracks the WEIGHTS; (c) if the QUANTIZED tier is MORE accurate than f16/f32
-    (Vulkan q8_0 0.00263 vs f16 0.00683), the cause is a shader-path difference
-    (quantized matmul vs f32 GEMM), not precision loss. Then calibrate the new
-    model its OWN thresholds instead of inheriting a sibling's — and re-check
-    any placeholder floor while you are there: moge3's normal gate had been
-    `0.050 * scale`, two orders of magnitude too loose to ever catch a
-    regression.
-
-52. **A shared /tmp output prefix turns a "regenerated" chart into a lie —
-    verify the dump's PROVENANCE, not its shape** (moge3, 2026-12-09).
-    `e2e_gate_matrix.sh` writes EVERY cell to the SAME `/tmp/gate_matrix/out`
-    prefix, so a path that held moge2 f16 CUDA an hour ago holds whatever the
-    last cell wrote. Regenerating moge2's parity scatter from it produced
-    local_points corr 0.97108 and depth corr **-0.44055** — a figure that
-    reads as a catastrophic regression and is really a moge3 q8_0 Vulkan dump
-    scored against moge2's torch reference. The decisive detail: the two dumps
-    are the SAME SIZE (both 1x518x518x3), so `np.fromfile().reshape` raises
-    nothing and every downstream size assertion passes. Fix:
-    `plot_charts_model.py::check_cpp_prefix` reads the CLI's own
-    `<prefix>.meta.json` and refuses a dump whose gguf stem is not this arch,
-    or whose quant is not the f16 the scatter's title asserts (a backend
-    mismatch only warns, since the panels stay meaningful). Generalize: when
-    several producers share one scratch path, the consumer must validate
-    provenance — which model, which tier — because size and dtype are not
-    identity. Corollary: after a bad regeneration, `git restore <chart>`
-    immediately; the wrong figure is otherwise one `git add -A` away from
-    being committed as a measured result.
-
 |---|---|---|---|---|---|
 | vggt-omega | 9/9 (2026-11-28, f16/q8_0/q6_K x 3 backends on the teaser frames; q8_0 CPU depth 0.01707 FAIL -> 0.00544 after the CPU encoder dequant staging, thresholds untouched, pitfall #45; q6_K CPU depth 0.02623 < 0.035) + 256-text (cos 1.0); f32 GGUF retired 11-28 | ✅ 130 sets (2026-11-27: AUC@5 78.31 vs official 79.53; 13-set 512/416/256-text matrix re-run, `results/eval_eth3d_matrix.md`) | — (no paper protocol) | ✅ (2026-11-27) | CUDA q8_0 0.88x (strong official baseline; shared desktop load) |
 | vggt-1b | 6/6 (f16/q8_0 x 3 backends, 2026-11-28; q8_0 CPU depth 0.01852 vs thr 0.022 = the tightest fleet margin) (+points output); q5_K retired 11-28 (best pointmaps/ATE by 0.02%/6% over f16, worst depth/AUC@5/rotation); q6_K removed 10-01 | ✅ 130 sets (518x336 since 2026-11-27; the 09-20 f16 table was 512x336) | — | ✅ (2026-11-27) | CUDA q8_0 1.63x / Vulkan 1.46x |
@@ -984,6 +1531,8 @@ all of the above ─────────────────────
 | pi4 | 6/6 shipped (f16/q8_0; the 2026-11-28 re-gate log reads 9/9 incl. the three f32 cells of the tier retired later that day: only the q8_0 CPU cell moved, pose16 0.01287 -> 0.00750 / lp 0.01306 -> 0.00665 / scale 0.01556 -> 0.00501, the other 8 cells identical to the lev24 archive; **K tier stops at q8_0** — q6_K metric-scale rel 0.12, removed 11-21) + tracking gate 9/9 (tracks/vis/conf/dynamic_mask/tracks_3d, 11-22; geometry bit-exact under --tracking) + f16act tier 3/3; vk16 re-gate kart 9/9 + teaser 9/9 + f16act 3/3 (11-23, outputs BIT-EXACT); p0008 + lev4 re-gate kart 9/9+6/6 + teaser 9/9+6/6 (11-23); lev5 conv16 re-gate kart 9/9+6/6 + teaser 9/9+6/6 = 30/30 (11-23); lev6 GPU-idx re-gate kart 9/9+6/6 = 15/15 (11-24, GPU vs host outputs BIT-EXACT); lev7 tc-submconv re-gate kart 9/9+6/6 = 15/15 (11-24, patch 0010, f16act tier keeps scalar order); lev8 dec16 re-gate kart 9/9+6/6 + teaser 9/9+6/6 = 30/30 (11-24, builder-only, f32 weight tier keeps F32 decoder); lev9 ph16 re-gate kart 9/9+6/6 + teaser 9/9+6/6 = 30/30 (11-24, builder-only, scoped a_ph16 flag); lev10 GN-mb+im2col-f16-src re-gate kart 9/9+6/6 + teaser 9/9+6/6 = 30/30 + pi3x shared 8/9 known frame-sensitive (11-25, patch 0011, f16-only GN multi-block + im2col F16-src, f32 legacy untouched); lev11 encoder-F16-island default-on re-gate kart 9/9+6/6 + teaser 9/9+6/6 = 30/30 but PERF NET NEGATIVE, REVERTED (11-25, builder-only, §5.17); lev12-B Vulkan GET_ROWS vec fleet gate 16/19 (3 FAILs bit-identical under MAPGGML_NO_GET_ROWS_VEC = pre-existing threshold drift, ZERO 0012 effect) + pi4 f16act 6/6 (11-24, patch 0012); lev12-D enc16 default-on re-gate kart 9/9+6/6 + teaser 9/9+6/6 = 30/30 (11-24, builder-only, lev11 verdict REVERSED — churn premise falsified by GB_TRACE, §5.18); lev13 Vulkan series re-gates 30/30 EACH (11-25: vk-1 GN tree builder-only, vk-2 patch 0013 ph16/i2c16 Vulkan f16act tier BIT-EXACT, vk-4 patch 0014 conv0 device idx 7/7 outputs bit-exact); lev14-vk5 patch 0015 subgroup-per-row NORM re-gate kart 9/9+6/6 + teaser 9/9+6/6 = 30/30 + fleet Vulkan 18/18 (precise double-pin on norm.comp+norm_subgroup.comp; vggt/omega borderline depth thresholds recalibrated to measured LCG-frame floors, 11-25); lev21/lev22 re-gate 9/9 + f16act tier 6/6 + fleet Vulkan 21/21 (11-27, outputs BIT-EXACT: 9 md5s incl. the opt-in VK f16act tier + 13 CUDA --tracking files); Vulkan staged-F16 turned OFF (CUDA only) re-gate 9/9 + f16act 6/6 + fleet VK 21/21 (11-27); lev23 refiner aug-concat -> cpy re-gate 9/9 + f16act 6/6 (11-27, builder-only CUDA, bit-exact); lev24 refiner pool-fuse + tc-bias re-gate 9/9 + f16act 6/6 (11-27, patch 0003, CUDA-only, outputs BIT-EXACT incl. 14 tracking files, Vulkan binary md5 unchanged) | ✅ 130 sets (2026-11-27: cpp f16 within 1% of torch on depth / pointmaps / ATE; the metric_scale +2.8% is the official bf16 autocast's own offset; viewer scene.json structurally == example.py) | — (official protocol) | ✅ | CUDA f16 geometry ~203 ms loaded-day (lev12-D enc16 default-on 5-round A/B 214.9->203.0 = -11.9 ms, 0.945x, §5.18; lev10 same-load A/B 260.5->247.6 = -12.9 ms, 1.052x; lev9 229.2->223.3 = -5.9 ms, 1.027x; lev8 244.8->228.8 = -16 ms, 1.07x; lev7 loaded-day 317->267 = -50 ms, 1.19x) / Vulkan ~293 ms stable-loaded-day (lev14-vk5 patch 0015 subgroup NORM geo -21.1/trk -22.8 ms 3/3 stable rounds r4-r6; lev13 series 472.6->320: vk-1 GN tree -55.4 geo/-70.0 trk builder-only + vk-2 patch 0013 phead F16 island -22.6/-20.3 + vk-4 patch 0014 conv0 device idx -23.0/-23.2, each 3/3 rounds; vk-3 encoder island FLAT -0.3 NOT shipped — Vulkan GEMMs ALREADY f16 via NV_coopmat2, lev14 survey falsified the F32 premise; lev12-B GET_ROWS vec -35.2/-41.6, patch 0012) = 0.63x vs torch 183.7 ms (was 0.076x; phase-2 fused submconv + typed-f16 getrows + v8 occupancy split + host/zdom compression + vk16 + p0008 phead GN-f16 island + batched-async upload + lev5 phead conv16 im2col-F16 + lev6 GPU-side refiner index build (patch 0009, host floor ~74 ms eliminated, upload→0, §5.12) + lev7 tensor-core fused gather+GEMM (patch 0010, mma.m16n8k16 warp-autonomous cp.async + split-K, lvl0 12.9x/lvl1 4.0x/lvl2 1.68x microbench, deep lvl3/4 honest negative keep cuBLAS, §5.13) + lev8 geometry-decoder F16 island (builder-only, s=1 probe-verified, qk_norm/grid-rope/TimeGates f16, CUDA f16/q8_0 tiers, stage1 -13 ms, §5.14) + lev9 phead F16 island (builder-only, s=1 probe max 11.55, scoped a_ph16 flag, im2col-boundary casts, stage2 -6 ms, §5.15) + lev10 GN multi-block f16 + im2col F16-src (patch 0011, f16-only GN mb 29x microbench 1824->62.8us, im2col 5/5 BIT-EXACT, f32 legacy untouched so no other-model re-gate, stage2 -24 ms, §5.16) + lev11 encoder F16 island default-on NET NEGATIVE, REVERTED (builder-only, stage1 -5 ms but f16 depth perturbation spreads refiner voxels -> graph B rebuilds every iter + bigger submconv, same-load A/B geometry +59.79 ms 0.80x / tracking +53.75 ms 0.93x, enc16 = f16a() restored stays opt-in, §5.17) + lev12-B Vulkan GET_ROWS vec (patch 0012, narrow-row lane waste 32/512 -> flat 16B uvec4 mapping, f16 lvl0 microbench 2.26x bit-exact, production GET_ROWS 116.2->77.6 ms, §5.18) + lev12-D enc16 default-on REVERSAL (monotonic gb_caps already fixed the lev11 churn — GB_TRACE one rebuild both scenes, stage3 flat, geo -11.9 ms, MAPGGML_NO_ENC16 ctrl, §5.18); lev12-A deep tc co-split grid.z and lev12-C phead fused implicit-gemm HONEST NEGATIVES at microbench (0.50x/0.86x and 0.35x, no production change, lev12_cosplit/ + lev12_phead_fused/); Vulkan fused-submconv prototyped and REVERTED — scalar FMA 3x slower than coopmat im2col, p0007_negative/; remaining gap = Vulkan host idx ~43 + upload ~27 = ~70 ms floor (pooled levels 1-4 still host-built; full GPU hashmap port planned S1-S5 in lev14_gap1_plan/, the hashmap-free conv0 slice shipped as 0014) + refiner im2col GEMM 62.8 ms at 22-60 TFLOPS (lev12-C falsified fused implicit-gemm) + small-op dispatch tax ~49 ms (lev14 survey per-op profile; backbone F32-coopmat premise FALSIFIED — NV_coopmat2 f16 already active, Gap2 closed) + phead finest-conv compute bound, see pi4_report.md §5.5-5.20; **lev15–lev20 (11-26/27, `benchmarks/results/pi4/lev14_gap1_plan/README.md` §5): Vulkan host index gap closed (patches 0016-0020, device bins/pool/fill + coopmat2 fused submconv), CUDA 210 -> ~159 ms and Vulkan 272 -> ~152 ms quiet (same-binary dg A/B); same-scene interleaved x3 with persistent desktop load: torch fp32 187-189 / CUDA 183 / Vulkan 171 ms = CUDA 1.02x, Vulkan 1.09x FASTER than official, parity reached — official bench re-run 11-27 keeps depth/pointmaps/ATE within 0.4% of torch; the remaining metric_scale +2.8% is the official bf16 autocast's OWN offset (cpp == torch fp32 raw msf to 0.09%, `lev20_devglue/README.md` §6.1, AGENTS #43); lev21/lev22 (11-27, `benchmarks/results/pi4/lev21_fastpath/`, bit-exact, AGENTS #44): refiner epilogue into graph B (Vulkan glue 5.77->1.48 ms/frame), load-time staged F16 island weights + patch 0022 cuBLAS direct F16 dst (CUDA e2e 165.6->150.7 ms = -9.0%, stage1 -22%; staged F16 is CUDA-ONLY: on Vulkan it fires only under --f16-act, -0.6% for +81 ms load, turned off 11-27 — the earlier 'neutral on Vulkan' A/B was an EMPTY test on the default path, which has no island, §6), patch 0021 Vulkan refiner sync-point merge (host_idx 3.98->2.04 ms); largest remaining stage = refiner 64 ms**; lev24 (11-27, `benchmarks/results/pi4/lev24_pool_fuse/`, patch 0003, bit-exact): one fused CUDA kernel replaces the refiner's 8x get_rows + 7x add per pool layer (graph B 360->280 nodes) and the tc submconv adds its bias in the epilogue — same-binary interleaved A/B CUDA f16 stage3 68.6->63.3 ms (-5.3 ~ -6.0), e2e 162.0->156.3 ms (-3.5 ~ -4.7%); bias fold is wall-clock neutral (-0.15 +- 0.79 ms) and kept for fewer nodes; the 11-27 bench_latency row is CUDA f16 171.5 ms / Vulkan 189.9 ms (same-load interleaved vs torch 183.7 ms = CUDA 1.07x, Vulkan 0.97x; CPU f16 14.6 s re-measured 11-28, `models/MODEL_CARDS.md` §1.1)** |
 | mapanything | 9/9 (f16/q8_0/q5_K x 3 backends, 2026-11-28; q8_0 CPU depth 0.00128 -> 0.00778 with the CPU encoder dequant staging, thr 0.03; q5_K CPU pose_raw 0.00746 / depth 0.05029 / pts3d 0.04564, thr 0.06 / 0.06 / 0.12, a separate 3/3 run appended to the 11-28 log); q6_K retired 11-28 (best on no headline metric of the 11-27 130-set table), q5_K re-added 11-28 as a size tier (0.90 GB = 68% of q8_0; weakest shipped tier on 5 of 6 headline metrics) | ✅ 130 sets (torch column == 10-06 bit-exactly) | — (the official protocol IS its paper protocol) | ✅ (2026-11-27) | CUDA q8_0 1.91x / Vulkan 1.30x / CPU 1.11x (q8_0; all three backends re-measured 11-28 in a heavier shared-load session, f16 control +12% / +23% / +4% vs the fleet rows — compare within the model) |
 | dust3r | 9/9 (f16/q8_0/q6_K, 2026-11-28; q6_K CPU lp 0.03234 -> 0.01314 with the CPU encoder dequant staging; f32 GGUF retired 11-28; q5_K removed 10-01, dominated by q6_K) | ✅ 130 sets (pose via closed-form Procrustes) | — (the official protocol is its protocol) | ✅ (2026-11-27) | CUDA q8_0 1.71x / Vulkan 1.73x / CPU 1.35x (q8_0, 11-28) |
+| moge2 | 6/6 (f16/q8_0 x 3 backends, 2026-12-11 after patch 0011 + the CPU conv-tail reshape; log `results/gate_matrix_moge_vk0011_final_2026-12-11.log`, 12/12 PASS, and `diff` against `gate_matrix_moge_vk0010c_final_2026-12-10.log` is **0 lines**, so both CPU levers are bit-exact at MODEL level. Re-run 2026-12-12 after the final rebuild of all three build dirs: `results/gate_matrix_moge_vk0011_final_2026-12-12.log`, 12/12 PASS, md5-identical to both previous logs. Re-run 2026-12-12 after **ggml patch 0013** (CPU conv_transpose k==s==2 as ONE tinyBLAS GEMM): `results/gate_matrix_moge_vk0013_final_2026-12-12.log`, **12/12 PASS**, no threshold touched; `diff` vs the vk0012 log is 13 lines = one nohup banner + three CPU cells moving in the LAST printed digit (moge2 q8_0 CPU intrinsics fx/fy 1.2058380 -> 1.2058381), **every med_rel unchanged**, CUDA/Vulkan cells byte-identical. Unlike 0010/0011, patch 0013 is **NOT bit-exact** (rounding level, pitfall #70-#72). The 2026-12-10c run is the same 12/12 with patch 0010 + the Vulkan F16-native staging with FP32 accumulate; an arm WITHOUT the FP32 accumulate FAILED 4 metrics on moge3 f16 Vulkan — pitfall #60). **Re-gated 2026-12-12 on the SHIPPED ggml 0.27.0 binaries: 12/12 PASS** (`results/ggml_upgrade_0270/gate_shipped_fleet_0270.log`, fleet 69/69), split per arch into `results/moge2/gate_matrix_moge2_2026-12-12_0270.txt`; `diff` vs 12-10c = two CPU intrinsics cells moving in the LAST printed digit (1.2025533 -> 1.2025535, 1.2058380 -> 1.2058381), every med_rel unchanged, CUDA/Vulkan cells byte-identical | ✅ 10 benchmarks / 7500 images, two-sided (RESULTS.md §12.2) | — (the official MoGe harness IS its protocol) | ✅ (2026-12-10) | CUDA f16 1.481x / Vulkan f16 1.225x (same-load interleaved, 12-10c) / CPU f16 **0.718x** (torch + cpp shipped + cpp pre-round in ONE session, matched warmup/repeats, 12-11 — **NOT updated after patch 0013**: the torch arm was NOT re-measured, so the two-sided CPU ratio has no patch-0013 value yet; the missing measurement is a matched-protocol torch-vs-cpp re-run on the 0013 binaries). cpp CPU latency after patch 0013 (12-12, min over 2 clock-gated rounds): f16 **2142.45** / q8_0 **2142.35** ms vs vk0011 2237.64 / 2213.81 = **1.0444x / 1.0334x**; same-binary A/B 1.0407x. Vulkan/CUDA is still **1.188x** on the vk0011 final binaries — NOT parity, NOT attributed; this round's GPU rows were NOT re-measured because an unnamed co-tenant pinned the SM clock to 405-480 of 3105 MHz, which the repo's own `clk*2 >= maxclk` predicate refuses (RESULTS.md §21.7). **SUPERSEDED 2026-12-12 by the shipped ggml 0.27.0 measurement**: CUDA f16 **1.5063x** / Vulkan f16 **1.2310x** / CUDA q8_0 **1.6094x** / Vulkan q8_0 **1.2645x** vs the official pytorch-cuda arm (torch fp32 **50.10 ms**) — ONE alternating session, arm order rotated every round, min-of-30 per arm per round then min over 3 rounds, SM clock 2730/3105 MHz sampled after every arm, spread ≤ 2.28% (`results/moge_gpu_ab_shipped_2q_2026-12-12/`); an independent f16-only replicate session gives 1.4850x / 1.2183x (torch 49.51 ms), i.e. the two sessions agree within 1.5%. CPU f16 **0.726x** on the same 0.27.0 binaries (matched one-session 3-arm, torch 1551.05 vs cpp 2136.84 ms, `results/ggml_upgrade_0270/cpu_matched3_0270_2026-12-12.txt`); a SECOND same-session CPU run the same day (warmup 5 / repeats 30, 2 rounds, `results/moge_cpu_ab_shipped_2026-12-12/`) gives **0.7587x** f16 / 0.7616x q8_0 (torch 1570.33 vs cpp 2069.79 / 2061.82 ms) — same verdict, ~4% apart, which is the CPU floor moving with the box's thermal state. The clock-gated GPU session this row was waiting for HAS happened, and §19.6's per-node GPU attribution was MEASURED 2026-12-12 (same LD_PRELOAD method on BOTH backends, one clock-gated session, `results/gpu_node_attrib_2026-12-12/`): production CUDA 33.14 / Vulkan 40.57 ms = **1.2243x**, per-node profiled 35.20 / 65.00 ms with measured method inflation 1.0622x / 1.6021x (pitfall #75) — family table in RESULTS.md §22.11. The **production** gap's family composition stays **未归因**: the method inflates the two backends asymmetrically, so the profiled gap (+29.80 ms) is 4.0x the production gap (+7.43 ms), and closing it needs GPU-side timestamps (CUDA events / Vulkan query pool) = a ggml patch. CPU per-node families re-anchored post-0.27.0 on moge3 (§22.12): logger total 2659.54 -> **2350.22 ms**, of which patch 0013 is **116.34 ms** (same-session control arm) |
+| moge3 | 6/6 (same matrix and same logs as moge2, 2026-12-11, the 2026-12-12 re-run after the final rebuild, and the 2026-12-12 re-run after **ggml patch 0013** — 12/12 PASS, three CPU cells moved in the last printed digit, every med_rel unchanged, CUDA/Vulkan byte-identical; the Stage-A refine_steps=0 tier is the shipped one and the builder now REFUSES a refiner-capable GGUF instead of silently running the un-refined graph, RESULTS.md §17). **Re-gated 2026-12-12 on the SHIPPED ggml 0.27.0 binaries: 6/6 PASS** (`results/moge3/gate_matrix_moge3_2026-12-12_0270.txt`, cut from `results/ggml_upgrade_0270/gate_shipped_fleet_0270.log`, fleet 69/69) | ✅ 8 benchmarks / 5462 images, two-sided (RESULTS.md §14.1) | — | ✅ (2026-12-10) | CUDA f16 1.353x / Vulkan f16 1.139x (same-load interleaved, 12-10c) / CPU f16 **0.685x** (same one-session 3-arm protocol as moge2, 12-11 — **NOT updated after patch 0013**, torch arm not re-measured). cpp CPU latency after patch 0013 (12-12): f16 **2380.94** / q8_0 **2382.27** ms vs vk0011 2472.42 / 2489.10 = **1.0384x / 1.0448x**; same-binary A/B 1.0476x. Vulkan/CUDA is still **1.189x** on the vk0011 final binaries — NOT parity, NOT attributed (pitfall #66); the round's GPU rows were NOT installed (SM clock 405-480 of 3105 MHz, RESULTS.md §21.7). **SUPERSEDED 2026-12-12 by the shipped ggml 0.27.0 measurement**: CUDA f16 **1.3901x** / Vulkan f16 **1.1570x** / CUDA q8_0 **1.4765x** / Vulkan q8_0 **1.1847x** vs the official pytorch-cuda arm (torch fp32 **53.95 ms**), the same session as moge2; f16-only replicate 1.3690x / 1.1399x (torch 53.13 ms). CPU f16 **0.705x** on the same 0.27.0 binaries (torch 1676.36 vs cpp 2377.82 ms); the second same-session run gives **0.7418x** f16 / 0.7404x q8_0 (torch 1695.88 vs cpp 2286.16 / 2290.36 ms, `results/moge_cpu_ab_shipped_2026-12-12/`). Vulkan/CUDA gap now **1.2015x** = 46.63 vs 38.81 ms in the §22.9 session; the §19.6 per-node GPU attribution was MEASURED 2026-12-12 (same method on both backends, one clock-gated session, `results/gpu_node_attrib_2026-12-12/`): production CUDA 38.74 / Vulkan 46.40 ms = **1.1977x**, per-node profiled 40.34 / 72.23 ms, method inflation **1.0413x / 1.5566x**, per-submitted-node overhead 1.52 / 24.55 us — RESULTS.md §22.11. The PRODUCTION gap's family composition is **未归因** (pitfall #75; needs GPU-side timestamps = a ggml patch). The post-0.27.0 CPU per-node re-anchor (§22.12) is this model's: logger total 2659.54 -> 2350.22 ms, CONV_TRANSPOSE_2D 170.50 -> 49.57 ms (patch 0013 = 103.85 ms of it, same-session arm), new two-sided gaps conv +322.08 / linears +168.37 / ADD +105.56 / UNARY +77.78 ms |
 
 Model selection: vggt-omega is the default (best accuracy); mapanything
 for metric scale/poses; dust3r for resource-constrained devices or

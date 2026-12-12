@@ -1,0 +1,16 @@
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat
+[mapggml] backend: Vulkan0
+[mapggml] loaded models/gguf/moge3-f16.gguf: 614 tensors, dtype=f16, patch=14, dim=1024, depth=24+24
+[mapggml]   arch=moge3 mean={0.485,0.456,0.406} std={0.229,0.224,0.225} dec_dim=0 dec_heads=0
+[mapggml] weights staged: 614 tensors, buffer 0.72 GB
+[mapggml] f16 native staging: 147 F16 weights kept F16
+[mapggml] vggt: weights staged, building graph
+[mapggml] graph built: 2058 nodes (moge3: encoder + neck + 3 heads)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_vulkan_r3_out.local_points.bin (804972 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_vulkan_r3_out.depth.bin (268324 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_vulkan_r3_out.mask.bin (268324 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_vulkan_r3_out.intrinsics.bin (9 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_vulkan_r3_out.scale.bin (1 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge3_vulkan_r3_out.normal.bin (804972 floats)
+{"backend":"Vulkan0","S":1,"H":518,"W":518,"image_size":512,"resize_mode":"balanced","timing_ms":{"load_model":571.96,"preprocess":2.06,"build_graphs":117.90,"graph_compute":83.52,"inference_total":83.82,"input_upload":0.30,"write_outputs":2.48,"end_to_end":3429.37,"warmup":0.00,"repeats":42.00,"inference_p50":47.81,"inference_p95":83.25,"inference_mean":57.71,"iterations_ms":[52.80,47.48,47.82,47.39,47.52,47.69,47.34,47.21,47.06,47.82,47.60,47.54,47.61,48.43,47.58,47.46,47.41,47.05,46.96,47.83,47.68,48.02,47.70,47.78,47.92,47.88,47.81,47.82,47.71,47.68,82.88,80.14,82.29,82.27,82.66,83.25,83.31,82.03,82.70,82.50,82.34,83.82]}}

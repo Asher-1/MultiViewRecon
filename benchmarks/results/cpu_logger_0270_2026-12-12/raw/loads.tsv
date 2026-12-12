@@ -1,0 +1,5 @@
+model	arm	round	load1_before	load1_after	waited_s	rc
+moge3	A	1	3.98	6.06	60	0
+moge3	D	1	3.73	10.44	40	0
+moge3	D	2	3.18	10.19	80	0
+moge3	A	2	3.14	10.16	80	0

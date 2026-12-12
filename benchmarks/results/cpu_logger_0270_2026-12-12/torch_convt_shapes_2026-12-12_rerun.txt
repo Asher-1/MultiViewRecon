@@ -1,0 +1,15 @@
+torch 2.6.0+cu124  threads 24 (torch default = physical cores; NOT forced)
+mkldnn enabled: True
+
+shape                                    torch min ms  torch p50  ggml us/node nodes torch fam ms ggml fam ms ggml/torch
+------------------------------------------------------------------------------------------------------------------------
+up_4 {37,37,1024}->{74,74,256}                  4.196      4.647       14415.0     4        16.78       57.66      3.44x
+up_2 {148,148,128}->{296,296,64}                7.983      8.294       14396.0     4        31.93       57.58      1.80x
+up_3 {74,74,256}->{148,148,128}                 2.389      2.499        9280.0     4         9.56       37.12      3.88x
+------------------------------------------------------------------------------------------------------------------------
+TOTAL (12 nodes)                                                                  12        58.27      152.36      2.61x
+
+ggml numbers are the patch-0012 per-node logger's min over 4 steady
+blocks on the REAL graph (cpu_perf_join_moge3_2026-12-12.txt), not a
+microbench: the two sides therefore differ in protocol and only the
+per-node magnitudes should be compared, not the absolute totals.

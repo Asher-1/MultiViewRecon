@@ -1,0 +1,5 @@
+quant     infer P50        P95       mean     stage1     stage2
+f16            39.3       40.0       39.4        0.0        0.0
+q8_0           37.2       38.1       37.3        0.0        0.0
+
+wrote benchmarks/results/moge_gpu_ab_shipped_2q_2026-12-12/r3/latency_moge3_518x518x1_CUDA0.json

@@ -1,0 +1,66 @@
+# CPU per-node logger re-anchor — moge3, SHIPPED ggml 0.27.0
+# protocol: moge3-f16.gguf, 518x518 S=1, --warmup 2 --repeats 4,
+#           MAPGGML_CPU_PERF_LOGGER=1, build-cpu/bin/vggt-cli,
+#           report = FASTEST steady block (the §20.3 statistic)
+# arm A (moge3_r1_A.log): 1052 nodes, 2350.22 ms, CLI inference p50 2370.97 ms
+# arm D (moge3_r2_D.log): 1052 nodes, 2466.56 ms, CLI inference p50 2485.36 ms
+# arm A = patch 0013 SHIPPED; arm D = MAPGGML_NO_CPU_CONVT_GEMM=1
+
+## family table — old (§20.3, pre-0013, ggml 0.24.0) vs new (0.27.0)
+
+| family | nodes old/new | old ms | new ms (arm A) | Δ ms | Δ % | arm D ms (0013 OFF) | 0013 lever ms (D−A) |
+|---|---|---|---|---|---|---|---|
+| conv family | 139/148 | 842.11 | 814.17 | -27.94 | -3.3% | 812.07 | -2.10 |
+| linears | 156/147 | 1027.14 | 930.66 | -96.48 | -9.4% | 935.80 | +5.14 |
+| ADD | 368/368 | 166.40 | 134.96 | -31.44 | -18.9% | 140.54 | +5.58 |
+| CONV_TRANSPOSE_2D | 12/12 | 170.50 | 49.57 | -120.93 | -70.9% | 153.42 | +103.85 |
+| UNARY | 56/56 | 108.52 | 103.95 | -4.57 | -4.2% | 106.06 | +2.11 |
+| PAD | 46/46 | 47.52 | 34.46 | -13.06 | -27.5% | 33.79 | -0.66 |
+| MUL | 100/100 | 15.06 | 14.50 | -0.56 | -3.7% | 14.83 | +0.33 |
+| UPSCALE | 7/7 | 29.52 | 27.76 | -1.76 | -6.0% | 26.08 | -1.68 |
+| FLASH_ATTN_EXT | 24/24 | 226.65 | 213.95 | -12.70 | -5.6% | 218.66 | +4.71 |
+| NORM | 52/52 | 11.41 | 11.46 | +0.05 | +0.4% | 11.17 | -0.29 |
+| CONT | 87/87 | 13.22 | 12.96 | -0.26 | -2.0% | 12.21 | -0.75 |
+| CONCAT | 2/2 | 0.96 | 1.18 | +0.22 | +23.3% | 1.31 | +0.13 |
+| REPEAT | 0/1 | 0.00 | 0.15 | +0.15 | +nan% | 0.18 | +0.03 |
+| SUB | 0/1 | 0.00 | 0.14 | +0.14 | +nan% | 0.26 | +0.12 |
+| DIV | 0/1 | 0.00 | 0.35 | +0.35 | +nan% | 0.18 | -0.17 |
+| **TOTAL** | 1052/1052 | 2659.54 | 2350.22 | -309.32 | -11.6% | 2466.56 | +116.34 |
+
+## reading the deltas
+* the old column is a DIFFERENT BINARY and a DIFFERENT SESSION (0.24.0, pre-0013), so its delta mixes the lever, the ggml upgrade and session drift; the arm-D column is the same binary and the same session, so `0013 lever ms` is a clean same-session measurement of patch 0013 on top of 0.27.0.
+* anything left in `new − old` that the 0013 column does not explain is 0.27.0 + session drift, and is reported as such — it is NOT attributed to a family.
+
+## per-op (arm A, all ops, for the family-mapping audit)
+  MUL_MAT                     221    1386.45
+  IM2COL                       74     358.38
+  FLASH_ATTN_EXT               24     213.95
+  ADD                         368     134.96
+  UNARY                        56     103.95
+  CONV_TRANSPOSE_2D            12      49.57
+  PAD                          46      34.46
+  UPSCALE                       7      27.76
+  MUL                         100      14.50
+  CONT                         87      12.96
+  NORM                         52      11.46
+  CONCAT                        2       1.18
+  DIV                           1       0.35
+  REPEAT                        1       0.15
+  SUB                           1       0.14
+
+## per-op (arm D)
+  MUL_MAT                     221    1400.59
+  IM2COL                       74     347.28
+  FLASH_ATTN_EXT               24     218.66
+  CONV_TRANSPOSE_2D            12     153.42
+  ADD                         368     140.54
+  UNARY                        56     106.06
+  PAD                          46      33.79
+  UPSCALE                       7      26.08
+  MUL                         100      14.83
+  CONT                         87      12.21
+  NORM                         52      11.17
+  CONCAT                        2       1.31
+  SUB                           1       0.26
+  REPEAT                        1       0.18
+  DIV                           1       0.18

@@ -1,0 +1,57 @@
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat
+[mapggml] backend: Vulkan0
+[mapggml] loaded models/gguf/moge3-f16.gguf: 614 tensors, dtype=f16, patch=14, dim=1024, depth=24+24
+[mapggml]   arch=moge3 mean={0.485,0.456,0.406} std={0.229,0.224,0.225} dec_dim=0 dec_heads=0
+[mapggml] weights staged: 614 tensors, buffer 1.32 GB
+[mapggml] vggt: weights staged, building graph
+[mapggml] graph built: 2058 nodes (moge3: encoder + neck + 3 heads)
+----------------
+Vulkan Timings:
+ADD: 368 x 16.456 us = 6056.16 us
+CONCAT: 2 x 8.704 us = 17.408 us
+CONT: 87 x 6.756 us = 587.776 us
+CONV_TRANSPOSE_2D M=Cout=128, K=Cin*KW*KH=1024, N=N*OW*OH=21904: 4 x 84.48 us = 337.92 us (67935.6 GFLOPS/s)
+CONV_TRANSPOSE_2D M=Cout=256, K=Cin*KW*KH=4096, N=N*OW*OH=5476: 4 x 319.496 us = 1277.98 us (35939.7 GFLOPS/s)
+CONV_TRANSPOSE_2D M=Cout=64, K=Cin*KW*KH=512, N=N*OW*OH=87616: 4 x 80.64 us = 322.56 us (71135.8 GFLOPS/s)
+DIV: 1 x 6.144 us = 6.144 us
+FLASH_ATTN_EXT dst(64,16,1370,1),  q(64,1370,16,1),  k(64,1370,16,1),  v(64,1370,16,1),  m(0,0,0,0): 24 x 223.957 us = 5374.98 us (34327 GFLOPS/s)
+GELU_ERF: 24 x 20.95 us = 502.816 us
+IM2COL: 74 x 110.743 us = 8195.01 us
+MUL: 100 x 8.134 us = 813.408 us
+MUL_MAT f16 m=1369 n=1024 k=1024: 3 x 55.296 us = 165.888 us (51895.2 GFLOPS/s)
+MUL_MAT f16 m=1369 n=1024 k=1026: 1 x 229.376 us = 229.376 us (12534.9 GFLOPS/s)
+MUL_MAT f16 m=21904 n=128 k=1152: 14 x 79.38 us = 1111.33 us (81341.7 GFLOPS/s)
+MUL_MAT f16 m=21904 n=128 k=128: 3 x 20.821 us = 62.464 us (34337.2 GFLOPS/s)
+MUL_MAT f16 m=21904 n=128 k=2: 1 x 19.456 us = 19.456 us (432.316 GFLOPS/s)
+MUL_MAT f16 m=350464 n=32 k=2: 1 x 51.2 us = 51.2 us (657.12 GFLOPS/s)
+MUL_MAT f16 m=350464 n=32 k=32: 3 x 47.445 us = 142.336 us (14891.6 GFLOPS/s)
+MUL_MAT f16 m=350464 n=32 k=576: 4 x 781.824 us = 3127.3 us (16510.5 GFLOPS/s)
+MUL_MAT f16 m=5476 n=256 k=2: 1 x 15.36 us = 15.36 us (273.8 GFLOPS/s)
+MUL_MAT f16 m=5476 n=256 k=2304: 14 x 122.441 us = 1714.18 us (52746.6 GFLOPS/s)
+MUL_MAT f16 m=5476 n=256 k=256: 3 x 20.138 us = 60.416 us (35570.8 GFLOPS/s)
+MUL_MAT f16 m=87616 n=64 k=2: 1 x 30.72 us = 30.72 us (547.6 GFLOPS/s)
+MUL_MAT f16 m=87616 n=64 k=576: 14 x 173.494 us = 2428.93 us (37200.8 GFLOPS/s)
+MUL_MAT f16 m=87616 n=64 k=64: 3 x 28.33 us = 84.992 us (25136.8 GFLOPS/s)
+MUL_MAT f32 m=1024 n=1370 k=1024: 96 x 70.572 us = 6774.98 us (40691.3 GFLOPS/s)
+MUL_MAT f32 m=1024 n=1370 k=4096: 24 x 246.953 us = 5926.88 us (46531 GFLOPS/s)
+MUL_MAT f32 m=1369 n=1024 k=1024: 4 x 60.672 us = 242.688 us (47296.9 GFLOPS/s)
+MUL_MAT f32 m=1369 n=1024 k=588: 1 x 144.384 us = 144.384 us (11408.3 GFLOPS/s)
+MUL_MAT f32 m=4096 n=1370 k=1024: 24 x 156.125 us = 3747.01 us (73574.1 GFLOPS/s)
+MUL_MAT_VEC f16 m=350464 n=1 k=32: 1 x 91.136 us = 91.136 us (242.267 GFLOPS/s)
+MUL_MAT_VEC f16 m=350464 n=3 k=32: 2 x 92.16 us = 184.32 us (718.725 GFLOPS/s)
+MUL_MAT_VEC f32 m=1 n=1 k=1024: 1 x 2.048 us = 2.048 us (0.999512 GFLOPS/s)
+MUL_MAT_VEC f32 m=1024 n=1 k=1024: 2 x 8.192 us = 16.384 us (255.875 GFLOPS/s)
+NORM: 52 x 10.177 us = 529.216 us
+PAD: 46 x 31.99 us = 1471.55 us
+RELU: 32 x 11.936 us = 381.952 us
+REPEAT: 1 x 8 us = 8 us
+SUB: 1 x 8.192 us = 8.192 us
+UPSCALE: 7 x 91.136 us = 637.952 us
+Total time: 52902.8 us.
+[mapggml] wrote /tmp/prof_post0009.local_points.bin (804972 floats)
+[mapggml] wrote /tmp/prof_post0009.depth.bin (268324 floats)
+[mapggml] wrote /tmp/prof_post0009.mask.bin (268324 floats)
+[mapggml] wrote /tmp/prof_post0009.intrinsics.bin (9 floats)
+[mapggml] wrote /tmp/prof_post0009.scale.bin (1 floats)
+[mapggml] wrote /tmp/prof_post0009.normal.bin (804972 floats)

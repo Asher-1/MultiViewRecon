@@ -1,0 +1,13 @@
+[mapggml] backend: CPU
+[mapggml] loaded models/gguf/moge3-f16.gguf: 614 tensors, dtype=f16, patch=14, dim=1024, depth=24+24
+[mapggml]   arch=moge3 mean={0.485,0.456,0.406} std={0.229,0.224,0.225} dec_dim=0 dec_heads=0
+[mapggml] weights staged: 614 tensors, buffer 1.32 GB
+[mapggml] vggt: weights staged, building graph
+[mapggml] graph built: 2058 nodes (moge3: encoder + neck + 3 heads)
+ggml_graph_dump_dot: dot -Tpng /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/cpu_logger_0270_2026-12-12/raw/moge3.dot -o /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/cpu_logger_0270_2026-12-12/raw/moge3.dot.png && open /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/cpu_logger_0270_2026-12-12/raw/moge3.dot.png
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/cpu_logger_0270_2026-12-12/raw/dot_moge3.local_points.bin (804972 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/cpu_logger_0270_2026-12-12/raw/dot_moge3.depth.bin (268324 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/cpu_logger_0270_2026-12-12/raw/dot_moge3.mask.bin (268324 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/cpu_logger_0270_2026-12-12/raw/dot_moge3.intrinsics.bin (9 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/cpu_logger_0270_2026-12-12/raw/dot_moge3.scale.bin (1 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/cpu_logger_0270_2026-12-12/raw/dot_moge3.normal.bin (804972 floats)

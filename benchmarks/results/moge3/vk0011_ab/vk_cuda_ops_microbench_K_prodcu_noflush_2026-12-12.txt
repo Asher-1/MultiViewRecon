@@ -1,0 +1,43 @@
+BACKEND OPTIONS: production (BackendOptions::vk_coopmat2=false -> GGML_VK_DISABLE_COOPMAT2=1 -> KHR_coopmat)
+device line (stderr, from ggml_vulkan init): matrix cores should read KHR_coopmat
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 24077 MiB):
+  Device 0: NVIDIA GeForce RTX 4090, compute capability 8.9, VMM: yes, VRAM: 24077 MiB
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_cuda_graph_update_executable: CUDA graph update failed
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_cuda_graph_update_executable: CUDA graph update failed
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+backend: Vulkan0
+
+[K] encoder linears: Vulkan vs CUDA, and the accumulate mode
+    backend cuda: CUDA0
+    MAPGGML_F16_GEMM_ACC32=1 (production sets it in configure_backend_env)
+    L2 flush: OFF (256 MB add computed untimed before every timed
+    iteration; MAPGGML_BENCH_NO_L2_FLUSH=1 is the control arm)
+    per-graph floor: vk 0.0320 ms   cu 0.0042 ms   (subtracted below;
+    at n_rep=8 that is 4.0 us (vk) / 0.5 us (cu) per op)
+    shape                 cnt    vk f32 vk f16a16 vk f16a32 cu f16env    cu f32   max rel vk f16a32 vs vk f32
+    qkv/proj 1024x1024     96    0.055ms    0.045ms    0.052ms    0.040ms    0.053ms   0.00e+00
+    fc1 4096->1024         24    0.201ms    0.158ms    0.190ms    0.113ms    0.202ms   0.00e+00
+    fc2 1024->4096         24    0.120ms    0.077ms    0.119ms    0.105ms    0.159ms   0.00e+00
+    neck 1024x1369          4    0.059ms    0.048ms    0.055ms    0.059ms    0.055ms   0.00e+00
+    weighted by the real node counts (96/24/24/4):
+      vk  F32 w                   13.235 ms   (round-1 behaviour)
+      vk  F16 w, FP16 accumulate   10.099 ms   (1.311x, gate FAIL)
+      vk  F16 w, FP32 accumulate   12.586 ms   (1.052x, SHIPPED)
+      cuda F16 w, env only         9.337 ms   (1.418x, SHIPPED)
+      cuda F32 w                  13.959 ms   (0.948x)
+      vk FP32-acc vs cuda FP32-acc: 1.348x  (3.249 ms over the 149 nodes)
+      the FP32 accumulate costs vk 2.487 ms of the 3.136 ms the FP16-accumulate
+      arm would save (79.3% of it)

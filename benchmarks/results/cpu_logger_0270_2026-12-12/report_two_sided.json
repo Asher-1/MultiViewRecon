@@ -1,0 +1,155 @@
+{
+  "new": {
+    "conv family": {
+      "nodes": 139,
+      "ggml_ms": 780.28,
+      "torch_desc": "mkldnn_convolution 428.47 + _convolution 29.73",
+      "torch_ms": 458.20000000000005
+    },
+    "linears": {
+      "nodes": 156,
+      "ggml_ms": 964.5479999999988,
+      "torch_desc": "addmm 794.04 + linear 2.14",
+      "torch_ms": 796.18
+    },
+    "ADD": {
+      "nodes": 368,
+      "ggml_ms": 134.95500000000004,
+      "torch_desc": "add",
+      "torch_ms": 29.4
+    },
+    "CONV_TRANSPOSE_2D": {
+      "nodes": 12,
+      "ggml_ms": 49.571000000000005,
+      "torch_desc": "microbench (torch_convt_shapes rerun)",
+      "torch_ms": 58.27
+    },
+    "UNARY": {
+      "nodes": 56,
+      "ggml_ms": 103.95,
+      "torch_desc": "gelu 19.71 + clamp_min 6.46",
+      "torch_ms": 26.17
+    },
+    "PAD": {
+      "nodes": 46,
+      "ggml_ms": 34.455000000000005,
+      "torch_desc": "replication_pad2d",
+      "torch_ms": 30.33
+    },
+    "MUL": {
+      "nodes": 100,
+      "ggml_ms": 14.497999999999998,
+      "torch_desc": "mul",
+      "torch_ms": 4.73
+    },
+    "UPSCALE": {
+      "nodes": 7,
+      "ggml_ms": 27.761000000000003,
+      "torch_desc": "upsample_bilinear2d",
+      "torch_ms": 21.76
+    },
+    "FLASH_ATTN_EXT": {
+      "nodes": 24,
+      "ggml_ms": 213.95499999999998,
+      "torch_desc": "_scaled_dot_product_flash_attention_for_cpu",
+      "torch_ms": 234.99
+    },
+    "NORM": {
+      "nodes": 52,
+      "ggml_ms": 11.458999999999996,
+      "torch_desc": "native_layer_norm 4.80 + linalg_vector_norm 19.68",
+      "torch_ms": 24.48
+    },
+    "CONT": {
+      "nodes": 87,
+      "ggml_ms": 12.961000000000002,
+      "torch_desc": "copy_",
+      "torch_ms": 36.44
+    },
+    "CONCAT": {
+      "nodes": 2,
+      "ggml_ms": 1.184,
+      "torch_desc": "cat",
+      "torch_ms": 1.57
+    }
+  },
+  "old": {
+    "conv family": {
+      "nodes": 139,
+      "ggml_ms": 842.11,
+      "torch_desc": "mkldnn_convolution 422.07 + _convolution 30.49",
+      "torch_ms": 452.56
+    },
+    "linears": {
+      "nodes": 156,
+      "ggml_ms": 1027.14,
+      "torch_desc": "addmm 786.90 + linear 1.81",
+      "torch_ms": 788.71
+    },
+    "ADD": {
+      "nodes": 368,
+      "ggml_ms": 166.4,
+      "torch_desc": "add",
+      "torch_ms": 28.14
+    },
+    "CONV_TRANSPOSE_2D": {
+      "nodes": 12,
+      "ggml_ms": 170.5,
+      "torch_desc": "microbench (torch_convt_shapes)",
+      "torch_ms": 56.47
+    },
+    "UNARY": {
+      "nodes": 56,
+      "ggml_ms": 108.52,
+      "torch_desc": "gelu 16.94 + clamp_min 6.00",
+      "torch_ms": 22.94
+    },
+    "PAD": {
+      "nodes": 46,
+      "ggml_ms": 47.52,
+      "torch_desc": "replication_pad2d",
+      "torch_ms": 27.15
+    },
+    "MUL": {
+      "nodes": 100,
+      "ggml_ms": 15.06,
+      "torch_desc": "mul",
+      "torch_ms": 4.68
+    },
+    "UPSCALE": {
+      "nodes": 7,
+      "ggml_ms": 29.52,
+      "torch_desc": "upsample_bilinear2d",
+      "torch_ms": 21.92
+    },
+    "FLASH_ATTN_EXT": {
+      "nodes": 24,
+      "ggml_ms": 226.65,
+      "torch_desc": "_scaled_dot_product_flash_attention_for_cpu",
+      "torch_ms": 234.14
+    },
+    "NORM": {
+      "nodes": 52,
+      "ggml_ms": 11.41,
+      "torch_desc": "native_layer_norm 4.27 + linalg_vector_norm 18.99",
+      "torch_ms": 23.26
+    },
+    "CONT": {
+      "nodes": 87,
+      "ggml_ms": 13.22,
+      "torch_desc": "copy_",
+      "torch_ms": 32.81
+    },
+    "CONCAT": {
+      "nodes": 2,
+      "ggml_ms": 0.96,
+      "torch_desc": "cat",
+      "torch_ms": 1.85
+    }
+  },
+  "ggml_total_new_ms": 2350.220999999999,
+  "torch_self_new_ms": 1674.53,
+  "torch_wall_new_ms": 1714.18,
+  "mapped_gap_old_ms": 964.38,
+  "mapped_gap_new_ms": 627.0569999999989
+}

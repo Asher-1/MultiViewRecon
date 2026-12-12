@@ -1,0 +1,61 @@
+=== base a05c9922613c6a2230dbb1d0de679519ecafb4f0 (ggml : bump version to 0.27.0 (#1659)) ===
+=== tree: /tmp/ggml-upgrade-v0270.7eoS6J/replay ===
+
+== PASS 1: fail-stop (canonical applier semantics) ==
+  SKIPPED (fwd+rev checks fail): 0001-ggml-generic-kernels.patch
+      fwd-check rejects:
+      error: 打补丁失败：src/ggml-cuda/im2col.cu:3
+      error: src/ggml-cuda/im2col.cu：补丁未应用
+      error: 打补丁失败：src/ggml-cuda/norm.cu:1
+      error: src/ggml-cuda/norm.cu：补丁未应用
+      error: 打补丁失败：src/ggml-vulkan/ggml-vulkan.cpp:997
+      error: src/ggml-vulkan/ggml-vulkan.cpp：补丁未应用
+      error: 打补丁失败：src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp:866
+      error: src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp：补丁未应用
+  >>> FAIL-STOP here (a skipped patch never creates its new files)
+
+== PASS 2: continue past failures (full enumeration) ==
+  SKIPPED : 0001-ggml-generic-kernels.patch
+      error: 打补丁失败：src/ggml-cuda/im2col.cu:3
+      error: src/ggml-cuda/im2col.cu：补丁未应用
+      error: 打补丁失败：src/ggml-cuda/norm.cu:1
+      error: src/ggml-cuda/norm.cu：补丁未应用
+      error: 打补丁失败：src/ggml-vulkan/ggml-vulkan.cpp:997
+      error: src/ggml-vulkan/ggml-vulkan.cpp：补丁未应用
+      error: 打补丁失败：src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp:866
+      error: src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp：补丁未应用
+  SKIPPED : 0002-ggml-pi4-refiner-and-submconv.patch
+      error: 打补丁失败：src/ggml-cuda/ggml-cuda.cu:1507
+      error: src/ggml-cuda/ggml-cuda.cu：补丁未应用
+      error: 打补丁失败：src/ggml-vulkan/ggml-vulkan.cpp:93
+      error: src/ggml-vulkan/ggml-vulkan.cpp：补丁未应用
+      error: 打补丁失败：src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp:866
+      error: src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp：补丁未应用
+  SKIPPED : 0003-ggml-pi4-refiner-pool-and-tc-bias.patch
+      error: 打补丁失败：include/ggml-cuda.h:56
+      error: include/ggml-cuda.h：补丁未应用
+      error: 打补丁失败：src/ggml-cuda/ggml-cuda.cu:2102
+      error: src/ggml-cuda/ggml-cuda.cu：补丁未应用
+      error: src/ggml-cuda/submconv_tc.cu: 没有那个文件或目录
+      error: src/ggml-cuda/submconv_tc.cuh: 没有那个文件或目录
+  SKIPPED : 0004-ggml-generic-pad-replicate.patch
+      error: 打补丁失败：src/ggml-cuda/pad.cu:27
+      error: src/ggml-cuda/pad.cu：补丁未应用
+  applied : 0005-ggml-generic-f16-gemm-fp32-accum.patch
+  SKIPPED : 0006-ggml-generic-im2col-adjacent-iow.patch
+      error: 打补丁失败：src/ggml-cuda/im2col.cu:58
+      error: src/ggml-cuda/im2col.cu：补丁未应用
+  applied : 0007-ggml-generic-convt-gemm.patch
+  SKIPPED : 0008-ggml-generic-vk-im2col-adjacent-ow.patch
+      error: 打补丁失败：src/ggml-vulkan/ggml-vulkan.cpp:1950
+      error: src/ggml-vulkan/ggml-vulkan.cpp：补丁未应用
+      error: 打补丁失败：src/ggml-vulkan/vulkan-shaders/im2col.comp:34
+      error: src/ggml-vulkan/vulkan-shaders/im2col.comp：补丁未应用
+  applied : 0009-ggml-generic-vk-pad-replicate.patch
+  applied : 0010-ggml-generic-cpu-im2col-row-split.patch
+  applied : 0011-ggml-generic-cpu-pad-replicate.patch
+  applied : 0012-ggml-generic-cpu-perf-logger.patch
+  applied : 0013-ggml-generic-cpu-convt-gemm.patch
+
+  --> 7 applied, 6 not applicable on a05c9922613c6a2230dbb1d0de679519ecafb4f0
+  work dir kept for inspection: /tmp/ggml-upgrade-v0270.7eoS6J

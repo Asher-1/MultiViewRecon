@@ -1,0 +1,96 @@
+################ ROUND 1 — ggml-cpu ################
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[A/B] MUL_MAT encoder linears: F32 weights (what CPU runs) vs q8_0
+    src0{k,m}x src1{k,n}  cnt     f32 ms    q8_0 ms    f32 GF     q8 GF    q8/f32
+    qkv/proj 1024x1024     96      3.05ms      2.59ms    942.7   1110.6     0.85x
+    fc1 4096->1024         24     13.76ms     10.93ms    835.0   1051.8     0.79x
+    fc2 1024->4096         24     12.65ms     11.14ms    908.3   1031.8     0.88x
+    neck 1024x1369          4      4.16ms      2.92ms    690.9    983.2     0.70x
+    weighted by the real node counts (96/24/24/4):
+      F32 weights      943.19 ms   <- what the CPU backend runs today
+      q8_0 weights     789.58 ms   (0.84x)
+
+[D] SGEMM roofline probe (far larger than L2, so A is readable against it)
+    4096^3                159.04 ms  =>    864.2 GFLOP/s
+    8192x8192x2048        323.77 ms  =>    849.0 GFLOP/s
+
+################ ROUND 1 — torch CPU ################
+backend: torch 2.6.0+cu124 CPU  threads: 32 (torch.set_num_threads)
+warmup 2 / iters 7, min-of-N — the same protocol as tests/cpu_ops_bench.cpp
+
+    src0{k,m}x src1{k,n}  cnt     min ms    GFLOP/s
+    qkv/proj 1024x1024     96      7.53ms      381.4
+    fc1 4096->1024         24     10.93ms     1051.0
+    fc2 1024->4096         24      9.11ms     1262.2
+    neck 1024x1369          4      7.23ms      396.8
+
+    weighted by the real node counts (96/24/24/4):   1233.04 ms
+
+################ ROUND 2 — ggml-cpu ################
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[A/B] MUL_MAT encoder linears: F32 weights (what CPU runs) vs q8_0
+    src0{k,m}x src1{k,n}  cnt     f32 ms    q8_0 ms    f32 GF     q8 GF    q8/f32
+    qkv/proj 1024x1024     96      3.03ms      2.63ms    948.5   1091.3     0.87x
+    fc1 4096->1024         24     13.97ms     11.10ms    822.7   1035.3     0.79x
+    fc2 1024->4096         24     12.72ms     10.81ms    903.6   1063.1     0.85x
+    neck 1024x1369          4      4.08ms      2.90ms    702.9    991.6     0.71x
+    weighted by the real node counts (96/24/24/4):
+      F32 weights      947.63 ms   <- what the CPU backend runs today
+      q8_0 weights     790.19 ms   (0.83x)
+
+[D] SGEMM roofline probe (far larger than L2, so A is readable against it)
+    4096^3                159.18 ms  =>    863.4 GFLOP/s
+    8192x8192x2048        323.22 ms  =>    850.4 GFLOP/s
+
+################ ROUND 2 — torch CPU ################
+backend: torch 2.6.0+cu124 CPU  threads: 32 (torch.set_num_threads)
+warmup 2 / iters 7, min-of-N — the same protocol as tests/cpu_ops_bench.cpp
+
+    src0{k,m}x src1{k,n}  cnt     min ms    GFLOP/s
+    qkv/proj 1024x1024     96      7.12ms      403.6
+    fc1 4096->1024         24      9.14ms     1257.3
+    fc2 1024->4096         24     15.02ms      765.3
+    neck 1024x1369          4      5.19ms      553.6
+
+    weighted by the real node counts (96/24/24/4):   1283.91 ms
+
+################ ROUND 3 — ggml-cpu ################
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[A/B] MUL_MAT encoder linears: F32 weights (what CPU runs) vs q8_0
+    src0{k,m}x src1{k,n}  cnt     f32 ms    q8_0 ms    f32 GF     q8 GF    q8/f32
+    qkv/proj 1024x1024     96      3.09ms      2.62ms    928.6   1098.3     0.85x
+    fc1 4096->1024         24     13.56ms     10.68ms    847.7   1076.1     0.79x
+    fc2 1024->4096         24     12.22ms     10.77ms    940.4   1066.6     0.88x
+    neck 1024x1369          4      3.78ms      2.57ms    759.0   1115.6     0.68x
+    weighted by the real node counts (96/24/24/4):
+      F32 weights      930.82 ms   <- what the CPU backend runs today
+      q8_0 weights     776.32 ms   (0.83x)
+
+[D] SGEMM roofline probe (far larger than L2, so A is readable against it)
+    4096^3                158.58 ms  =>    866.7 GFLOP/s
+    8192x8192x2048        324.80 ms  =>    846.3 GFLOP/s
+
+################ ROUND 3 — torch CPU ################
+backend: torch 2.6.0+cu124 CPU  threads: 32 (torch.set_num_threads)
+warmup 2 / iters 7, min-of-N — the same protocol as tests/cpu_ops_bench.cpp
+
+    src0{k,m}x src1{k,n}  cnt     min ms    GFLOP/s
+    qkv/proj 1024x1024     96      7.29ms      394.1
+    fc1 4096->1024         24      9.00ms     1277.0
+    fc2 1024->4096         24      9.46ms     1215.4
+    neck 1024x1369          4      4.14ms      693.9
+
+    weighted by the real node counts (96/24/24/4):   1159.30 ms
+

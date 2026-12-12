@@ -1,0 +1,5 @@
+quant     infer P50        P95       mean     stage1     stage2
+f16            41.3       41.6       41.3        0.0        0.0
+q8_0           40.2       40.4       40.1        0.0        0.0
+
+wrote benchmarks/results/moge_gpu_ab_shipped_2q_2026-12-12/r1/latency_moge2_518x518x1_Vulkan0.json

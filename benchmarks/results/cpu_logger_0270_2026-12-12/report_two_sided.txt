@@ -1,0 +1,29 @@
+# CPU two-sided attribution RE-ANCHORED on shipped ggml 0.27.0 (moge3 f16)
+# ggml : fastest steady logger block, real graph, 32 threads (moge3_r1_A.log, 1052 nodes, 2350.22 ms)
+# torch: torch 2.6.0+cu124  threads 24 (interop 24)  mkldnn True
+#        self CPU sum 1674.53 ms, unprofiled min-of-3 wall 1714.18 ms
+# old   = RESULTS.md §20.3 (ggml 0.24.0 pre-0013 / torch profile 2026-12-11)
+
+| family | nodes | ggml old | ggml new | Δ ggml | torch old | torch new | gap old | gap new | Δ gap |
+|---|---|---|---|---|---|---|---|---|---|
+| conv family | 139 | 842.11 | 780.28 | -61.83 | 452.56 | 458.20 | +389.55 | +322.08 | -67.47 |
+| linears | 156 | 1027.14 | 964.55 | -62.59 | 788.71 | 796.18 | +238.43 | +168.37 | -70.06 |
+| ADD | 368 | 166.40 | 134.96 | -31.44 | 28.14 | 29.40 | +138.26 | +105.56 | -32.70 |
+| CONV_TRANSPOSE_2D | 12 | 170.50 | 49.57 | -120.93 | 56.47 | 58.27 | +114.03 | -8.70 | -122.73 |
+| UNARY | 56 | 108.52 | 103.95 | -4.57 | 22.94 | 26.17 | +85.58 | +77.78 | -7.80 |
+| PAD | 46 | 47.52 | 34.46 | -13.06 | 27.15 | 30.33 | +20.37 | +4.13 | -16.24 |
+| MUL | 100 | 15.06 | 14.50 | -0.56 | 4.68 | 4.73 | +10.38 | +9.77 | -0.61 |
+| UPSCALE | 7 | 29.52 | 27.76 | -1.76 | 21.92 | 21.76 | +7.60 | +6.00 | -1.60 |
+| FLASH_ATTN_EXT | 24 | 226.65 | 213.95 | -12.70 | 234.14 | 234.99 | -7.49 | -21.04 | -13.55 |
+| NORM | 52 | 11.41 | 11.46 | +0.05 | 23.26 | 24.48 | -11.85 | -13.02 | -1.17 |
+| CONT | 87 | 13.22 | 12.96 | -0.26 | 32.81 | 36.44 | -19.59 | -23.48 | -3.89 |
+| CONCAT | 2 | 0.96 | 1.18 | +0.22 | 1.85 | 1.57 | -0.89 | -0.39 | +0.50 |
+| **TOTAL (mapped)** | 1052 | 2659.54 | 2350.22 | -309.32 | 1647.20 | 1674.53 | +964.38 | +627.06 | -337.32 |
+
+ggml end-to-end (logger block 2350.22 ms) vs torch unprofiled wall 1714.18 ms = **+636.04 ms** (old: 2659.54 vs 1758.62 = +900.92 ms)
+unmapped residual (mapped gaps vs the end-to-end gap): +8.98 ms — torch's own self-sum-vs-wall difference plus the SUB/DIV/REPEAT nodes the family map does not cover; NOT assigned to any family.
+
+## what changed, and what did not
+* **CONV_TRANSPOSE_2D is the family patch 0013 moved**: 170.50 -> 49.57 ms, and the same-session control arm (MAPGGML_NO_CPU_CONVT_GEMM=1) attributes +103.85 ms of that to the lever. Its two-sided gap flips sign: +114.03 -> -8.70 ms.
+* **conv family / linears / ADD / UNARY are the four levers this round was told NOT to touch**: their ggml cost still dropped (see the Δ ggml column), but no lever was implemented — the reduction is 0.27.0 + session state, not an optimisation.
+* the torch column moved by at most a few percent in every row, i.e. the reference side is stable; the gap deltas are therefore dominated by the ggml side.

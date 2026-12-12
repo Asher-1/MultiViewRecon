@@ -1,0 +1,57 @@
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: NV_coopmat2
+backend: Vulkan0
+
+[A] DEVICE CEILING  elementwise add 2x807 MB in + 807 MB out  min    2.615 ms  =>   926.3 GB/s  [readback 2*det(i) OK]
+
+[B] CONCAT: builder pad_replicate_moge chain vs ONE ggml_pad_ext
+    shape               chain chain-nocont    pad_ext  chain/pad    bytes
+    592x592x64         1.017ms     0.818ms     0.229ms      4.44x      90MB
+                   (pad_ext: 90 MB read + 90 MB write = 180 MB @ 785 GB/s)
+    296x296x64         0.154ms     0.128ms     0.060ms      2.57x      23MB
+                   (pad_ext: 22 MB read + 23 MB write = 45 MB @ 753 GB/s)
+    148x148x128        0.083ms     0.076ms     0.032ms      2.62x      12MB
+                   (pad_ext: 11 MB read + 12 MB write = 23 MB @ 715 GB/s)
+    74x74x256          0.061ms     0.057ms     0.032ms      1.89x       6MB
+                   (pad_ext: 6 MB read + 6 MB write = 12 MB @ 360 GB/s)
+    weighted by the real node counts (4/14/14/14):
+      chain             8.241 ms
+      chain-nocont      6.928 ms   (outer ggml_cont costs 1.312 ms)
+      pad_ext           2.650 ms
+      WIN AVAILABLE     5.591 ms  (3.11x on the pad chain)
+
+[C] CONT: conv_2d_f32 tail cont(permute(r,0,1,3,2)) vs reshape_4d
+    shape          cont(perm)    reshape      ratio  bit-exact
+    592x592x32         0.088ms     0.031ms      2.82x  IDENTICAL
+    296x296x64         0.032ms     0.031ms      1.02x  IDENTICAL
+    148x148x128        0.032ms     0.031ms      1.02x  IDENTICAL
+    74x74x256          0.032ms     0.031ms      1.02x  IDENTICAL
+    37x37x1024         0.032ms     0.031ms      1.02x  IDENTICAL
+    weighted by the real node counts (8/18/18/18/13):
+      cont(permute)     2.844 ms
+      reshape_4d        2.346 ms
+      WIN AVAILABLE     0.498 ms
+
+[D] IM2COL: F32 dst (Vulkan today) vs F16 dst (CUDA's conv_2d_p16_moge)
+    shape               f32 min   f32 GB/s    f16 min   f16 GB/s    f32/f16
+    lvl0 592             1.189ms     679.0     0.687ms     587.8      1.73x
+    lvl1 296             0.314ms     643.1     0.201ms     501.7      1.56x
+    lvl2 148             0.173ms     583.9     0.117ms     431.8      1.48x
+    lvl3  74             0.063ms     805.9     0.060ms     419.5      1.04x
+    weighted by the real node counts (4/14/14/14):
+      F32 dst          12.448 ms
+      F16 dst           8.042 ms
+      WIN AVAILABLE     4.406 ms  (1.55x)
+    NOTE the profile's IM2COL total is 12161 us over 74 nodes; this
+    bench covers 46 of them (the 3x3 ConvStack ones).
+
+[E] FULL CONV (im2col+mul_mat+tail): F32 vs F16 im2col dst
+    shape               f32/f32 f16im/f32w f16im/f16w     vs f32     vs f32
+    lvl0 592             3.048ms     1.279ms     1.533ms      2.38x      1.99x  bit-exact YES/YES
+    lvl1 296             0.800ms     0.348ms     0.348ms      2.30x      2.30x  bit-exact YES/YES
+    lvl2 148             0.380ms     0.179ms     0.179ms      2.12x      2.12x  bit-exact YES/YES
+    lvl3  74             0.208ms     0.151ms     0.130ms      1.38x      1.60x  bit-exact YES/YES
+    weighted by the real node counts (4/14/14/14):
+      F32 im2col + F32 w    31.631 ms
+      F16 im2col + F32 w    14.618 ms   win  17.013 ms (2.16x)
+      F16 im2col + F16 w    15.329 ms   win  16.302 ms (2.06x)  <- CUDA parity

@@ -1,0 +1,43 @@
+# CPU per-node logger aggregation
+# log      : /tmp/cpu_logger_ab/moge3_r2_A.log
+# dot      : /tmp/cpu_logger_ab/moge3.dot
+# blocks   : 8 total, 6 steady (warmup 2); steady totals ms = 2407.94, 2392.62, 2390.59, 2387.58, 2386.29, 2403.04
+# reported : FASTEST steady block, 1052 nodes, 2386.29 ms
+# CLI --timing inference p50 = 2392.52 ms, min = 2387.52 ms (the logger's block total excludes input upload / readback)
+# conv-path MUL_MAT nodes: 74
+
+| family                   |  nodes |    ggml ms |
+|--------------------------|--------|------------|
+| linears                  |    147 |     948.14 |
+| conv family              |    148 |     816.53 |
+| FLASH_ATTN_EXT           |     24 |     220.49 |
+| ADD                      |    368 |     141.77 |
+| UNARY                    |     56 |     104.23 |
+| CONV_TRANSPOSE_2D        |     12 |      49.42 |
+| PAD                      |     46 |      39.44 |
+| UPSCALE                  |      7 |      28.60 |
+| MUL                      |    100 |      14.09 |
+| CONT                     |     87 |      11.96 |
+| NORM                     |     52 |      10.31 |
+| CONCAT                   |      2 |       0.82 |
+| REPEAT                   |      1 |       0.21 |
+| SUB                      |      1 |       0.14 |
+| DIV                      |      1 |       0.13 |
+| TOTAL                    |   1052 |    2386.29 |
+
+# per-op (all ops, for the family mapping audit)
+  MUL_MAT                     221    1412.07
+  IM2COL                       74     352.59
+  FLASH_ATTN_EXT               24     220.49
+  ADD                         368     141.77
+  UNARY                        56     104.23
+  CONV_TRANSPOSE_2D            12      49.42
+  PAD                          46      39.44
+  UPSCALE                       7      28.60
+  MUL                         100      14.09
+  CONT                         87      11.96
+  NORM                         52      10.31
+  CONCAT                        2       0.82
+  REPEAT                        1       0.21
+  SUB                           1       0.14
+  DIV                           1       0.13

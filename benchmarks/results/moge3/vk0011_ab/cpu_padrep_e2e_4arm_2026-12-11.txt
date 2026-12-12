@@ -1,0 +1,48 @@
+# end-to-end CPU, four arms, same binary, alternating order between rounds
+# (run_cpu_padrep_ab.sh, warmup 2 / repeats 4, 3 rounds)
+# run                    min ms  iterations
+  moge2_r1_A            2277.90  2297, 2298, 2278, 2286
+  moge2_r1_B            2364.77  2390, 2382, 2381, 2365
+  moge2_r1_C            2304.93  2308, 2322, 2329, 2305
+  moge2_r1_D            2373.08  2373, 2381, 2379, 2396
+  moge2_r2_A            2292.70  2293, 2305, 2300, 2315
+  moge2_r2_B            2361.80  2404, 2379, 2362, 2362
+  moge2_r2_C            2297.19  2297, 2298, 2302, 2320
+  moge2_r2_D            2372.91  2380, 2373, 2384, 2381
+  moge2_r3_A            2292.29  2329, 2325, 2292, 2302
+  moge2_r3_B            2360.97  2385, 2375, 2361, 2383
+  moge2_r3_C            2301.24  2310, 2301, 2335, 2304
+  moge2_r3_D            2371.23  2465, 2371, 2379, 2397
+  moge3_r1_A            2475.60  2546, 2483, 2515, 2476
+  moge3_r1_B            2548.68  2589, 2573, 2592, 2549
+  moge3_r1_C            2484.51  2521, 2493, 2486, 2485
+  moge3_r1_D            2561.65  2599, 2562, 2594, 2588
+  moge3_r2_A            2544.88  2569, 2550, 2547, 2545
+  moge3_r2_B            2663.38  2683, 2692, 2685, 2663
+  moge3_r2_C            2635.14  2635, 2964, 3075, 2649
+  moge3_r2_D            2697.69  2746, 2698, 2798, 2754
+  moge3_r3_A            2554.95  2559, 2564, 2555, 2555
+  moge3_r3_B            2655.48  2692, 2695, 2655, 2672
+  moge3_r3_C            2559.54  2570, 2562, 2598, 2560
+  moge3_r3_D            2671.64  2696, 2703, 2686, 2672
+
+# moge2: min over 3 rounds
+    arm A:   2277.90 ms   per-round 2277.90, 2292.70, 2292.29
+    arm B:   2360.97 ms   per-round 2364.77, 2361.80, 2360.97
+    arm C:   2297.19 ms   per-round 2304.93, 2297.19, 2301.24
+    arm D:   2371.23 ms   per-round 2373.08, 2372.91, 2371.23
+    A (shipped) vs D (pre-round)  = 1.0410x   (+93.33 ms)
+    pad lever alone  (B/A)        = 1.0365x   (+83.07 ms)
+    tail lever alone (C/A)        = 1.0085x   (+19.29 ms)
+    per-round paired D-A          = 95.18, 80.21, 78.94 ms
+
+# moge3: min over 3 rounds
+    arm A:   2475.60 ms   per-round 2475.60, 2544.88, 2554.95
+    arm B:   2548.68 ms   per-round 2548.68, 2663.38, 2655.48
+    arm C:   2484.51 ms   per-round 2484.51, 2635.14, 2559.54
+    arm D:   2561.65 ms   per-round 2561.65, 2697.69, 2671.64
+    A (shipped) vs D (pre-round)  = 1.0348x   (+86.05 ms)
+    pad lever alone  (B/A)        = 1.0295x   (+73.08 ms)
+    tail lever alone (C/A)        = 1.0036x   (+8.91 ms)
+    per-round paired D-A          = 86.05, 152.81, 116.69 ms
+

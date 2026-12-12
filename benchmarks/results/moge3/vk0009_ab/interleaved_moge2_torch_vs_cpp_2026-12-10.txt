@@ -1,0 +1,13 @@
+round 1  torch CUDA      min   45.00 ms
+round 1  cpp CUDA f16    min   31.79 ms
+round 1  cpp Vulkan f16  min   39.68 ms
+round 2  torch CUDA      min   45.31 ms
+round 2  cpp CUDA f16    min   31.65 ms
+round 2  cpp Vulkan f16  min   39.66 ms
+round 3  torch CUDA      min   45.30 ms
+round 3  cpp CUDA f16    min   32.39 ms
+round 3  cpp Vulkan f16  min   39.85 ms
+
+torch CUDA      best-min   45.00 ms  rounds ['45.00', '45.31', '45.30']  vs torch 1.000x
+cpp CUDA f16    best-min   31.65 ms  rounds ['31.79', '31.65', '32.39']  vs torch 1.422x
+cpp Vulkan f16  best-min   39.66 ms  rounds ['39.68', '39.66', '39.85']  vs torch 1.135x

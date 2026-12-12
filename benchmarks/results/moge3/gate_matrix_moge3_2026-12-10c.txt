@@ -1,0 +1,68 @@
+== moge3 f16 build-cpu ==
+  local_points     max 0.01015  med_rel 0.00033  (gate med < 0.0017)
+  depth            max 0.01015  med_rel 0.00035  (gate med < 0.0021)
+  mask             disagree 0.000019  (gate < 0.00017)
+  intrinsics fx    torch 1.0748065  cpp 1.0747622  rel 0.000041  (gate < 0.0005)
+  intrinsics fy    torch 1.0748065  cpp 1.0747622  rel 0.000041  (gate < 0.0005)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0005)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0005)
+  scale            torch 8.5535574  cpp 8.5515432  rel 0.000235  (gate < 0.0019)
+  normal           max 0.99999  med_rel 0.00004  (gate med < 0.00032)
+  GATE: PASS  [moge3 f16]
+== moge3 f16 build-cuda ==
+  local_points     max 0.05276  med_rel 0.00113  (gate med < 0.0017)
+  depth            max 0.05276  med_rel 0.00137  (gate med < 0.0021)
+  mask             disagree 0.000060  (gate < 0.00017)
+  intrinsics fx    torch 1.0748065  cpp 1.0744554  rel 0.000327  (gate < 0.0005)
+  intrinsics fy    torch 1.0748065  cpp 1.0744554  rel 0.000327  (gate < 0.0005)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0005)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0005)
+  scale            torch 8.5535574  cpp 8.5503483  rel 0.000375  (gate < 0.0019)
+  normal           max 0.99999  med_rel 0.00016  (gate med < 0.00032)
+  GATE: PASS  [moge3 f16]
+== moge3 f16 build-vulkan ==
+  local_points     max 0.03794  med_rel 0.00044  (gate med < 0.0017)
+  depth            max 0.03794  med_rel 0.00039  (gate med < 0.0021)
+  mask             disagree 0.000142  (gate < 0.00017)
+  intrinsics fx    torch 1.0748065  cpp 1.0748874  rel 0.000075  (gate < 0.0005)
+  intrinsics fy    torch 1.0748065  cpp 1.0748874  rel 0.000075  (gate < 0.0005)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0005)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0005)
+  scale            torch 8.5535574  cpp 8.5431147  rel 0.001221  (gate < 0.0019)
+  normal           max 0.99999  med_rel 0.00026  (gate med < 0.00032)
+  GATE: PASS  [moge3 f16]
+== moge3 q8_0 build-cpu ==
+  local_points     max 0.32375  med_rel 0.00640  (gate med < 0.0096)
+  depth            max 0.32375  med_rel 0.00746  (gate med < 0.0112)
+  mask             disagree 0.000347  (gate < 0.0009)
+  intrinsics fx    torch 1.0748065  cpp 1.0774720  rel 0.002480  (gate < 0.0066)
+  intrinsics fy    torch 1.0748065  cpp 1.0774720  rel 0.002480  (gate < 0.0066)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0066)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0066)
+  scale            torch 8.5535574  cpp 8.5717802  rel 0.002130  (gate < 0.0067)
+  normal           max 0.99894  med_rel 0.00094  (gate med < 0.002)
+  GATE: PASS  [moge3 q8_0]
+== moge3 q8_0 build-cuda ==
+  local_points     max 0.40533  med_rel 0.00283  (gate med < 0.0096)
+  depth            max 0.40533  med_rel 0.00292  (gate med < 0.0112)
+  mask             disagree 0.000578  (gate < 0.0009)
+  intrinsics fx    torch 1.0748065  cpp 1.0795103  rel 0.004376  (gate < 0.0066)
+  intrinsics fy    torch 1.0748065  cpp 1.0795103  rel 0.004376  (gate < 0.0066)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0066)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0066)
+  scale            torch 8.5535574  cpp 8.5157957  rel 0.004415  (gate < 0.0067)
+  normal           max 1.00000  med_rel 0.00134  (gate med < 0.002)
+  GATE: PASS  [moge3 q8_0]
+== moge3 q8_0 build-vulkan ==
+  local_points     max 0.32283  med_rel 0.00249  (gate med < 0.0096)
+  depth            max 0.32283  med_rel 0.00268  (gate med < 0.0112)
+  mask             disagree 0.000581  (gate < 0.0009)
+  intrinsics fx    torch 1.0748065  cpp 1.0787226  rel 0.003644  (gate < 0.0066)
+  intrinsics fy    torch 1.0748065  cpp 1.0787226  rel 0.003644  (gate < 0.0066)
+  intrinsics cx    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0066)
+  intrinsics cy    torch 0.5000000  cpp 0.5000000  rel 0.000000  (gate < 0.0066)
+  scale            torch 8.5535574  cpp 8.5291204  rel 0.002857  (gate < 0.0067)
+  normal           max 1.00000  med_rel 0.00134  (gate med < 0.002)
+  GATE: PASS  [moge3 q8_0]
+==================================
+MATRIX: 6/6 PASS, 0 FAIL

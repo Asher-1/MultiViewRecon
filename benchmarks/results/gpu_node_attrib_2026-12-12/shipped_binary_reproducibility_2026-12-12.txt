@@ -1,0 +1,39 @@
+# shipped binary vs current source — reproducibility check (2026-12-12)
+
+Question: `src/vggt_graph.cpp` is stamped 20:46:55 while the three shipped
+binaries and their objects are stamped 19:53:19 / 19:53:25 / 19:53:30, and
+`make -n` in every build dir says `vggt_graph.cpp.o` would be recompiled.
+Are the binaries I measured in this round (task 1: CUDA + Vulkan, task 2: CPU)
+the binaries the CURRENT source produces?
+
+Method: recompile `src/vggt_graph.cpp` with the exact flags of each build dir
+(`build-<b>/CMakeFiles/mapggml.dir/flags.make`), into a scratch object OUTSIDE
+the build dirs (no build-dir state touched), then `cmp` against the object that
+is actually linked into the shipped binary. The source has no `__DATE__` /
+`__TIME__`, and the flags are identical, so the compile is deterministic.
+
+| build | object md5 (recompiled from current source) | object md5 (linked into bin/vggt-cli) | cmp |
+|---|---|---|---|
+| build-cpu    | 3fb786904dc3881408c036776b63ff6d | 3fb786904dc3881408c036776b63ff6d | BYTE-IDENTICAL |
+| build-cuda   | 3805aa709147e6cb286ca6bc9a29ed0b | 3805aa709147e6cb286ca6bc9a29ed0b | BYTE-IDENTICAL |
+| build-vulkan | d7e359ab605cdcd40085506330a0e6ac | d7e359ab605cdcd40085506330a0e6ac | BYTE-IDENTICAL |
+
+**Result: the shipped binaries ARE what the current source compiles to.** The
+20:46:55 write was content-neutral (the file's mtime moved, its object did not).
+No rebuild and no gate re-run is needed for this round's measurements to
+describe the current tree.
+
+## the check that did NOT work (kept so nobody repeats it)
+
+A first attempt compared string literals of the current source against
+`strings` output of the binaries, and "found" production-path literals missing
+(`gdec.global_gates`, `bb.pos_embed`, `bb.rope_embed.periods`,
+`trk.head.refine_net.pos_embed`, `mmask.encoder.pos_embed`). That conclusion was
+WRONG: GCC emits the operands of vectorized string comparisons as 16-byte
+constants in `.rodata.cst16`, so a 22-character literal shows up as
+`bb.rope_embed.pe` + a separate tail chunk and `grep -F` on the binary cannot
+see it. `objdump -s -j .rodata.cst16` on the object shows the chunks
+(`gdec.global_gate`, `mmask.encoder.po`, `trk.head.refine_`, ...).
+
+Corollary for the general case: string presence/absence in a binary is NOT
+evidence about source identity. Byte-comparing a deterministic recompile is.

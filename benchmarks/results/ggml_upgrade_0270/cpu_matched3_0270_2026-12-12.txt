@@ -1,0 +1,57 @@
+moge3 round 1 arm T done
+moge3 round 1 arm A done
+moge3 round 1 arm D done
+moge3 round 2 arm D done
+moge3 round 2 arm A done
+moge3 round 2 arm T done
+moge3 round 3 arm T done
+moge3 round 3 arm A done
+moge3 round 3 arm D done
+moge2 round 1 arm T done
+moge2 round 1 arm A done
+moge2 round 1 arm D done
+moge2 round 2 arm D done
+moge2 round 2 arm A done
+moge2 round 2 arm T done
+moge2 round 3 arm T done
+moge2 round 3 arm A done
+moge2 round 3 arm D done
+# label                side       min_ms     p50_ms   reps
+  moge2_r1_A           cpp       2144.33    2161.02     10
+  moge2_r1_D           cpp       2231.64    2248.72     10
+  moge2_r1_T           torch     1551.05    1586.52     10
+  moge2_r2_A           cpp       2136.84    2158.14     10
+  moge2_r2_D           cpp       2230.29    2243.16     10
+  moge2_r2_T           torch     1551.54    1567.83     10
+  moge2_r3_A           cpp       2141.60    2177.28     10
+  moge2_r3_D           cpp       2235.27    2251.56     10
+  moge2_r3_T           torch     1580.03    1620.78     10
+  moge3_r1_A           cpp       2396.25    2403.06     10
+  moge3_r1_D           cpp       2494.54    2513.92     10
+  moge3_r1_T           torch     1762.58    1789.42     10
+  moge3_r2_A           cpp       2381.29    2404.03     10
+  moge3_r2_D           cpp       2487.36    2501.17     10
+  moge3_r2_T           torch     1676.36    1699.89     10
+  moge3_r3_A           cpp       2377.82    2396.46     10
+  moge3_r3_D           cpp       2498.26    2508.13     10
+  moge3_r3_T           torch     1703.70    1739.16     10
+
+# moge2  (min over 3 rounds, each round min-of-N with MATCHED N)
+   torch        1551.05 ms   per-round 1551.05, 1551.54, 1580.03
+   cpp A        2136.84 ms   per-round 2144.33, 2136.84, 2141.60
+   cpp D        2230.29 ms   per-round 2231.64, 2230.29, 2235.27
+   ratio vs torch:  A (patch 0013) 0.726x    D (0013 OFF) 0.695x
+   A vs D (same session)          1.0437x   (+93.45 ms)
+   per-round paired D-A           87.31, 93.45, 93.67 ms
+   per-round paired D/A           1.0407x, 1.0437x, 1.0437x
+
+# moge3  (min over 3 rounds, each round min-of-N with MATCHED N)
+   torch        1676.36 ms   per-round 1762.58, 1676.36, 1703.70
+   cpp A        2377.82 ms   per-round 2396.25, 2381.29, 2377.82
+   cpp D        2487.36 ms   per-round 2494.54, 2487.36, 2498.26
+   ratio vs torch:  A (patch 0013) 0.705x    D (0013 OFF) 0.674x
+   A vs D (same session)          1.0461x   (+109.54 ms)
+   per-round paired D-A           98.29, 106.07, 120.44 ms
+   per-round paired D/A           1.0410x, 1.0445x, 1.0507x
+
+raw: /tmp/cpu_matched3_0270

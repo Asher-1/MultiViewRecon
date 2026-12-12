@@ -1,0 +1,27 @@
+# CPU e2e A/B for ggml patch 0010 (im2col output-row split) — 2026-12-10c
+# SAME BINARY (build-cpu/bin/vggt-cli), arms ALTERNATE inside one loop.
+#   OFF = MAPGGML_NO_CPU_IM2COL_ROWSPLIT=1 (upstream IC split)
+#   ON  = variable UNSET                    (shipped output-row split)
+# warmup 3 / repeats 12 on BOTH arms; min-of-12 per run, then min over rounds.
+# raw: benchmarks/results/moge3/vk0010_ab/run_cpu_ab.sh -> /tmp/vk0010_cpu_ab/*.meta.json
+#
+# label                  backend      min_ms     p50_ms   reps
+  moge2_r1_OFF           CPU         2399.78    2421.37     12
+  moge2_r1_ON            CPU         2305.01    2320.96     12
+  moge2_r2_OFF           CPU         2405.36    2424.09     12
+  moge2_r2_ON            CPU         2306.23    2321.75     12
+  moge2_r3_OFF           CPU         2411.37    2428.07     12
+  moge2_r3_ON            CPU         2304.70    2314.37     12
+  moge3_r1_OFF           CPU         2698.54    2738.92     12
+  moge3_r1_ON            CPU         2576.83    2585.90     12
+  moge3_r2_OFF           CPU         2714.97    2732.08     12
+  moge3_r2_ON            CPU         2573.12    2592.77     12
+  moge3_r3_OFF           CPU         2725.68    2743.67     12
+  moge3_r3_ON            CPU         2568.85    2587.97     12
+
+  moge2  OFF min-of-rounds   2399.78 ms   ON min-of-rounds   2304.70 ms   1.041x
+         per-round OFF 2399.78, 2405.36, 2411.37
+         per-round ON  2305.01, 2306.23, 2304.70
+  moge3  OFF min-of-rounds   2698.54 ms   ON min-of-rounds   2568.85 ms   1.050x
+         per-round OFF 2698.54, 2714.97, 2725.68
+         per-round ON  2576.83, 2573.12, 2568.85

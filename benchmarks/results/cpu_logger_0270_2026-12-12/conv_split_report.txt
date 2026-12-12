@@ -1,0 +1,20 @@
+# conv-family split, BOTH rules on the SAME new block (moge3_r1_A.log)
+# block: 1052 nodes, 2350.22 ms (fastest steady block)
+
+| rule | IM2COL nodes/ms | conv-path GEMM nodes/ms | conv family total |
+|---|---|---|---|
+| §20.3 SHAPE rule | 74 / 358.38 | 65 / 421.90 | 780.29 |
+| parse_cpu_logger EDGE walk | 74 / 358.38 | 74 / 455.79 | 814.17 |
+
+# nodes the two rules disagree on: 9 (33.88 ms)
+   node     6     2.494 ms  old_rule_conv=False  src0=f32[588, 1369] src1=f32[588, 1024]
+   node   340     3.753 ms  old_rule_conv=False  src0=f32[1024, 1369] src1=f32[1024, 1024]
+   node   669     3.797 ms  old_rule_conv=False  src0=f32[1024, 1369] src1=f32[1024, 1024]
+   node   999     3.851 ms  old_rule_conv=False  src0=f32[1024, 1369] src1=f32[1024, 1024]
+   node  1329     3.857 ms  old_rule_conv=False  src0=f32[1024, 1369] src1=f32[1024, 1024]
+   node  1340     4.581 ms  old_rule_conv=False  src0=f32[1026, 1369] src1=f32[1026, 1024]
+   node  1348     3.786 ms  old_rule_conv=False  src0=f32[1024, 1369] src1=f32[1024, 1024]
+   node  1718     3.648 ms  old_rule_conv=False  src0=f32[1024, 1369] src1=f32[1024, 1024]
+   node  1880     4.115 ms  old_rule_conv=False  src0=f32[1024, 1369] src1=f32[1024, 1024]
+
+# reading: the §20.3 shape rule requires src0[1] >= 5476, so conv-path GEMMs whose im2col output is smaller (the 37x37 level) fall through to 'other MUL_MAT'. The edge walk finds them. The re-anchored table therefore quotes the EDGE-WALK split (74 conv GEMMs) and the conv+linears SUM for the like-for-like delta against §20.3.

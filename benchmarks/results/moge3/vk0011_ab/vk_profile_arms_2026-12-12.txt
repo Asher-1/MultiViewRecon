@@ -1,0 +1,109 @@
+Vulkan per-node profiles, THREE ARMS, SAME BINARY, SAME SESSION (2026-12-11)
+source : vk_profile_arms_raw_2026-12-11.txt (run_vk_profile_arms.sh,
+         2 rounds x 3 arms x (warmup 2 + repeats 4))
+device : RTX 4090 | fp16: 1 | matrix cores: KHR_coopmat
+         (GGML_VK_DISABLE_COOPMAT2=1 = the PRODUCTION option set by src/backend.cpp)
+stat   : per op, MIN over the 8 steady-state blocks (iterations 3-6 x 2 rounds);
+         MAX of the same 8 blocks is the spread column
+keys   : the MUL_MAT src0 dtype token is stripped and rows that then collide
+         are SUMMED (cnt and total), see the script docstring for the
+         correction of the first version, which dropped 3 nodes
+
+0. The landed post-0009 profile is NOT item-by-item comparable with today's.
+   Arm B is the post-0009 code path (F32 weights) and measures
+   57.45 ms today against the landed 52.90 ms. Per-node times of ops whose code did NOT change:
+
+   | op                                   | post-0009 | today arm B (min) | delta |
+   |--------------------------------------|-----------|-------------------|-------|
+   | IM2COL                               |   110.743 |           127.290 | +14.9% |
+   | CONV_TRANSPOSE_2D M=Cout=256, K=Cin* |   319.495 |           298.495 |  -6.6% |
+   | MUL_MAT m=87616 n=64 k=576           |   173.495 |           168.941 |  -2.6% |
+   | ADD                                  |    16.457 |            14.323 | -13.0% |
+   | NORM                                 |    10.177 |             9.583 |  -5.8% |
+
+   A cross-session per-op delta therefore measures the GPU/display state, not
+   the lever. Everything below is SAME-SESSION and same-binary.
+
+1. Per-run block totals (us); blocks 1-2 are warmup
+
+   | run | b1 | b2 | b3 | b4 | b5 | b6 |
+   |-----|----|----|----|----|----|----|
+   | r1A | 60678 | 61101 | 60172 | 56186 | 56773 | 56255 |
+   | r1B | 57764 | 57813 | 58197 | 57450 | 59040 | 57747 |
+   | r1C | 52974 | 53375 | 53856 | 52780 | 50378 | 50872 |
+   | r2A | 56520 | 56389 | 56348 | 56635 | 57190 | 57239 |
+   | r2B | 59694 | 58677 | 59732 | 59536 | 58662 | 59234 |
+   | r2C | 53686 | 54224 | 54182 | 53984 | 54212 | 53841 |
+
+   steady-state (b3-b6) min / mean per arm:
+     A: min 56186.5 us   mean 57099.9 us
+     B: min 57449.5 us   mean 58699.6 us
+     C: min 50377.7 us   mean 53013.0 us
+     post0009 (landed, other session): 52902.8 us
+
+2. Item by item, per-op MIN over the 8 steady blocks
+   A = shipped: F16 weights + FP32 accumulate
+   B = MAPGGML_NO_F16NATIVE=1: F32 weights = post-0009 code path
+   C = MAPGGML_NO_VK_F16_ACC32=1: F16 weights + FP16 accumulate (gate FAIL)
+   post0009 = the landed 2026-12-10 profile, reference only (section 0)
+   'sp' = (max-min)/min over the 8 blocks: the per-op spread
+
+   | op | cnt | A us | sp A | B us | sp B | C us | sp C | B/A | C/B | post0009 us |
+   |----|-----|------|-----|------|-----|------|-----|-----|-----|-------------|
+   | ADD | 368 | 5483.97 | 0.22 | 5271.04 | 0.45 | 5185.63 | 0.24 | 0.961 | 1.016 | 6056.16 |
+   | CONCAT | 2 | 14.34 | 0.21 | 14.34 | 0.14 | 14.34 | 0.14 | 1.000 | 1.000 | 17.41 |
+   | CONT | 87 | 548.86 | 0.45 | 547.90 | 1.42 | 545.41 | 1.19 | 0.998 | 1.005 | 587.78 |
+   | CONV_TRANSPOSE_2D M=Cout=128, K=Cin*KW*KH=1024, N=N*OW*OH=21904 | 4 | 316.42 | 4.34 | 315.39 | 0.01 | 316.42 | 0.01 | 0.997 | 0.997 | 337.92 |
+   | CONV_TRANSPOSE_2D M=Cout=256, K=Cin*KW*KH=4096, N=N*OW*OH=5476 | 4 | 1190.91 | 0.66 | 1193.98 | 1.02 | 1191.94 | 0.70 | 1.003 | 1.002 | 1277.98 |
+   | CONV_TRANSPOSE_2D M=Cout=64, K=Cin*KW*KH=512, N=N*OW*OH=87616 | 4 | 303.10 | 2.11 | 300.03 | 0.31 | 302.08 | 2.05 | 0.990 | 0.993 | 322.56 |
+   | DIV | 1 | 6.14 | 0.17 | 5.12 | 0.20 | 5.12 | 0.20 | 0.833 | 1.000 | 6.14 |
+   | FLASH_ATTN_EXT dst(64,16,1370,1),  q(64,1370,16,1),  k(64,1370,16,1),  v(64,1370,16,1),  m(0,0,0,0) | 24 | 4320.16 | 0.32 | 4268.74 | 0.57 | 4280.32 | 0.22 | 0.988 | 0.997 | 5374.98 |
+   | GELU_ERF | 24 | 470.02 | 0.10 | 480.26 | 0.66 | 471.04 | 0.93 | 1.022 | 1.020 | 502.82 |
+   | IM2COL | 74 | 8735.58 | 0.38 | 9419.46 | 0.27 | 9016.16 | 0.29 | 1.078 | 1.045 | 8195.01 |
+   | MUL | 100 | 749.76 | 1.47 | 745.63 | 0.56 | 746.50 | 0.58 | 0.994 | 0.999 | 813.41 |
+   | MUL_MAT m=1024 n=1370 k=1024 | 96 | 5413.82 | 0.33 | 5076.35 | 0.44 | 4069.47 | 0.51 | 0.938 | 1.247 | 6774.98 |
+   | MUL_MAT m=1024 n=1370 k=4096 | 24 | 4846.59 | 0.84 | 5217.28 | 0.49 | 3341.31 | 0.32 | 1.076 | 1.561 | 5926.88 |
+   | MUL_MAT m=1369 n=1024 k=1024 | 7 | 379.90 | 0.06 | 379.90 | 1.32 | 379.90 | 0.12 | 1.000 | 1.000 | 408.58 |
+   | MUL_MAT m=1369 n=1024 k=1026 | 1 | 217.09 | 0.06 | 216.06 | 0.01 | 217.09 | 4.06 | 0.995 | 0.995 | 229.38 |
+   | MUL_MAT m=21904 n=128 k=1152 | 14 | 1040.38 | 0.87 | 1064.96 | 0.94 | 1049.60 | 0.29 | 1.024 | 1.015 | 1111.33 |
+   | MUL_MAT m=21904 n=128 k=128 | 3 | 57.34 | 0.05 | 56.32 | 0.05 | 57.31 | 0.04 | 0.982 | 0.983 | 62.46 |
+   | MUL_MAT m=21904 n=128 k=2 | 1 | 18.40 | 0.06 | 17.41 | 0.06 | 17.41 | 0.06 | 0.946 | 1.000 | 19.46 |
+   | MUL_MAT m=350464 n=32 k=2 | 1 | 48.13 | 0.60 | 47.10 | 0.89 | 49.15 | 0.21 | 0.979 | 0.958 | 51.20 |
+   | MUL_MAT m=350464 n=32 k=32 | 3 | 132.10 | 0.10 | 131.97 | 0.33 | 133.12 | 3.15 | 0.999 | 0.991 | 142.34 |
+   | MUL_MAT m=350464 n=32 k=576 | 4 | 3270.75 | 0.74 | 3488.77 | 0.31 | 3414.40 | 0.24 | 1.067 | 1.022 | 3127.30 |
+   | MUL_MAT m=4096 n=1370 k=1024 | 24 | 2789.09 | 0.52 | 2917.34 | 0.62 | 2142.14 | 0.56 | 1.046 | 1.362 | 3747.01 |
+   | MUL_MAT m=5476 n=256 k=2 | 1 | 14.34 | 0.07 | 14.34 | 0.07 | 13.31 | 0.15 | 1.000 | 1.077 | 15.36 |
+   | MUL_MAT m=5476 n=256 k=2304 | 14 | 1611.78 | 0.64 | 1614.85 | 0.59 | 1610.75 | 0.69 | 1.002 | 1.003 | 1714.18 |
+   | MUL_MAT m=5476 n=256 k=256 | 3 | 56.26 | 4.32 | 56.32 | 0.04 | 56.32 | 0.02 | 1.001 | 1.000 | 60.42 |
+   | MUL_MAT m=87616 n=64 k=2 | 1 | 27.65 | 0.11 | 27.65 | 0.07 | 28.67 | 0.04 | 1.000 | 0.964 | 30.72 |
+   | MUL_MAT m=87616 n=64 k=576 | 14 | 2603.01 | 0.60 | 2365.18 | 0.67 | 2341.98 | 0.73 | 0.909 | 1.010 | 2428.93 |
+   | MUL_MAT m=87616 n=64 k=64 | 3 | 80.90 | 0.04 | 79.87 | 0.03 | 79.87 | 0.54 | 0.987 | 1.000 | 84.99 |
+   | MUL_MAT m=1369 n=1024 k=588 | 1 | 136.19 | 0.05 | 136.19 | 0.22 | 136.19 | 0.01 | 1.000 | 1.000 | 144.38 |
+   | MUL_MAT_VEC m=1 n=1 k=1024 | 1 | 3.07 | 0.33 | 3.07 | 0.00 | 3.07 | 0.33 | 1.000 | 1.000 | 2.05 |
+   | MUL_MAT_VEC m=1024 n=1 k=1024 | 2 | 10.24 | 0.10 | 14.34 | 0.14 | 10.24 | 0.10 | 1.400 | 1.400 | 16.38 |
+   | MUL_MAT_VEC m=350464 n=1 k=32 | 1 | 83.97 | 0.01 | 83.97 | 0.02 | 84.99 | 3.54 | 1.000 | 0.988 | 91.14 |
+   | MUL_MAT_VEC m=350464 n=3 k=32 | 2 | 171.01 | 3.69 | 171.01 | 0.02 | 173.06 | 0.01 | 1.000 | 0.988 | 184.32 |
+   | NORM | 52 | 493.57 | 0.81 | 498.30 | 1.03 | 491.26 | 1.21 | 1.010 | 1.014 | 529.22 |
+   | PAD | 46 | 1346.37 | 0.31 | 1345.63 | 1.05 | 1369.09 | 0.51 | 0.999 | 0.983 | 1471.55 |
+   | RELU | 32 | 355.26 | 0.09 | 354.56 | 2.40 | 360.45 | 1.03 | 0.998 | 0.984 | 381.95 |
+   | REPEAT | 1 | 5.12 | 0.38 | 5.79 | 0.18 | 5.12 | 0.20 | 1.131 | 1.131 | 8.00 |
+   | SUB | 1 | 6.14 | 0.00 | 6.14 | 0.17 | 6.14 | 0.17 | 1.000 | 1.000 | 8.19 |
+   | UPSCALE | 7 | 602.11 | 1.85 | 600.06 | 0.52 | 603.14 | 0.60 | 0.997 | 0.995 | 637.95 |
+   | **SUM of mins** | 1052 | 47959.83 | | 48552.64 | | 44319.51 | | 1.012 | 1.096 | |
+
+3. What the arms say
+
+   sum-of-per-op-mins: A 47959.8 us, B 48552.6 us, C 44319.5 us
+   A vs B = 1.012x  (the shipped F16-weight + FP32-accumulate lever)
+   C vs B = 1.096x  (the same weights with FP16 accumulate, gate FAIL)
+
+   The first version of this table summed to A 47806.23 / B 48396.99 /
+   C 44164.89 us because the dtype-stripped key collision dropped the 3 f16
+   `m=1369 n=1024 k=1024` nodes. The superseded table is kept verbatim in
+   vk_profile_arms_2026-12-11_SUPERSEDED.txt.
+
+   NOTE: these are PERF-LOGGER numbers (a GPU timestamp pair around every
+   node, with ggml_vk_sync_buffers in between). They are NOT the production
+   wall clock -- the logger destroys command-buffer overlap, so a per-node
+   win can free zero wall time (AGENTS.md pitfall #59). Every lever still
+   needs the end-to-end same-binary A/B.

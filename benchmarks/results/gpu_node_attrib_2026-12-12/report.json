@@ -1,0 +1,356 @@
+{
+  "models": {
+    "moge3": {
+      "prod_ms": {
+        "cuda": 38.741619,
+        "vulkan": 46.402551
+      },
+      "prof_min_call_ms": {
+        "cuda": 43.274693,
+        "vulkan": 78.883016
+      },
+      "fam_min_ms": {
+        "cuda": {
+          "other ops": 0.073284,
+          "SUB/DIV/other binary": 0.018210999999999998,
+          "im2col": 8.674667,
+          "no-op views (not submitted)": 0.0,
+          "conv-GEMM (mul_mat fed by im2col)": 7.329727,
+          "cont": 1.4008049999999999,
+          "ADD": 6.164507999999999,
+          "concat": 0.022823,
+          "NORM": 0.9305650000000001,
+          "MUL": 0.8970950000000002,
+          "linears (mul_mat)": 8.278635999999999,
+          "FLASH_ATTN_EXT": 2.1022510000000003,
+          "UNARY": 0.8239900000000002,
+          "conv ops (CONV_2D / CONV_TRANSPOSE_2D)": 0.821362,
+          "PAD": 2.15972,
+          "UPSCALE": 0.642803
+        },
+        "vulkan": {
+          "other ops": 0.116913,
+          "SUB/DIV/other binary": 0.068687,
+          "im2col": 9.460608999999998,
+          "no-op views (not submitted)": 0.0,
+          "conv-GEMM (mul_mat fed by im2col)": 11.378483999999998,
+          "cont": 2.8288659999999997,
+          "ADD": 15.862621000000008,
+          "concat": 0.066569,
+          "NORM": 1.6854410000000002,
+          "MUL": 3.2359659999999995,
+          "linears (mul_mat)": 15.484532999999995,
+          "FLASH_ATTN_EXT": 4.74746,
+          "UNARY": 1.8140990000000001,
+          "conv ops (CONV_2D / CONV_TRANSPOSE_2D)": 2.127451,
+          "PAD": 2.560758,
+          "UPSCALE": 0.7906340000000001
+        }
+      },
+      "nodes": {
+        "cuda": 2058,
+        "vulkan": 2058
+      },
+      "rounds": {
+        "cuda": [
+          1,
+          2,
+          3
+        ],
+        "vulkan": [
+          1,
+          2,
+          3
+        ]
+      },
+      "clocks": {
+        "cuda": [
+          {
+            "model": "moge3",
+            "round": "1",
+            "arm": "cuda",
+            "attempt": "1",
+            "n_samples": "12",
+            "clk_median": "2640",
+            "clk_min": "495",
+            "clk_max": "2730",
+            "clk_median_busy": "2640",
+            "n_busy": "12",
+            "util_median": "82",
+            "util_max": "82",
+            "mem_max": "3601",
+            "rc": "0",
+            "valid": "1"
+          },
+          {
+            "model": "moge3",
+            "round": "2",
+            "arm": "cuda",
+            "attempt": "1",
+            "n_samples": "12",
+            "clk_median": "2715",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2715",
+            "n_busy": "8",
+            "util_median": "82",
+            "util_max": "83",
+            "mem_max": "3604",
+            "rc": "0",
+            "valid": "1"
+          },
+          {
+            "model": "moge3",
+            "round": "3",
+            "arm": "cuda",
+            "attempt": "1",
+            "n_samples": "12",
+            "clk_median": "2722",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2715",
+            "n_busy": "8",
+            "util_median": "76",
+            "util_max": "82",
+            "mem_max": "3570",
+            "rc": "0",
+            "valid": "1"
+          }
+        ],
+        "vulkan": [
+          {
+            "model": "moge3",
+            "round": "1",
+            "arm": "vulkan",
+            "attempt": "1",
+            "n_samples": "14",
+            "clk_median": "2715",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2715",
+            "n_busy": "14",
+            "util_median": "70",
+            "util_max": "86",
+            "mem_max": "3089",
+            "rc": "0",
+            "valid": "1"
+          },
+          {
+            "model": "moge3",
+            "round": "2",
+            "arm": "vulkan",
+            "attempt": "1",
+            "n_samples": "14",
+            "clk_median": "2715",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2715",
+            "n_busy": "10",
+            "util_median": "75",
+            "util_max": "86",
+            "mem_max": "3086",
+            "rc": "0",
+            "valid": "1"
+          },
+          {
+            "model": "moge3",
+            "round": "3",
+            "arm": "vulkan",
+            "attempt": "1",
+            "n_samples": "14",
+            "clk_median": "2730",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2730",
+            "n_busy": "14",
+            "util_median": "63",
+            "util_max": "87",
+            "mem_max": "3059",
+            "rc": "0",
+            "valid": "1"
+          }
+        ]
+      },
+      "production_gap_ms": 7.6609320000000025,
+      "profiled_gap_ms": 31.888644,
+      "residual_ms": -24.227711999999997
+    },
+    "moge2": {
+      "prod_ms": {
+        "cuda": 33.137108,
+        "vulkan": 40.570439
+      },
+      "prof_min_call_ms": {
+        "cuda": 37.490807000000004,
+        "vulkan": 71.462016
+      },
+      "fam_min_ms": {
+        "cuda": {
+          "other ops": 0.011678000000000001,
+          "SUB/DIV/other binary": 0.017967999999999998,
+          "im2col": 6.635628000000003,
+          "no-op views (not submitted)": 0.0,
+          "conv-GEMM (mul_mat fed by im2col)": 5.741142999999998,
+          "cont": 1.4135809999999998,
+          "ADD": 5.605413000000001,
+          "concat": 0.023612,
+          "NORM": 0.9265019999999998,
+          "MUL": 0.9022549999999998,
+          "linears (mul_mat)": 8.299202000000005,
+          "FLASH_ATTN_EXT": 2.1010319999999996,
+          "UNARY": 0.7540139999999999,
+          "conv ops (CONV_2D / CONV_TRANSPOSE_2D)": 0.6184050000000001,
+          "PAD": 1.666651,
+          "UPSCALE": 0.4803909999999999
+        },
+        "vulkan": {
+          "other ops": 0.106947,
+          "SUB/DIV/other binary": 0.067105,
+          "im2col": 7.228045,
+          "no-op views (not submitted)": 0.0,
+          "conv-GEMM (mul_mat fed by im2col)": 8.836027,
+          "cont": 2.8226250000000004,
+          "ADD": 14.531211999999995,
+          "concat": 0.066179,
+          "NORM": 1.6793679999999997,
+          "MUL": 3.2221220000000006,
+          "linears (mul_mat)": 15.841650000000003,
+          "FLASH_ATTN_EXT": 4.84345,
+          "UNARY": 1.6231859999999996,
+          "conv ops (CONV_2D / CONV_TRANSPOSE_2D)": 1.576481,
+          "PAD": 1.969095,
+          "UPSCALE": 0.585008
+        }
+      },
+      "nodes": {
+        "cuda": 1896,
+        "vulkan": 1896
+      },
+      "rounds": {
+        "cuda": [
+          1,
+          2,
+          3
+        ],
+        "vulkan": [
+          1,
+          2,
+          3
+        ]
+      },
+      "clocks": {
+        "cuda": [
+          {
+            "model": "moge2",
+            "round": "1",
+            "arm": "cuda",
+            "attempt": "1",
+            "n_samples": "11",
+            "clk_median": "2730",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2715",
+            "n_busy": "4",
+            "util_median": "15",
+            "util_max": "89",
+            "mem_max": "3553",
+            "rc": "0",
+            "valid": "1"
+          },
+          {
+            "model": "moge2",
+            "round": "2",
+            "arm": "cuda",
+            "attempt": "1",
+            "n_samples": "10",
+            "clk_median": "2715",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2715",
+            "n_busy": "7",
+            "util_median": "72",
+            "util_max": "84",
+            "mem_max": "3554",
+            "rc": "0",
+            "valid": "1"
+          },
+          {
+            "model": "moge2",
+            "round": "3",
+            "arm": "cuda",
+            "attempt": "1",
+            "n_samples": "10",
+            "clk_median": "2715",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2715",
+            "n_busy": "10",
+            "util_median": "80",
+            "util_max": "89",
+            "mem_max": "3554",
+            "rc": "0",
+            "valid": "1"
+          }
+        ],
+        "vulkan": [
+          {
+            "model": "moge2",
+            "round": "1",
+            "arm": "vulkan",
+            "attempt": "1",
+            "n_samples": "12",
+            "clk_median": "2715",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2715",
+            "n_busy": "8",
+            "util_median": "85",
+            "util_max": "88",
+            "mem_max": "3042",
+            "rc": "0",
+            "valid": "1"
+          },
+          {
+            "model": "moge2",
+            "round": "2",
+            "arm": "vulkan",
+            "attempt": "1",
+            "n_samples": "12",
+            "clk_median": "2715",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2715",
+            "n_busy": "9",
+            "util_median": "64",
+            "util_max": "88",
+            "mem_max": "3042",
+            "rc": "0",
+            "valid": "1"
+          },
+          {
+            "model": "moge2",
+            "round": "3",
+            "arm": "vulkan",
+            "attempt": "1",
+            "n_samples": "12",
+            "clk_median": "2715",
+            "clk_min": "2715",
+            "clk_max": "2730",
+            "clk_median_busy": "2715",
+            "n_busy": "12",
+            "util_median": "84",
+            "util_max": "85",
+            "mem_max": "3042",
+            "rc": "0",
+            "valid": "1"
+          }
+        ]
+      },
+      "production_gap_ms": 7.433331000000003,
+      "profiled_gap_ms": 29.80102499999998,
+      "residual_ms": -22.36769399999998
+    }
+  },
+  "pass_warmup": 2,
+  "prof_warmup": 2
+}

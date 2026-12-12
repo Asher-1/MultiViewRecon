@@ -1,0 +1,15 @@
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat
+[mapggml] backend: Vulkan0
+[mapggml] loaded models/gguf/moge2-f16.gguf: 576 tensors, dtype=f16, patch=14, dim=1024, depth=24+24
+[mapggml]   arch=moge2 mean={0.485,0.456,0.406} std={0.229,0.224,0.225} dec_dim=0 dec_heads=0
+[mapggml] weights staged: 576 tensors, buffer 0.70 GB
+[mapggml] f16 native staging: 147 F16 weights kept F16
+[mapggml] vggt: weights staged, building graph
+[mapggml] graph built: 1896 nodes (moge2: encoder + neck + 2 heads)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge2_vulkan_r3_out.local_points.bin (804972 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge2_vulkan_r3_out.depth.bin (268324 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge2_vulkan_r3_out.mask.bin (268324 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge2_vulkan_r3_out.intrinsics.bin (9 floats)
+[mapggml] wrote /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw/moge2_vulkan_r3_out.scale.bin (1 floats)
+{"backend":"Vulkan0","S":1,"H":518,"W":518,"image_size":512,"resize_mode":"balanced","timing_ms":{"load_model":555.63,"preprocess":2.11,"build_graphs":113.10,"graph_compute":74.12,"inference_total":74.42,"input_upload":0.30,"write_outputs":1.49,"end_to_end":3070.98,"warmup":0.00,"repeats":42.00,"inference_p50":41.66,"inference_p95":74.58,"inference_mean":51.01,"iterations_ms":[47.26,41.40,41.59,41.15,41.26,41.45,41.65,41.75,41.60,41.48,41.48,41.35,41.74,41.66,41.68,41.70,41.56,41.40,41.18,41.52,41.64,41.78,41.73,41.65,41.35,40.92,41.72,41.61,41.68,41.54,74.18,74.51,74.58,72.52,74.31,74.14,74.34,74.73,74.55,74.81,73.76,74.42]}}

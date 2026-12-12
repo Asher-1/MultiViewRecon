@@ -1,0 +1,57 @@
+PATCH                                             HUNKS   REJECT REJECTED FILES
+---------------------------------------------- -------- -------- -------------
+0001-ggml-generic-kernels.patch                      48        4 src/ggml-vulkan/ggml-vulkan.cpp src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp src/ggml-cuda/im2col.cu src/ggml-cuda/norm.cu 
+0002-ggml-pi4-refiner-and-submconv.patch             77        3 src/ggml-vulkan/ggml-vulkan.cpp src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp src/ggml-cuda/ggml-cuda.cu 
+0003-ggml-pi4-refiner-pool-and-tc-bias.patch         16        1 src/ggml-cuda/ggml-cuda.cu 
+0004-ggml-generic-pad-replicate.patch                 8        1 src/ggml-cuda/pad.cu 
+0005-ggml-generic-f16-gemm-fp32-accum.patch           4        0 -
+0006-ggml-generic-im2col-adjacent-iow.patch           3        1 src/ggml-cuda/im2col.cu 
+0007-ggml-generic-convt-gemm.patch                    3        0 -
+0008-ggml-generic-vk-im2col-adjacent-ow.patch         9        2 src/ggml-vulkan/ggml-vulkan.cpp src/ggml-vulkan/vulkan-shaders/im2col.comp 
+0009-ggml-generic-vk-pad-replicate.patch              2        0 -
+0010-ggml-generic-cpu-im2col-row-split.patch          2        0 -
+0011-ggml-generic-cpu-pad-replicate.patch             1        0 -
+0012-ggml-generic-cpu-perf-logger.patch               7        0 -
+0013-ggml-generic-cpu-convt-gemm.patch                3        0 -
+
+TOTAL: 12 rejected hunk-files out of 183 hunks in the stack
+
+== .rej files left (per file, hunk count) ==
+worktree: /tmp/ggml027rej
+
+============================================================================
+NOTE: the REJECT column above counts rejected FILES (one .rej per file), not
+hunks. The per-HUNK count, measured with the same sequential `--reject` replay
+(worktree /tmp/ggml027rej3, prerequisites preserved because the tree is NOT
+reset between patches), is:
+
+  0001-ggml-generic-kernels.patch            hunks=48   rejected=12
+  0002-ggml-pi4-refiner-and-submconv.patch   hunks=77   rejected=18
+  0003-ggml-pi4-refiner-pool-and-tc-bias     hunks=16   rejected=1
+  0004-ggml-generic-pad-replicate.patch      hunks=8    rejected=3
+  0005-ggml-generic-f16-gemm-fp32-accum      hunks=4    rejected=0
+  0006-ggml-generic-im2col-adjacent-iow      hunks=3    rejected=1
+  0007-ggml-generic-convt-gemm               hunks=3    rejected=0
+  0008-ggml-generic-vk-im2col-adjacent-ow    hunks=9    rejected=2
+  0009-ggml-generic-vk-pad-replicate         hunks=2    rejected=0
+  0010-ggml-generic-cpu-im2col-row-split     hunks=2    rejected=0
+  0011-ggml-generic-cpu-pad-replicate        hunks=1    rejected=0
+  0012-ggml-generic-cpu-perf-logger          hunks=7    rejected=0
+  0013-ggml-generic-cpu-convt-gemm           hunks=3    rejected=0
+
+  TOTAL rejected hunks = 37 of 183 (20.2%)
+
+Classification of the 6 conflicting patches:
+  - 0001 / 0002 / 0008 (ggml-vulkan.cpp): SEMANTIC. Upstream 0.27.0 shrank
+    src/ggml-vulkan/ggml-vulkan.cpp from 20964 to 16684 lines and extracted
+    ggml-vulkan-{buffers,debug}.cpp + ggml-vulkan-{common,types,push-constants}.h.
+    The rejected hunks target code that was MOVED or rewritten.
+  - 0001 (src/ggml-cuda/norm.cu): SEMANTIC. Upstream rewrote norm_f32: it now
+    takes nchannels/nsamples and loops over sample/channel with grid clamping
+    and xc/dstc row pointers, so the patch's templating of the OLD signature
+    cannot apply. The F16 norm/group_norm lever must be re-implemented.
+  - 0001 / 0006 (src/ggml-cuda/im2col.cu): SIGNATURE DRIFT. Upstream added an
+    int64_t N parameter to im2col_kernel; the patch context has the old
+    signature. Small and mechanical.
+  - 0004 (src/ggml-cuda/pad.cu): context drift in the CUDA pad kernel.
+  - 0003 (src/ggml-cuda/ggml-cuda.cu): context drift.

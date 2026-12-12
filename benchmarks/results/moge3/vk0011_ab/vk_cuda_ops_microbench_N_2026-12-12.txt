@@ -1,0 +1,154 @@
+BACKEND OPTIONS: production (BackendOptions::vk_coopmat2=false -> GGML_VK_DISABLE_COOPMAT2=1 -> KHR_coopmat)
+device line (stderr, from ggml_vulkan init): matrix cores should read KHR_coopmat
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 24077 MiB):
+  Device 0: NVIDIA GeForce RTX 4090, compute capability 8.9, VMM: yes, VRAM: 24077 MiB
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+backend: Vulkan0
+
+[N] every remaining moge3 op family, Vulkan vs CUDA
+    per-graph floor: vk 0.0320 ms   cu 0.0044 ms (subtracted per copy)
+    op               shape                               cnt      vk ms      cu ms    vk/cu   vk-cu ms
+    FLASH_ATTN_EXT   q/k/v {64,1370,16}, no mask          24     4.853ms     2.571ms   1.887x    +2.282ms
+    CONV_TRANSPOSE_2D k{2,2,256,1024} in{37,37,1024}        4     1.137ms     2.430ms   0.468x    -1.293ms
+    CONV_TRANSPOSE_2D k{2,2,128,256} in{74,74,256}          4     0.318ms     1.319ms   0.241x    -1.001ms
+    CONV_TRANSPOSE_2D k{2,2,64,128} in{148,148,128}         4     0.318ms     1.421ms   0.224x    -1.102ms
+    ADD              [1024,1370]+[1024,1]                172     1.314ms     0.663ms   1.981x    +0.651ms
+    ADD              [1024,1370]+[1024,1370]              49     0.028ms     0.209ms   0.132x    -0.181ms
+    ADD              [4096,1370]+[4096,1]                 24     1.197ms     1.164ms   1.028x    +0.032ms
+    ADD              [74,74,256]+[1,1,256]                22     0.032ms     0.133ms   0.243x    -0.101ms
+    ADD              [148,148,128]+[1,1,128]              22     0.335ms     0.521ms   0.643x    -0.186ms
+    ADD              [296,296,64]+[1,1,64]                22     1.078ms     1.068ms   1.009x    +0.010ms
+    ADD              [37,37,1024]+[1,1,1024]               9     0.046ms     0.063ms   0.728x    -0.017ms
+    ADD              [74,74,256]+[74,74,256]               9     0.007ms     0.038ms   0.178x    -0.032ms
+    ADD              [148,148,128]+[148,148,128]           9     0.322ms     0.321ms   1.003x    +0.001ms
+    ADD              [296,296,64]+[296,296,64]             9     0.639ms     0.641ms   0.997x    -0.002ms
+    ADD              [592,592,32]+[1,1,32]                 8     0.749ms     0.777ms   0.964x    -0.028ms
+    ADD              [592,592,32]+[592,592,32]             4     0.566ms     0.578ms   0.979x    -0.012ms
+    ADD              [37,37,1024]+[37,37,1024]             3     0.023ms     0.013ms   1.833x    +0.011ms
+    ADD              [592,592,3]+[1,1,3]                   2     0.001ms     0.007ms   0.157x    -0.006ms
+    ADD              [1024,1]+[1024,1]                     2     0.001ms     0.002ms   0.765x    -0.000ms
+    ADD              [592,592]+[1,1]                       1     0.001ms     0.002ms   0.344x    -0.001ms
+    ADD              [1,1]+[1,1]                           1     0.001ms     0.001ms   0.761x    -0.000ms
+    MUL              [1024,1370]*[1024,1]                100     0.753ms     0.387ms   1.948x    +0.367ms
+    NORM             [1024,1370] eps 1e-5                 52     0.390ms     0.661ms   0.591x    -0.270ms
+    GELU_ERF         [4096,1370]                          24     1.196ms     1.140ms   1.049x    +0.056ms
+    RELU             [74,74,256]                          10     0.005ms     0.034ms   0.148x    -0.029ms
+    RELU             [148,148,128]                        10     0.146ms     0.211ms   0.690x    -0.065ms
+    RELU             [296,296,64]                         10     0.443ms     0.472ms   0.938x    -0.029ms
+    RELU             [1024,1]                              2     0.001ms     0.001ms   0.837x    -0.000ms
+    PAD              [74,74,256]->[76,76,256]             14     0.106ms     0.177ms   0.599x    -0.071ms
+    PAD              [148,148,128]->[150,150,128]         14     0.304ms     0.343ms   0.886x    -0.039ms
+    PAD              [296,296,64]->[298,298,64]           14     0.695ms     0.678ms   1.025x    +0.017ms
+    PAD              [592,592,64]->[594,594,64]            4     0.763ms     0.779ms   0.980x    -0.016ms
+    UPSCALE          [296,296,64]->[592,592,64] bil        4     0.622ms     0.653ms   0.954x    -0.030ms
+    UPSCALE          [592,592,3]->[518,518,3] bil          2     0.015ms     0.012ms   1.198x    +0.002ms
+    UPSCALE          [592,592,1]->[518,518,1] bil          1     0.000ms     0.003ms   0.159x    -0.002ms
+    CONT             permute{64,16,1370}->{64,1370,16}    72     0.045ms     0.865ms   0.052x    -0.821ms
+    CONT             permute{1024ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_cuda_graph_update_executable: CUDA graph update failed
+ggml_backend_cuda_graph_compute: CUDA graph warmup reset
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_backend_cuda_graph_compute: CUDA graph warmup complete
+ggml_new_object: not enough space in the context's memory pool (needed 842208, available 842160)
+,37,37}->{37,37,1024}     9     0.005ms     0.108ms   0.049x    -0.103ms
+    CONT             permute{1024,1369}->{1369,1024}       4     0.003ms     0.013ms   0.227x    -0.010ms
+    CONT             [1024,1]                              1     0.001ms     0.001ms   0.942x    -0.000ms
+    CONCAT           [1024,1]+[1024,1369] dim1             1     0.008ms     0.008ms   0.983x    -0.000ms
+    CONCAT           [37,37,1024]+[37,37,1] dim2           1     0.008ms     0.005ms   1.441x    +0.002ms
+    TOTAL            (N1+N2+N3, floor-deducted)            0    18.475ms    20.493ms   0.901x    -2.019ms
+    NOTE: sections K and L are NOT included here; K is 13.015 vs
+    15.764 ms (vk faster by 2.749 ms) and L is 14.082 vs 13.943 ms.
+
+[N4] section M reconciliation: node count vs buffer count
+    layout                                  N        vk ms        cu ms vk us/node
+    N nodes, 1 shared leaf buffer         256       1.355ms       0.268ms      5.294
+    N nodes, 1 shared leaf buffer         512       4.900ms       0.533ms      9.571
+    N nodes, 1 shared leaf buffer        1024      18.689ms       1.065ms     18.251
+/home/asher/develop/code/dl/MultiViewRecon/third_party/ggml/src/ggml.c:1805: GGML_ASSERT(obj_new) failed
+[New LWP 887044]
+[New LWP 887045]
+[New LWP 887046]
+[New LWP 887047]
+[New LWP 887048]
+[New LWP 887049]
+[New LWP 887050]
+[New LWP 887051]
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
+0x00007014024ea32f in __GI___wait4 (pid=887134, stat_loc=0x0, options=0, usage=0x0) at ../sysdeps/unix/sysv/linux/wait4.c:30
+30	../sysdeps/unix/sysv/linux/wait4.c: 没有那个文件或目录.
+#0  0x00007014024ea32f in __GI___wait4 (pid=887134, stat_loc=0x0, options=0, usage=0x0) at ../sysdeps/unix/sysv/linux/wait4.c:30
+30	in ../sysdeps/unix/sysv/linux/wait4.c
+#1  0x000070140e391e5b in ggml_print_backtrace () from build-cuda/lib/libggml-base.so.0
+#2  0x000070140e391ff2 in ggml_abort () from build-cuda/lib/libggml-base.so.0
+#3  0x000070140e394647 in ggml_new_tensor () from build-cuda/lib/libggml-base.so.0
+#4  0x000070140e39554a in ggml_add () from build-cuda/lib/libggml-base.so.0
+#5  0x000062dc1a78e927 in main::{lambda(ggml_backend*)#70}::operator()(ggml_backend*) const ()
+#6  0x000062dc1a789c65 in main ()
+[Inferior 1 (process 887043) detached]

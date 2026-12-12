@@ -1,0 +1,38 @@
+moge3 f16 round 1 arm A done
+moge3 f16 round 1 arm B done
+moge3 f16 round 2 arm B done
+moge3 f16 round 2 arm A done
+moge3 f16 round 3 arm A done
+moge3 f16 round 3 arm B done
+moge2 f16 round 1 arm A done
+moge2 f16 round 1 arm B done
+moge2 f16 round 2 arm B done
+moge2 f16 round 2 arm A done
+moge2 f16 round 3 arm A done
+moge2 f16 round 3 arm B done
+# end-to-end CPU, patch 0013 ON (A) vs OFF (B), same binary, alternating
+# run                            min ms  iterations
+  moge2_f16_r1_A                2147.02  2158, 2169, 2171, 2147
+  moge2_f16_r1_B                2234.51  2246, 2252, 2253, 2235
+  moge2_f16_r2_A                2161.18  2161, 2218, 2180, 2206
+  moge2_f16_r2_B                2240.60  2241, 2259, 2263, 2247
+  moge2_f16_r3_A                2148.39  2173, 2148, 2153, 2158
+  moge2_f16_r3_B                2239.40  2239, 2244, 2264, 2269
+  moge3_f16_r1_A                2371.29  2372, 2371, 2427, 2455
+  moge3_f16_r1_B                2518.55  2522, 2586, 2595, 2519
+  moge3_f16_r2_A                2372.40  2421, 2383, 2372, 2390
+  moge3_f16_r2_B                2484.13  2580, 2521, 2514, 2484
+  moge3_f16_r3_A                2381.03  2398, 2410, 2398, 2381
+  moge3_f16_r3_B                2501.68  2557, 2502, 2513, 2534
+
+# moge2 f16: min over 3 rounds
+    arm A:   2147.02 ms   per-round 2147.02, 2161.18, 2148.39
+    arm B:   2234.51 ms   per-round 2234.51, 2240.60, 2239.40
+    OFF/ON = 1.0407x   (+87.49 ms)
+
+# moge3 f16: min over 3 rounds
+    arm A:   2371.29 ms   per-round 2371.29, 2372.40, 2381.03
+    arm B:   2484.13 ms   per-round 2518.55, 2484.13, 2501.68
+    OFF/ON = 1.0476x   (+112.84 ms)
+
+raw: /tmp/vk0013_cpu_e2e

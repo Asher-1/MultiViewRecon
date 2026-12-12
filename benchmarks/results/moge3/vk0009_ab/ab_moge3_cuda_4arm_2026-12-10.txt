@@ -1,0 +1,17 @@
+round 1  ALL-OFF      min   43.33  p50   46.15  [CUDA0]
+round 1  +F16IM       min   42.84  p50   46.20  [CUDA0]
+round 1  +F16IM+PAD   min   38.69  p50   42.04  [CUDA0]
+round 1  ALL-ON       min   36.48  p50   39.70  [CUDA0]
+round 2  ALL-OFF      min   43.42  p50   46.42  [CUDA0]
+round 2  +F16IM       min   43.28  p50   46.60  [CUDA0]
+round 2  +F16IM+PAD   min   38.33  p50   42.46  [CUDA0]
+round 2  ALL-ON       min   36.44  p50   39.23  [CUDA0]
+round 3  ALL-OFF      min   43.12  p50   45.64  [CUDA0]
+round 3  +F16IM       min   43.88  p50   45.65  [CUDA0]
+round 3  +F16IM+PAD   min   38.44  p50   41.78  [CUDA0]
+round 3  ALL-ON       min   36.73  p50   39.24  [CUDA0]
+
+ALL-OFF      best-min   43.12 ms  rounds ['43.33', '43.42', '43.12']  vs ALL-OFF 1.000x
++F16IM       best-min   42.84 ms  rounds ['42.84', '43.28', '43.88']  vs ALL-OFF 1.007x
++F16IM+PAD   best-min   38.33 ms  rounds ['38.69', '38.33', '38.44']  vs ALL-OFF 1.125x
+ALL-ON       best-min   36.44 ms  rounds ['36.48', '36.44', '36.73']  vs ALL-OFF 1.183x

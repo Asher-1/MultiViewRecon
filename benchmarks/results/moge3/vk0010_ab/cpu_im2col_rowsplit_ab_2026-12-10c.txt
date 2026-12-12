@@ -1,0 +1,51 @@
+################ PROCESS ROUND 1 ################
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[C] IM2COL 3x3 ConvStack shapes, F32 dst (what CPU runs)
+    SAME-PROCESS two-arm A/B on patch 0010's control variable:
+      OFF = MAPGGML_NO_CPU_IM2COL_ROWSPLIT=1 (upstream IC split)
+      ON  = variable UNSET            (shipped output-row split)
+    shape           cnt     OFF ms      ON ms    ratio   ON GB/s bytes eq
+    lvl0 592          4     46.22ms     28.68ms    1.61x     28.2    IDENT
+    lvl1 296         14      8.40ms      7.12ms    1.18x     28.3    IDENT
+    lvl2 148         14      3.94ms      3.77ms    1.04x     26.8    IDENT
+    lvl3  74         14      1.05ms      1.34ms    0.78x     37.6    IDENT
+    weighted (4/14/14/14): OFF    372.37 ms   ON    286.02 ms   1.30x
+    bit-exactness (dst bytes OFF vs ON, all 4 shapes): IDENTICAL
+################ PROCESS ROUND 2 ################
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[C] IM2COL 3x3 ConvStack shapes, F32 dst (what CPU runs)
+    SAME-PROCESS two-arm A/B on patch 0010's control variable:
+      OFF = MAPGGML_NO_CPU_IM2COL_ROWSPLIT=1 (upstream IC split)
+      ON  = variable UNSET            (shipped output-row split)
+    shape           cnt     OFF ms      ON ms    ratio   ON GB/s bytes eq
+    lvl0 592          4     43.58ms     28.10ms    1.55x     28.7    IDENT
+    lvl1 296         14      9.58ms      7.08ms    1.35x     28.5    IDENT
+    lvl2 148         14      4.19ms      3.52ms    1.19x     28.7    IDENT
+    lvl3  74         14      1.05ms      1.38ms    0.76x     36.6    IDENT
+    weighted (4/14/14/14): OFF    381.81 ms   ON    280.09 ms   1.36x
+    bit-exactness (dst bytes OFF vs ON, all 4 shapes): IDENTICAL
+################ PROCESS ROUND 3 ################
+backend: CPU  threads: 32 (hardware_concurrency, the same default
+         src/backend.cpp set_cpu_threads() uses)
+warmup 2 / iters 7, min-of-N (a CPU min gets WORSE with more
+         repeats: a 2.6 s iteration thermally throttles the i9-14900K)
+
+[C] IM2COL 3x3 ConvStack shapes, F32 dst (what CPU runs)
+    SAME-PROCESS two-arm A/B on patch 0010's control variable:
+      OFF = MAPGGML_NO_CPU_IM2COL_ROWSPLIT=1 (upstream IC split)
+      ON  = variable UNSET            (shipped output-row split)
+    shape           cnt     OFF ms      ON ms    ratio   ON GB/s bytes eq
+    lvl0 592          4     48.15ms     27.98ms    1.72x     28.9    IDENT
+    lvl1 296         14      9.22ms      7.29ms    1.26x     27.7    IDENT
+    lvl2 148         14      3.99ms      3.53ms    1.13x     28.6    IDENT
+    lvl3  74         14      1.05ms      1.34ms    0.79x     37.7    IDENT
+    weighted (4/14/14/14): OFF    392.38 ms   ON    282.15 ms   1.39x
+    bit-exactness (dst bytes OFF vs ON, all 4 shapes): IDENTICAL

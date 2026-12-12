@@ -1,0 +1,7 @@
+cpu logger re-anchor start 2026-12-12 21:05:58  gate load1<=4.0 rounds=2
+  moge3_r1_A rc=0 load 3.98->6.06 (waited 60s)
+  moge3_r1_D rc=0 load 3.73->10.44 (waited 40s)
+  moge3_r2_D rc=0 load 3.18->10.19 (waited 80s)
+  moge3_r2_A rc=0 load 3.14->10.16 (waited 80s)
+cpu logger re-anchor end   2026-12-12 21:11:22
+raw: /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/cpu_logger_0270_2026-12-12/raw

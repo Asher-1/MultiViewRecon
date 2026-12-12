@@ -1,0 +1,15 @@
+session start 2026-12-12 21:15:21  gate=in-run BUSY median clk>=2500MHz pass=30 prof=12 rounds=3
+  moge3 r1 cuda attempt1 rc=0 in-run clk median=2640 (min 495/max 2730) busy-median=2640 over 12/12 samples, util median=82% max=82% valid=1
+  moge3 r1 vulkan attempt1 rc=0 in-run clk median=2715 (min 2715/max 2730) busy-median=2715 over 14/14 samples, util median=70% max=86% valid=1
+  moge3 r2 vulkan attempt1 rc=0 in-run clk median=2715 (min 2715/max 2730) busy-median=2715 over 10/14 samples, util median=75% max=86% valid=1
+  moge3 r2 cuda attempt1 rc=0 in-run clk median=2715 (min 2715/max 2730) busy-median=2715 over 8/12 samples, util median=82% max=83% valid=1
+  moge3 r3 cuda attempt1 rc=0 in-run clk median=2722 (min 2715/max 2730) busy-median=2715 over 8/12 samples, util median=76% max=82% valid=1
+  moge3 r3 vulkan attempt1 rc=0 in-run clk median=2730 (min 2715/max 2730) busy-median=2730 over 14/14 samples, util median=63% max=87% valid=1
+  moge2 r1 cuda attempt1 rc=0 in-run clk median=2730 (min 2715/max 2730) busy-median=2715 over 4/11 samples, util median=15% max=89% valid=1
+  moge2 r1 vulkan attempt1 rc=0 in-run clk median=2715 (min 2715/max 2730) busy-median=2715 over 8/12 samples, util median=85% max=88% valid=1
+  moge2 r2 vulkan attempt1 rc=0 in-run clk median=2715 (min 2715/max 2730) busy-median=2715 over 9/12 samples, util median=64% max=88% valid=1
+  moge2 r2 cuda attempt1 rc=0 in-run clk median=2715 (min 2715/max 2730) busy-median=2715 over 7/10 samples, util median=72% max=84% valid=1
+  moge2 r3 cuda attempt1 rc=0 in-run clk median=2715 (min 2715/max 2730) busy-median=2715 over 10/10 samples, util median=80% max=89% valid=1
+  moge2 r3 vulkan attempt1 rc=0 in-run clk median=2715 (min 2715/max 2730) busy-median=2715 over 12/12 samples, util median=84% max=85% valid=1
+session end   2026-12-12 21:16:00
+raw: /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/gpu_node_attrib_2026-12-12/raw
