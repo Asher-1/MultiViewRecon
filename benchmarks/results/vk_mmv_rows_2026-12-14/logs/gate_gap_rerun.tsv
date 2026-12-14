@@ -1,0 +1,9 @@
+cell	try	rc	reason	gate
+vggt_omega|f16|cuda	1	0	-	PASS
+mapanything|f16|cuda	1	0	-	PASS
+mapanything|q8_0|vulkan	1	0	-	PASS
+vggt|f16|cuda	1	1	failed to allocate CUDA0 buffer of size 3062104064	CLI_FAILED
+vggt|f16|cuda	2	1	failed to allocate CUDA0 buffer of size 3062104064	CLI_FAILED
+vggt|f16|cuda	3	0	-	PASS
+pi4|q8_0|cuda	1	0	-	PASS
+s2_vulkan	1	0	-	PASS

@@ -1049,12 +1049,26 @@ int main(int argc, char** argv) {
     }
 
     // ---------------- L: the full conv (im2col F16 dst + GEMM + tail), vk vs cu -
-    // WHY: section K showed the ENCODER linears are NOT the Vulkan gap (Vulkan
-    // FP32-accumulate F16 is 0.896x of CUDA's on the same 149 nodes). The
-    // remaining Vulkan-vs-CUDA difference has to be the conv path, whose GEMM
-    // has a different shape family (huge m, tiny n) and whose src0 is the F16
-    // im2col dst on BOTH backends. This measures the WHOLE production chain on
-    // both, in one process, production options:
+    // WHY: this section was written when the encoder linears were believed NOT
+    // to be the Vulkan gap. That premise is FALSE and the number behind it is
+    // superseded: the "Vulkan FP32-accumulate F16 is 0.896x of CUDA's" figure
+    // came from a CUDA arm that also called ggml_prec_set_acc(F32) on top of
+    // MAPGGML_F16_GEMM_ACC32, which is 1.48x slower than production (AGENTS.md
+    // #64) and inverted the headline. RESULTS.md 19.5's corrected microbench
+    // says 1.348x; the in-situ device timestamps (RESULTS.md 23.1) measure the
+    // same nodes at 1.548x and put MUL_MAT dst={1024,1370} at 45 % of the whole
+    // Vulkan/CUDA gap — the single largest contributor in the graph.
+    // Do NOT read this section as evidence that the linears are fine. What the
+    // microbench measures is the kernel's independent throughput, not the node's
+    // occupancy inside the production dependency graph; tests/mb_protocol_bench.cpp
+    // shows the two differ by 7.6x per node and that the V/C ratio flips from
+    // 1.417 to 0.877 depending only on the dependency topology. A microbench
+    // may verify a kernel change (same protocol on both arms); it may not decide
+    // which family carries the gap (RESULTS.md 23.5, AGENTS.md #87).
+    // The remaining Vulkan-vs-CUDA difference measured HERE is the conv path,
+    // whose GEMM has a different shape family (huge m, tiny n) and whose src0
+    // is the F16 im2col dst on BOTH backends. This measures the WHOLE
+    // production chain on both, in one process, production options:
     //   im2col(F32 in -> F16 dst) -> mul_mat(F16 {k,m}, F16 {k,n}) -> reshape
     // Shapes are the 4 real ConvStack rows from the dot graph / perf logger.
     if (strchr(only, 'L')) {

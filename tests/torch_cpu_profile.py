@@ -33,15 +33,19 @@ import torch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 H, W = 518, 518
-CKPT = os.environ.get("MOGE3_CKPT",
-                      os.path.join(ROOT, "models", "pytorch", "moge3", "model.pt"))
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--out", default=None)
 ap.add_argument("--warmup", type=int, default=3)
 ap.add_argument("--threads", type=int, default=0,
                 help="0 = leave torch's default (what the official bench uses)")
+ap.add_argument("--arch", default="moge3", choices=("moge2", "moge3"),
+                help="which official checkpoint to profile; moge2 has no refiner "
+                     "and no normal head, so the same v2 construction path serves both")
 args = ap.parse_args()
+
+CKPT = os.environ.get("MOGE3_CKPT",
+                      os.path.join(ROOT, "models", "pytorch", args.arch, "model.pt"))
 
 sys.path.insert(0, os.path.join(ROOT, "third_party", "moge-src"))
 from moge.model.v2 import MoGeModel  # noqa: E402
@@ -136,7 +140,9 @@ for e in ev:
 
 lines = []
 w = lines.append
-w("torch CPU op-level profile, OFFICIAL moge3 (refine_steps=0), 518x518 S=1")
+w(f"torch CPU op-level profile, OFFICIAL {args.arch}"
+  + (" (Stage-A, refine_steps=0)" if args.arch == "moge3" else "")
+  + ", 518x518 S=1")
 w(f"torch {torch.__version__}  threads {torch.get_num_threads()} "
   f"(interop {torch.get_num_interop_threads()})  mkldnn {torch.backends.mkldnn.is_available()}")
 w(f"unprofiled min-of-3 wall : {ref_min:.2f} ms")

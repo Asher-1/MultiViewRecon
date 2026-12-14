@@ -186,3 +186,25 @@ models/gguf
 *.ply
 *.npy
 data/
+
+# Raw per-node GPU/CPU timestamp dumps under benchmarks/results. Regenerable and huge:
+# one `git add -A` once staged 720 MB of them (322 .ts files, up to 37 MB each). The small
+# *.tsv arm/clock tables inside the same dirs stay tracked; *.log/*.json/*.bin dumps are
+# already covered by the global rules above.
+benchmarks/results/*/raw*/**/*.ts
+benchmarks/results/*/raw*/**/*.txt
+benchmarks/results/*/raw*/**/*.clk
+benchmarks/results/*/raw*/**/*.pmon
+benchmarks/results/*/raw*/**/*.host0
+benchmarks/results/*/raw*/**/*.host1
+benchmarks/results/*/raw*/**/*.invalid
+benchmarks/results/*/raw*/**/*.dot
+
+# Compiled repro/probe binaries under benchmarks/results. The .cu sources stay tracked
+# (they are the evidence); the ELF they build to is a regenerable artifact and must not
+# enter the index — the two below alone were 1.92 MB, i.e. 68.6 % of the 2.80 MB that a
+# 114-file `git add` of the 2026-12-12/13/14 evidence directories carried. They have no
+# extension, so an extension glob cannot express this and the names are listed explicitly.
+# Rebuild with the nvcc line each repro/ README records next to the reference.
+benchmarks/results/*/repro/sm_clock_probe
+benchmarks/results/*/repro/sm_clock_probe_dbg

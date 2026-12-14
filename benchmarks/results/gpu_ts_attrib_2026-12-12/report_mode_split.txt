@@ -1,0 +1,308 @@
+## moge3 — per-PROCESS view (each process's own min-of-N,
+   production wall and device total never mixed across processes)
+
+### cuda
+| process | production min ms | device min ms | host (prod-dev) ms | linears ms | PAD ms | FA ms | im2col ms | ADD ms | blocks |
+|---|---|---|---|---|---|---|---|---|---|
+| moge3_cuda_tss_r1 | 37.825 | 38.466 | -0.640 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge3_cuda_tss_r3 | 38.829 | 38.550 | +0.279 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge3_cuda_tss_r2 | 38.858 | 38.552 | +0.306 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge3_cuda_ts_r1 | 38.885 | 39.045 | -0.161 | 8.214 | 1.974 | 1.988 | 9.393 | 4.269 | 21 |
+| moge3_cuda_ts_r3 | 38.625 | 39.369 | -0.744 | 8.796 | 1.974 | 1.988 | 9.066 | 4.803 | 21 |
+| moge3_cuda_ts_r2 | 38.897 | 39.374 | -0.476 | 8.799 | 2.430 | 1.981 | 9.494 | 4.261 | 21 |
+| moge3_cuda_ctrl_r1 | 38.882 | – | – | – | – | – | – | – | 0 |
+| moge3_cuda_ctrl_r2 | 38.706 | – | – | – | – | – | – | – | 0 |
+| moge3_cuda_ctrl_r3 | 38.895 | – | – | – | – | – | – | – | 0 |
+
+### vulkan
+| process | production min ms | device min ms | host (prod-dev) ms | linears ms | PAD ms | FA ms | im2col ms | ADD ms | blocks |
+|---|---|---|---|---|---|---|---|---|---|
+| moge3_vulkan_tss_r1 | 46.685 | 46.442 | +0.243 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge3_vulkan_tss_r2 | 46.408 | 46.778 | -0.370 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge3_vulkan_tss_r3 | 47.061 | 46.849 | +0.211 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge3_vulkan_ts_r1 | 46.615 | 47.671 | -1.056 | 13.180 | 1.367 | 4.294 | 7.699 | 5.377 | 21 |
+| moge3_vulkan_ts_r2 | 46.770 | 47.980 | -1.209 | 12.546 | 1.596 | 4.467 | 8.066 | 5.036 | 21 |
+| moge3_vulkan_ts_r3 | 47.050 | 48.550 | -1.500 | 13.272 | 1.543 | 4.311 | 8.210 | 5.069 | 21 |
+| moge3_vulkan_ctrl_r1 | 46.561 | – | – | – | – | – | – | – | 0 |
+| moge3_vulkan_ctrl_r2 | 46.816 | – | – | – | – | – | – | – | 0 |
+| moge3_vulkan_ctrl_r3 | 47.015 | – | – | – | – | – | – | – | 0 |
+
+### moge3: per-mode attribution against the Vulkan reference process moge3_vulkan_ts_r1 (device 47.671 ms, production 46.615 ms; DENSE arms only — the sparse tss arms carry one boundary and no family table)
+
+| CUDA process | CUDA device ms | CUDA production ms | V/C device | V/C production | linears Δ | PAD Δ | FA Δ | im2col Δ | ADD Δ | all other Δ | device gap ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| moge3_cuda_ts_r1 | 39.045 | 38.885 | 1.2209x | 1.1988x | +4.967 | -0.607 | +2.306 | -1.694 | +1.108 | +2.546 | +8.626 |
+| moge3_cuda_ts_r3 | 39.369 | 38.625 | 1.2109x | 1.2069x | +4.384 | -0.607 | +2.306 | -1.367 | +0.575 | +3.012 | +8.303 |
+| moge3_cuda_ts_r2 | 39.374 | 38.897 | 1.2107x | 1.1984x | +4.381 | -1.063 | +2.312 | -1.794 | +1.116 | +3.345 | +8.297 |
+
+### moge3: full family table, CUDA moge3_cuda_ts_r1 (device 39.045 ms, production 38.885 ms) vs Vulkan moge3_vulkan_ts_r1 (device 47.671 ms, production 46.615 ms)
+
+paired production gap +7.731 ms (V/C 1.1988x); device gap +8.626 ms (V/C 1.2209x)
+
+| family | boundaries | CUDA ms | CUDA % | Vulkan ms | Vulkan % | Δ ms (V−C) | Δ corrected ms | % of paired production gap |
+|---|---|---|---|---|---|---|---|---|
+| im2col | 74 | 9.393 | 24.06% | 7.699 | 16.15% | -1.694 | -1.717 | -22.21% |
+| conv-GEMM (mul_mat fed by im2col) | 74 | 8.115 | 20.78% | 10.608 | 22.25% | +2.492 | +2.469 | +31.94% |
+| conv ops (CONV_2D / CONV_TRANSPOSE_2D) | 12 | 1.090 | 2.79% | 1.839 | 3.86% | +0.750 | +0.746 | +9.65% |
+| linears (mul_mat) | 147 | 8.214 | 21.04% | 13.180 | 27.65% | +4.967 | +4.921 | +63.65% |
+| ADD | 368 | 4.269 | 10.93% | 5.377 | 11.28% | +1.108 | +0.993 | +12.85% |
+| UNARY | 56 | 0.629 | 1.61% | 0.860 | 1.80% | +0.231 | +0.213 | +2.76% |
+| concat | 2 | 0.015 | 0.04% | 0.015 | 0.03% | +0.000 | -0.001 | -0.01% |
+| cont | 87 | 1.067 | 2.73% | 0.549 | 1.15% | -0.518 | -0.545 | -7.05% |
+| FLASH_ATTN_EXT | 24 | 1.988 | 5.09% | 4.294 | 9.01% | +2.306 | +2.299 | +29.73% |
+| NORM | 52 | 0.716 | 1.83% | 0.502 | 1.05% | -0.214 | -0.230 | -2.97% |
+| MUL | 100 | 0.950 | 2.43% | 0.759 | 1.59% | -0.192 | -0.223 | -2.88% |
+| PAD | 46 | 1.974 | 5.06% | 1.367 | 2.87% | -0.607 | -0.622 | -8.04% |
+| UPSCALE | 7 | 0.615 | 1.58% | 0.605 | 1.27% | -0.010 | -0.012 | -0.16% |
+| SUB/DIV/other binary | 2 | 0.008 | 0.02% | 0.013 | 0.03% | +0.005 | +0.004 | +0.06% |
+| other ops | 1 | 0.002 | 0.01% | 0.004 | 0.01% | +0.002 | +0.002 | +0.02% |
+| **TOTAL (sum of the boundaries)** | 1052 | 39.045 | 100% | 47.671 | 100% | +8.626 | +8.298 | +107.33% |
+
+Δ corrected = Δ - (Vulkan per-boundary cost - CUDA per-boundary cost) x boundaries of that family (CUDA 0.470 us, Vulkan 0.782 us, mode-consistent)
+
+residual, RAW (paired production gap minus device gap, never folded into a family): -0.895 ms = -11.58% of the paired production gap
+
+residual, CORRECTED (paired production gap minus device WORK gap): -0.567 ms = -7.33% — this is the host-side part the device timeline cannot see
+
+### moge3: full family table, CUDA moge3_cuda_ts_r3 (device 39.369 ms, production 38.625 ms) vs Vulkan moge3_vulkan_ts_r1 (device 47.671 ms, production 46.615 ms)
+
+paired production gap +7.990 ms (V/C 1.2069x); device gap +8.303 ms (V/C 1.2109x)
+
+| family | boundaries | CUDA ms | CUDA % | Vulkan ms | Vulkan % | Δ ms (V−C) | Δ corrected ms | % of paired production gap |
+|---|---|---|---|---|---|---|---|---|
+| im2col | 74 | 9.066 | 23.03% | 7.699 | 16.15% | -1.367 | -1.367 | -17.11% |
+| conv-GEMM (mul_mat fed by im2col) | 74 | 7.897 | 20.06% | 10.608 | 22.25% | +2.711 | +2.710 | +33.92% |
+| conv ops (CONV_2D / CONV_TRANSPOSE_2D) | 12 | 1.261 | 3.20% | 1.839 | 3.86% | +0.579 | +0.579 | +7.24% |
+| linears (mul_mat) | 147 | 8.796 | 22.34% | 13.180 | 27.65% | +4.384 | +4.383 | +54.86% |
+| ADD | 368 | 4.803 | 12.20% | 5.377 | 11.28% | +0.575 | +0.573 | +7.17% |
+| UNARY | 56 | 0.614 | 1.56% | 0.860 | 1.80% | +0.245 | +0.245 | +3.06% |
+| concat | 2 | 0.014 | 0.04% | 0.015 | 0.03% | +0.001 | +0.001 | +0.01% |
+| cont | 87 | 1.087 | 2.76% | 0.549 | 1.15% | -0.539 | -0.539 | -6.75% |
+| FLASH_ATTN_EXT | 24 | 1.988 | 5.05% | 4.294 | 9.01% | +2.306 | +2.306 | +28.86% |
+| NORM | 52 | 0.724 | 1.84% | 0.502 | 1.05% | -0.222 | -0.222 | -2.78% |
+| MUL | 100 | 0.518 | 1.32% | 0.759 | 1.59% | +0.241 | +0.240 | +3.01% |
+| PAD | 46 | 1.974 | 5.01% | 1.367 | 2.87% | -0.607 | -0.608 | -7.60% |
+| UPSCALE | 7 | 0.614 | 1.56% | 0.605 | 1.27% | -0.009 | -0.009 | -0.12% |
+| SUB/DIV/other binary | 2 | 0.009 | 0.02% | 0.013 | 0.03% | +0.004 | +0.004 | +0.05% |
+| other ops | 1 | 0.002 | 0.01% | 0.004 | 0.01% | +0.002 | +0.002 | +0.03% |
+| **TOTAL (sum of the boundaries)** | 1052 | 39.369 | 100% | 47.671 | 100% | +8.303 | +8.298 | +103.85% |
+
+Δ corrected = Δ - (Vulkan per-boundary cost - CUDA per-boundary cost) x boundaries of that family (CUDA 0.777 us, Vulkan 0.782 us, mode-consistent)
+
+residual, RAW (paired production gap minus device gap, never folded into a family): -0.312 ms = -3.91% of the paired production gap
+
+residual, CORRECTED (paired production gap minus device WORK gap): -0.308 ms = -3.85% — this is the host-side part the device timeline cannot see
+
+### moge3: full family table, CUDA moge3_cuda_ts_r2 (device 39.374 ms, production 38.897 ms) vs Vulkan moge3_vulkan_ts_r1 (device 47.671 ms, production 46.615 ms)
+
+paired production gap +7.718 ms (V/C 1.1984x); device gap +8.297 ms (V/C 1.2107x)
+
+| family | boundaries | CUDA ms | CUDA % | Vulkan ms | Vulkan % | Δ ms (V−C) | Δ corrected ms | % of paired production gap |
+|---|---|---|---|---|---|---|---|---|
+| im2col | 74 | 9.494 | 24.11% | 7.699 | 16.15% | -1.794 | -1.794 | -23.25% |
+| conv-GEMM (mul_mat fed by im2col) | 74 | 7.603 | 19.31% | 10.608 | 22.25% | +3.004 | +3.004 | +38.93% |
+| conv ops (CONV_2D / CONV_TRANSPOSE_2D) | 12 | 1.212 | 3.08% | 1.839 | 3.86% | +0.627 | +0.627 | +8.12% |
+| linears (mul_mat) | 147 | 8.799 | 22.35% | 13.180 | 27.65% | +4.381 | +4.381 | +56.76% |
+| ADD | 368 | 4.261 | 10.82% | 5.377 | 11.28% | +1.116 | +1.116 | +14.46% |
+| UNARY | 56 | 0.623 | 1.58% | 0.860 | 1.80% | +0.237 | +0.237 | +3.07% |
+| concat | 2 | 0.015 | 0.04% | 0.015 | 0.03% | +0.000 | +0.000 | +0.00% |
+| cont | 87 | 1.080 | 2.74% | 0.549 | 1.15% | -0.532 | -0.531 | -6.89% |
+| FLASH_ATTN_EXT | 24 | 1.981 | 5.03% | 4.294 | 9.01% | +2.312 | +2.312 | +29.96% |
+| NORM | 52 | 0.722 | 1.83% | 0.502 | 1.05% | -0.220 | -0.220 | -2.85% |
+| MUL | 100 | 0.522 | 1.33% | 0.759 | 1.59% | +0.237 | +0.237 | +3.06% |
+| PAD | 46 | 2.430 | 6.17% | 1.367 | 2.87% | -1.063 | -1.063 | -13.77% |
+| UPSCALE | 7 | 0.620 | 1.57% | 0.605 | 1.27% | -0.014 | -0.014 | -0.19% |
+| SUB/DIV/other binary | 2 | 0.009 | 0.02% | 0.013 | 0.03% | +0.004 | +0.004 | +0.05% |
+| other ops | 1 | 0.002 | 0.01% | 0.004 | 0.01% | +0.002 | +0.002 | +0.03% |
+| **TOTAL (sum of the boundaries)** | 1052 | 39.374 | 100% | 47.671 | 100% | +8.297 | +8.298 | +107.51% |
+
+Δ corrected = Δ - (Vulkan per-boundary cost - CUDA per-boundary cost) x boundaries of that family (CUDA 0.782 us, Vulkan 0.782 us, mode-consistent)
+
+residual, RAW (paired production gap minus device gap, never folded into a family): -0.579 ms = -7.51% of the paired production gap
+
+residual, CORRECTED (paired production gap minus device WORK gap): -0.580 ms = -7.51% — this is the host-side part the device timeline cannot see
+
+### moge3: where the CUDA mode split lands (fastest moge3_cuda_ts_r1 vs slowest moge3_cuda_ts_r2, device 39.045 vs 39.374 ms)
+
+| family | boundaries | fast ms | slow ms | Δ ms | Δ us/node |
+|---|---|---|---|---|---|
+| im2col | 74 | 9.393 | 9.494 | +0.100 | +1.356 |
+| conv-GEMM (mul_mat fed by im2col) | 74 | 8.115 | 7.603 | -0.512 | -6.919 |
+| conv ops (CONV_2D / CONV_TRANSPOSE_2D) | 12 | 1.090 | 1.212 | +0.123 | +10.240 |
+| linears (mul_mat) | 147 | 8.214 | 8.799 | +0.586 | +3.985 |
+| ADD | 368 | 4.269 | 4.261 | -0.008 | -0.022 |
+| UNARY | 56 | 0.629 | 0.623 | -0.006 | -0.110 |
+| concat | 2 | 0.015 | 0.015 | +0.000 | +0.000 |
+| cont | 87 | 1.067 | 1.080 | +0.013 | +0.153 |
+| FLASH_ATTN_EXT | 24 | 1.988 | 1.981 | -0.006 | -0.256 |
+| NORM | 52 | 0.716 | 0.722 | +0.006 | +0.118 |
+| MUL | 100 | 0.950 | 0.522 | -0.428 | -4.280 |
+| PAD | 46 | 1.974 | 2.430 | +0.456 | +9.906 |
+| UPSCALE | 7 | 0.615 | 0.620 | +0.004 | +0.585 |
+| SUB/DIV/other binary | 2 | 0.008 | 0.009 | +0.001 | +0.512 |
+| other ops | 1 | 0.002 | 0.002 | +0.000 | +0.000 |
+
+### moge3: mode-consistent closure (in-situ per-boundary cost measured inside ONE mode)
+
+| CUDA dense | CUDA sparse | CUDA inst us | Vulkan inst us | device gap ms | device WORK gap ms | paired production gap ms | host residual ms | host residual % |
+|---|---|---|---|---|---|---|---|---|
+| moge3_cuda_ts_r1 | moge3_cuda_tss_r2 | 0.470 | 0.782 | +8.626 | +8.298 | +7.731 | -0.567 | -7.33% |
+| moge3_cuda_ts_r3 | moge3_cuda_tss_r2 | 0.777 | 0.782 | +8.303 | +8.298 | +7.990 | -0.308 | -3.85% |
+| moge3_cuda_ts_r2 | moge3_cuda_tss_r2 | 0.782 | 0.782 | +8.297 | +8.298 | +7.718 | -0.580 | -7.51% |
+
+device WORK gap = device gap minus (Vulkan inst - CUDA inst) x boundaries: the two backends pay a DIFFERENT price per boundary and that difference is spread over the families in proportion to their boundary count. host residual = paired production gap minus device work gap; it is the part of the production gap the device timeline cannot see (CUDA graph launch + synchronize, Vulkan command-buffer recording + submit + fence wait, and the CPU side of ggml_backend_graph_compute).
+
+## moge2 — per-PROCESS view (each process's own min-of-N,
+   production wall and device total never mixed across processes)
+
+### cuda
+| process | production min ms | device min ms | host (prod-dev) ms | linears ms | PAD ms | FA ms | im2col ms | ADD ms | blocks |
+|---|---|---|---|---|---|---|---|---|---|
+| moge2_cuda_tss_r2 | 33.320 | 30.068 | +3.252 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge2_cuda_ts_r2 | 30.619 | 31.202 | -0.583 | 7.578 | 1.529 | 1.987 | 6.616 | 4.072 | 21 |
+| moge2_cuda_tss_r1 | 33.521 | 33.308 | +0.213 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge2_cuda_ts_r1 | 33.416 | 33.633 | -0.218 | 8.517 | 1.525 | 1.986 | 7.174 | 3.918 | 21 |
+| moge2_cuda_tss_r3 | 36.264 | 35.712 | +0.552 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge2_cuda_ts_r3 | 36.486 | 37.071 | -0.585 | 8.959 | 2.640 | 2.911 | 6.711 | 4.026 | 21 |
+| moge2_cuda_ctrl_r1 | 33.242 | – | – | – | – | – | – | – | 0 |
+| moge2_cuda_ctrl_r2 | 36.378 | – | – | – | – | – | – | – | 0 |
+| moge2_cuda_ctrl_r3 | 36.357 | – | – | – | – | – | – | – | 0 |
+
+### vulkan
+| process | production min ms | device min ms | host (prod-dev) ms | linears ms | PAD ms | FA ms | im2col ms | ADD ms | blocks |
+|---|---|---|---|---|---|---|---|---|---|
+| moge2_vulkan_tss_r2 | 40.813 | 40.241 | +0.573 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge2_vulkan_tss_r1 | 40.754 | 40.292 | +0.461 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge2_vulkan_ts_r2 | 40.505 | 41.538 | -1.034 | 12.239 | 1.053 | 4.966 | 6.098 | 4.591 | 21 |
+| moge2_vulkan_ts_r1 | 40.541 | 41.838 | -1.296 | 12.693 | 1.048 | 4.828 | 6.368 | 4.736 | 21 |
+| moge2_vulkan_tss_r3 | 44.327 | 44.431 | -0.105 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 21 |
+| moge2_vulkan_ts_r3 | 41.295 | 45.991 | -4.696 | 14.210 | 1.049 | 5.234 | 6.494 | 4.440 | 21 |
+| moge2_vulkan_ctrl_r1 | 40.389 | – | – | – | – | – | – | – | 0 |
+| moge2_vulkan_ctrl_r2 | 40.273 | – | – | – | – | – | – | – | 0 |
+| moge2_vulkan_ctrl_r3 | 44.212 | – | – | – | – | – | – | – | 0 |
+
+### moge2: per-mode attribution against the Vulkan reference process moge2_vulkan_ts_r2 (device 41.538 ms, production 40.505 ms; DENSE arms only — the sparse tss arms carry one boundary and no family table)
+
+| CUDA process | CUDA device ms | CUDA production ms | V/C device | V/C production | linears Δ | PAD Δ | FA Δ | im2col Δ | ADD Δ | all other Δ | device gap ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| moge2_cuda_ts_r2 | 31.202 | 30.619 | 1.3313x | 1.3229x | +4.661 | -0.476 | +2.980 | -0.518 | +0.519 | +3.171 | +10.336 |
+| moge2_cuda_ts_r1 | 33.633 | 33.416 | 1.2350x | 1.2121x | +3.722 | -0.472 | +2.981 | -1.076 | +0.673 | +2.077 | +7.905 |
+| moge2_cuda_ts_r3 | 37.071 | 36.486 | 1.1205x | 1.1101x | +3.280 | -1.587 | +2.055 | -0.613 | +0.565 | +0.768 | +4.467 |
+
+### moge2: full family table, CUDA moge2_cuda_ts_r2 (device 31.202 ms, production 30.619 ms) vs Vulkan moge2_vulkan_ts_r2 (device 41.538 ms, production 40.505 ms)
+
+paired production gap +9.886 ms (V/C 1.3229x); device gap +10.336 ms (V/C 1.3313x)
+
+| family | boundaries | CUDA ms | CUDA % | Vulkan ms | Vulkan % | Δ ms (V−C) | Δ corrected ms | % of paired production gap |
+|---|---|---|---|---|---|---|---|---|
+| im2col | 58 | 6.616 | 21.20% | 6.098 | 14.68% | -0.518 | -0.525 | -5.31% |
+| conv-GEMM (mul_mat fed by im2col) | 58 | 5.465 | 17.52% | 7.385 | 17.78% | +1.920 | +1.914 | +19.36% |
+| conv ops (CONV_2D / CONV_TRANSPOSE_2D) | 9 | 0.580 | 1.86% | 2.120 | 5.10% | +1.541 | +1.540 | +15.58% |
+| linears (mul_mat) | 147 | 7.578 | 24.29% | 12.239 | 29.46% | +4.661 | +4.644 | +46.98% |
+| ADD | 342 | 4.072 | 13.05% | 4.591 | 11.05% | +0.519 | +0.480 | +4.85% |
+| UNARY | 50 | 0.570 | 1.83% | 0.782 | 1.88% | +0.212 | +0.206 | +2.08% |
+| concat | 2 | 0.014 | 0.05% | 0.015 | 0.04% | +0.001 | +0.001 | +0.01% |
+| cont | 87 | 1.074 | 3.44% | 0.557 | 1.34% | -0.518 | -0.528 | -5.34% |
+| FLASH_ATTN_EXT | 24 | 1.987 | 6.37% | 4.966 | 11.96% | +2.980 | +2.977 | +30.12% |
+| NORM | 52 | 0.719 | 2.30% | 0.503 | 1.21% | -0.216 | -0.222 | -2.25% |
+| MUL | 100 | 0.521 | 1.67% | 0.758 | 1.82% | +0.237 | +0.225 | +2.28% |
+| PAD | 36 | 1.529 | 4.90% | 1.053 | 2.53% | -0.476 | -0.480 | -4.86% |
+| UPSCALE | 5 | 0.466 | 1.49% | 0.455 | 1.09% | -0.011 | -0.012 | -0.12% |
+| SUB/DIV/other binary | 2 | 0.009 | 0.03% | 0.012 | 0.03% | +0.003 | +0.003 | +0.03% |
+| other ops | 1 | 0.002 | 0.01% | 0.004 | 0.01% | +0.002 | +0.002 | +0.02% |
+| **TOTAL (sum of the boundaries)** | 973 | 31.202 | 100% | 41.538 | 100% | +10.336 | +10.225 | +103.43% |
+
+Δ corrected = Δ - (Vulkan per-boundary cost - CUDA per-boundary cost) x boundaries of that family (CUDA 1.167 us, Vulkan 1.282 us, mode-consistent)
+
+residual, RAW (paired production gap minus device gap, never folded into a family): -0.450 ms = -4.56% of the paired production gap
+
+residual, CORRECTED (paired production gap minus device WORK gap): -0.339 ms = -3.43% — this is the host-side part the device timeline cannot see
+
+### moge2: full family table, CUDA moge2_cuda_ts_r1 (device 33.633 ms, production 33.416 ms) vs Vulkan moge2_vulkan_ts_r2 (device 41.538 ms, production 40.505 ms)
+
+paired production gap +7.089 ms (V/C 1.2121x); device gap +7.905 ms (V/C 1.2350x)
+
+| family | boundaries | CUDA ms | CUDA % | Vulkan ms | Vulkan % | Δ ms (V−C) | Δ corrected ms | % of paired production gap |
+|---|---|---|---|---|---|---|---|---|
+| im2col | 58 | 7.174 | 21.33% | 6.098 | 14.68% | -1.076 | -1.131 | -15.96% |
+| conv-GEMM (mul_mat fed by im2col) | 58 | 6.546 | 19.46% | 7.385 | 17.78% | +0.839 | +0.784 | +11.06% |
+| conv ops (CONV_2D / CONV_TRANSPOSE_2D) | 9 | 0.589 | 1.75% | 2.120 | 5.10% | +1.532 | +1.523 | +21.49% |
+| linears (mul_mat) | 147 | 8.517 | 25.32% | 12.239 | 29.46% | +3.722 | +3.583 | +50.54% |
+| ADD | 342 | 3.918 | 11.65% | 4.591 | 11.05% | +0.673 | +0.350 | +4.93% |
+| UNARY | 50 | 0.570 | 1.70% | 0.782 | 1.88% | +0.212 | +0.164 | +2.32% |
+| concat | 2 | 0.015 | 0.05% | 0.015 | 0.04% | +0.000 | -0.002 | -0.03% |
+| cont | 87 | 1.076 | 3.20% | 0.557 | 1.34% | -0.520 | -0.602 | -8.49% |
+| FLASH_ATTN_EXT | 24 | 1.986 | 5.90% | 4.966 | 11.96% | +2.981 | +2.958 | +41.73% |
+| NORM | 52 | 0.717 | 2.13% | 0.503 | 1.21% | -0.214 | -0.263 | -3.71% |
+| MUL | 100 | 0.526 | 1.56% | 0.758 | 1.82% | +0.231 | +0.137 | +1.93% |
+| PAD | 36 | 1.525 | 4.53% | 1.053 | 2.53% | -0.472 | -0.506 | -7.14% |
+| UPSCALE | 5 | 0.463 | 1.38% | 0.455 | 1.09% | -0.008 | -0.013 | -0.18% |
+| SUB/DIV/other binary | 2 | 0.009 | 0.03% | 0.012 | 0.03% | +0.003 | +0.001 | +0.02% |
+| other ops | 1 | 0.002 | 0.01% | 0.004 | 0.01% | +0.002 | +0.001 | +0.02% |
+| **TOTAL (sum of the boundaries)** | 973 | 33.633 | 100% | 41.538 | 100% | +7.905 | +6.984 | +98.52% |
+
+Δ corrected = Δ - (Vulkan per-boundary cost - CUDA per-boundary cost) x boundaries of that family (CUDA 0.335 us, Vulkan 1.282 us, mode-consistent)
+
+residual, RAW (paired production gap minus device gap, never folded into a family): -0.816 ms = -11.51% of the paired production gap
+
+residual, CORRECTED (paired production gap minus device WORK gap): +0.105 ms = +1.48% — this is the host-side part the device timeline cannot see
+
+### moge2: full family table, CUDA moge2_cuda_ts_r3 (device 37.071 ms, production 36.486 ms) vs Vulkan moge2_vulkan_ts_r2 (device 41.538 ms, production 40.505 ms)
+
+paired production gap +4.018 ms (V/C 1.1101x); device gap +4.467 ms (V/C 1.1205x)
+
+| family | boundaries | CUDA ms | CUDA % | Vulkan ms | Vulkan % | Δ ms (V−C) | Δ corrected ms | % of paired production gap |
+|---|---|---|---|---|---|---|---|---|
+| im2col | 58 | 6.711 | 18.10% | 6.098 | 14.68% | -0.613 | -0.607 | -15.10% |
+| conv-GEMM (mul_mat fed by im2col) | 58 | 7.823 | 21.10% | 7.385 | 17.78% | -0.438 | -0.431 | -10.73% |
+| conv ops (CONV_2D / CONV_TRANSPOSE_2D) | 9 | 0.584 | 1.57% | 2.120 | 5.10% | +1.537 | +1.538 | +38.27% |
+| linears (mul_mat) | 147 | 8.959 | 24.17% | 12.239 | 29.46% | +3.280 | +3.297 | +82.04% |
+| ADD | 342 | 4.026 | 10.86% | 4.591 | 11.05% | +0.565 | +0.605 | +15.04% |
+| UNARY | 50 | 0.580 | 1.56% | 0.782 | 1.88% | +0.202 | +0.208 | +5.18% |
+| concat | 2 | 0.014 | 0.04% | 0.015 | 0.04% | +0.001 | +0.001 | +0.03% |
+| cont | 87 | 1.095 | 2.95% | 0.557 | 1.34% | -0.538 | -0.528 | -13.14% |
+| FLASH_ATTN_EXT | 24 | 2.911 | 7.85% | 4.966 | 11.96% | +2.055 | +2.058 | +51.21% |
+| NORM | 52 | 0.731 | 1.97% | 0.503 | 1.21% | -0.228 | -0.222 | -5.53% |
+| MUL | 100 | 0.519 | 1.40% | 0.758 | 1.82% | +0.239 | +0.250 | +6.23% |
+| PAD | 36 | 2.640 | 7.12% | 1.053 | 2.53% | -1.587 | -1.583 | -39.39% |
+| UPSCALE | 5 | 0.465 | 1.25% | 0.455 | 1.09% | -0.010 | -0.010 | -0.24% |
+| SUB/DIV/other binary | 2 | 0.010 | 0.03% | 0.012 | 0.03% | +0.002 | +0.002 | +0.06% |
+| other ops | 1 | 0.002 | 0.01% | 0.004 | 0.01% | +0.002 | +0.002 | +0.06% |
+| **TOTAL (sum of the boundaries)** | 973 | 37.071 | 100% | 41.538 | 100% | +4.467 | +4.581 | +113.99% |
+
+Δ corrected = Δ - (Vulkan per-boundary cost - CUDA per-boundary cost) x boundaries of that family (CUDA 1.398 us, Vulkan 1.282 us, mode-consistent)
+
+residual, RAW (paired production gap minus device gap, never folded into a family): -0.449 ms = -11.17% of the paired production gap
+
+residual, CORRECTED (paired production gap minus device WORK gap): -0.562 ms = -13.99% — this is the host-side part the device timeline cannot see
+
+### moge2: where the CUDA mode split lands (fastest moge2_cuda_ts_r2 vs slowest moge2_cuda_ts_r3, device 31.202 vs 37.071 ms)
+
+| family | boundaries | fast ms | slow ms | Δ ms | Δ us/node |
+|---|---|---|---|---|---|
+| im2col | 58 | 6.616 | 6.711 | +0.095 | +1.642 |
+| conv-GEMM (mul_mat fed by im2col) | 58 | 5.465 | 7.823 | +2.358 | +40.660 |
+| conv ops (CONV_2D / CONV_TRANSPOSE_2D) | 9 | 0.580 | 0.584 | +0.004 | +0.455 |
+| linears (mul_mat) | 147 | 7.578 | 8.959 | +1.381 | +9.397 |
+| ADD | 342 | 4.072 | 4.026 | -0.046 | -0.135 |
+| UNARY | 50 | 0.570 | 0.580 | +0.009 | +0.184 |
+| concat | 2 | 0.014 | 0.014 | +0.000 | +0.000 |
+| cont | 87 | 1.074 | 1.095 | +0.020 | +0.235 |
+| FLASH_ATTN_EXT | 24 | 1.987 | 2.911 | +0.925 | +38.528 |
+| NORM | 52 | 0.719 | 0.731 | +0.012 | +0.236 |
+| MUL | 100 | 0.521 | 0.519 | -0.002 | -0.020 |
+| PAD | 36 | 1.529 | 2.640 | +1.111 | +30.862 |
+| UPSCALE | 5 | 0.466 | 0.465 | -0.001 | -0.205 |
+| SUB/DIV/other binary | 2 | 0.009 | 0.010 | +0.001 | +0.512 |
+| other ops | 1 | 0.002 | 0.002 | +0.000 | +0.000 |
+
+### moge2: mode-consistent closure (in-situ per-boundary cost measured inside ONE mode)
+
+| CUDA dense | CUDA sparse | CUDA inst us | Vulkan inst us | device gap ms | device WORK gap ms | paired production gap ms | host residual ms | host residual % |
+|---|---|---|---|---|---|---|---|---|
+| moge2_cuda_ts_r2 | moge2_cuda_tss_r2 | 1.167 | 1.282 | +10.336 | +10.225 | +9.886 | -0.339 | -3.43% |
+| moge2_cuda_ts_r1 | moge2_cuda_tss_r1 | 0.335 | 1.282 | +7.905 | +6.984 | +7.089 | +0.105 | +1.48% |
+| moge2_cuda_ts_r3 | moge2_cuda_tss_r3 | 1.398 | 1.282 | +4.467 | +4.581 | +4.018 | -0.562 | -13.99% |
+
+device WORK gap = device gap minus (Vulkan inst - CUDA inst) x boundaries: the two backends pay a DIFFERENT price per boundary and that difference is spread over the families in proportion to their boundary count. host residual = paired production gap minus device work gap; it is the part of the production gap the device timeline cannot see (CUDA graph launch + synchronize, Vulkan command-buffer recording + submit + fence wait, and the CPU side of ggml_backend_graph_compute).
+

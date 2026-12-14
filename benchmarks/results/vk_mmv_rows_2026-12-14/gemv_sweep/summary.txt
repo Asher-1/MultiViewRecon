@@ -1,0 +1,79 @@
+== dust3r_f16 (res=512 S=2) rc=0
+src0=f32 ne00=128 ne01=262144 ne11=4 ne20=262144 ne21=4 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(262144,1,1) 
+== dust3r_q8_0 (res=512 S=2) rc=0
+src0=f32 ne00=128 ne01=262144 ne11=4 ne20=262144 ne21=4 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(262144,1,1) 
+== mapanything_f16 (res=518 S=2) rc=1
+== mapanything_q8_0 (res=518 S=2) rc=1
+== moge2_f16 (res=518 S=1) rc=0
+src0=f16 ne00=32 ne01=350464 ne11=3 ne20=350464 ne21=3 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(175232,1,1) 
+src0=f16 ne00=32 ne01=350464 ne11=1 ne20=350464 ne21=1 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(175232,1,1) 
+src0=f16 ne00=1024 ne01=1024 ne11=1 ne20=1024 ne21=1 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(512,1,1) 
+src0=f16 ne00=1024 ne01=1 ne11=1 ne20=1 ne21=1 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(1,1,1) 
+== moge2_q8_0 (res=518 S=1) rc=0
+src0=f16 ne00=32 ne01=350464 ne11=3 ne20=350464 ne21=3 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(175232,1,1) 
+src0=f16 ne00=32 ne01=350464 ne11=1 ne20=350464 ne21=1 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(175232,1,1) 
+src0=q8_0 ne00=1024 ne01=1024 ne11=1 ne20=1024 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(1024,1,1) 
+src0=q8_0 ne00=1024 ne01=1 ne11=1 ne20=1 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(1,1,1) 
+== moge3_f16 (res=518 S=1) rc=0
+src0=f16 ne00=32 ne01=350464 ne11=3 ne20=350464 ne21=3 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(175232,1,1) 
+src0=f16 ne00=32 ne01=350464 ne11=1 ne20=350464 ne21=1 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(175232,1,1) 
+src0=f16 ne00=1024 ne01=1024 ne11=1 ne20=1024 ne21=1 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(512,1,1) 
+src0=f16 ne00=1024 ne01=1 ne11=1 ne20=1 ne21=1 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(1,1,1) 
+== moge3_q8_0 (res=518 S=1) rc=0
+src0=f16 ne00=32 ne01=350464 ne11=3 ne20=350464 ne21=3 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(175232,1,1) 
+src0=f16 ne00=32 ne01=350464 ne11=1 ne20=350464 ne21=1 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(175232,1,1) 
+src0=q8_0 ne00=1024 ne01=1024 ne11=1 ne20=1024 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(1024,1,1) 
+src0=q8_0 ne00=1024 ne01=1 ne11=1 ne20=1 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(1,1,1) 
+== pi3_f16 (res=518 S=2) rc=0
+src0=f32 ne00=512 ne01=512 ne11=2 ne20=512 ne21=2 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(512,1,1) 
+src0=f32 ne00=512 ne01=3 ne11=2 ne20=3 ne21=2 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(3,1,1) 
+src0=f32 ne00=512 ne01=9 ne11=2 ne20=9 ne21=2 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(9,1,1) 
+== pi3_q8_0 (res=518 S=2) rc=0
+src0=q8_0 ne00=512 ne01=512 ne11=2 ne20=512 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(512,1,1) 
+src0=q8_0 ne00=512 ne01=3 ne11=2 ne20=3 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(3,1,1) 
+src0=q8_0 ne00=512 ne01=9 ne11=2 ne20=9 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(9,1,1) 
+== pi3x_f16 (res=518 S=2) rc=1
+== pi3x_q8_0 (res=518 S=2) rc=0
+src0=f16 ne00=32 ne01=536648 ne11=2 ne20=536648 ne21=2 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(268324,1,1) 
+src0=f16 ne00=32 ne01=536648 ne11=1 ne20=536648 ne21=1 pipeline=mul_mat_vec_f16_f32_f32 rows_per_wg=2 dispatched_wg=(268324,1,1) 
+src0=q8_0 ne00=512 ne01=512 ne11=2 ne20=512 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(512,1,1) 
+src0=q8_0 ne00=512 ne01=3 ne11=2 ne20=3 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(3,1,1) 
+src0=q8_0 ne00=512 ne01=9 ne11=2 ne20=9 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(9,1,1) 
+src0=q8_0 ne00=2048 ne01=512 ne11=1 ne20=512 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(512,1,1) 
+src0=f32 ne00=512 ne01=512 ne11=1 ne20=512 ne21=1 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(512,1,1) 
+src0=q8_0 ne00=512 ne01=512 ne11=1 ne20=512 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(512,1,1) 
+src0=q8_0 ne00=512 ne01=2048 ne11=1 ne20=2048 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(2048,1,1) 
+src0=f32 ne00=512 ne01=1 ne11=1 ne20=1 ne21=1 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(1,1,1) 
+== pi4_f16 (res=512 S=2) rc=1
+== pi4_q8_0 (res=512 S=2) rc=0
+src0=q8_0 ne00=128 ne01=64 ne11=1 ne20=64 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(64,1,1) 
+src0=q8_0 ne00=64 ne01=3072 ne11=1 ne20=3072 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(3072,1,1) 
+src0=q8_0 ne00=512 ne01=512 ne11=2 ne20=512 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(512,1,1) 
+src0=q8_0 ne00=512 ne01=12 ne11=2 ne20=12 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(12,1,1) 
+src0=q8_0 ne00=1024 ne01=768 ne11=1 ne20=768 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(768,1,1) 
+src0=f32 ne00=768 ne01=768 ne11=1 ne20=768 ne21=1 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(768,1,1) 
+src0=q8_0 ne00=768 ne01=3072 ne11=1 ne20=3072 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(3072,1,1) 
+src0=q8_0 ne00=3072 ne01=768 ne11=1 ne20=768 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(768,1,1) 
+src0=q8_0 ne00=768 ne01=1 ne11=1 ne20=1 ne21=1 pipeline=mul_mat_vec_q8_0_f32_f32 rows_per_wg=1 dispatched_wg=(1,1,1) 
+src0=f32 ne00=64 ne01=256 ne11=1 ne20=256 ne21=1 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(256,1,1) 
+src0=f32 ne00=128 ne01=131072 ne11=4 ne20=131072 ne21=4 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(131072,1,1) 
+src0=f16 ne00=32 ne01=262144 ne11=3 ne20=262144 ne21=3 pipeline=mul_mat_vec_f16_f16_f32 rows_per_wg=2 dispatched_wg=(131072,1,1) 
+src0=f16 ne00=32 ne01=262144 ne11=1 ne20=262144 ne21=1 pipeline=mul_mat_vec_f16_f16_f32 rows_per_wg=2 dispatched_wg=(131072,1,1) 
+src0=f32 ne00=32 ne01=65536 ne11=1 ne20=65536 ne21=1 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(65536,1,1) 
+== vggt_f16 (res=518 S=2) rc=1
+== vggt_omega_f16 (res=512 S=2) rc=0
+src0=f32 ne00=2048 ne01=1024 ne11=2 ne20=1024 ne21=2 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(1024,1,1) 
+src0=f32 ne00=1024 ne01=9 ne11=2 ne20=9 ne21=2 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(9,1,1) 
+== vggt_omega_q8_0 (res=512 S=2) rc=0
+src0=q8_0 ne00=2048 ne01=1024 ne11=2 ne20=1024 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(1024,1,1) 
+src0=q8_0 ne00=1024 ne01=9 ne11=2 ne20=9 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(9,1,1) 
+== vggt_q8_0 (res=518 S=2) rc=0
+src0=f32 ne00=9 ne01=2048 ne11=2 ne20=2048 ne21=2 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(2048,1,1) 
+src0=f32 ne00=2048 ne01=6144 ne11=2 ne20=6144 ne21=2 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(6144,1,1) 
+src0=q8_0 ne00=2048 ne01=2048 ne11=2 ne20=2048 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(2048,1,1) 
+src0=q8_0 ne00=2048 ne01=8192 ne11=2 ne20=8192 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(8192,1,1) 
+src0=q8_0 ne00=8192 ne01=2048 ne11=2 ne20=2048 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(2048,1,1) 
+src0=q8_0 ne00=2048 ne01=1024 ne11=2 ne20=1024 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(1024,1,1) 
+src0=q8_0 ne00=1024 ne01=9 ne11=2 ne20=9 ne21=2 pipeline=mul_mat_vec_q8_0_q8_1_f32 rows_per_wg=1 dispatched_wg=(9,1,1) 
+src0=f32 ne00=32 ne01=536648 ne11=2 ne20=536648 ne21=2 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(536648,1,1) 
+src0=f32 ne00=32 ne01=536648 ne11=4 ne20=536648 ne21=4 pipeline=mul_mat_vec_f32_f32_f32 rows_per_wg=1 dispatched_wg=(536648,1,1) 

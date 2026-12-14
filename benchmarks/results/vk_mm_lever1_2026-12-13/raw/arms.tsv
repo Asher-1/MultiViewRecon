@@ -1,0 +1,21 @@
+model	round	arm	backend	env	attempt	rc	n_samples	clk_med_busy	n_busy	util_med	cotenant_sm_med	cotenant_sm_min	cotenant_sm_max	n_compute	clock_ok	cotenant_ok	host_busy_cores	host_ok	valid	skipped
+moge2	1	tile_m	vulkan	MAPGGML_VK_MM_TILE=1	1	0	11	2730	11	89	26.0	22.0	30.0	0	1	1	2.66	1	1	0
+moge2	1	tile_s	vulkan	MAPGGML_VK_MM_TILE=0	1	0	14	2730	14	87	25.0	16.0	36.0	0	1	1	2.57	1	1	0
+moge2	1	bf16	vulkan	MAPGGML_VK_MM_BTYPE=1	1	0	16	2565	12	47	27.0	27.0	29.0	0	1	1	2.75	1	1	0
+moge2	1	splitk2	vulkan	MAPGGML_VK_MM_SPLITK=2	1	0	12	2730	12	88	38.5	18.0	59.0	0	1	1	2.62	1	1	0
+moge2	1	cu_ref	cuda		1	0	11	2730	11	39	27.0	17.0	37.0	0	1	1	4.07	1	1	0
+moge2	1	base	vulkan		1	0	15	2730	11	37	29.0	22.0	29.0	0	1	1	21.38	0	0	0
+moge2	1	base	vulkan		2	0	12	2648	12	63	27.5	27.0	28.0	0	1	1	4.34	1	1	0
+moge2	2	tile_s	vulkan	MAPGGML_VK_MM_TILE=0	1	0	13	2730	13	50	34.0	33.0	35.0	0	1	1	4.11	1	1	0
+moge2	2	bf16	vulkan	MAPGGML_VK_MM_BTYPE=1	1	0	12	2730	12	88	31.0	29.0	33.0	1	1	0	2.78	1	0	0
+moge2	2	bf16	vulkan	MAPGGML_VK_MM_BTYPE=1	2	0	12	2730	12	88	29.5	29.0	30.0	0	1	1	2.64	1	1	0
+moge2	2	splitk2	vulkan	MAPGGML_VK_MM_SPLITK=2	1	0	12	2730	12	64	27.0	19.0	36.0	0	1	1	2.75	1	1	0
+moge2	2	cu_ref	cuda		1	0	12	2730	12	58	22.5	13.0	32.0	0	1	1	3.06	1	1	0
+moge2	2	base	vulkan		1	0	12	2738	12	52	35.5	33.0	38.0	0	1	1	2.65	1	1	0
+moge2	2	tile_m	vulkan	MAPGGML_VK_MM_TILE=1	1	0	11	2730	11	90	17.5	14.0	21.0	0	1	1	2.84	1	1	0
+moge2	3	bf16	vulkan	MAPGGML_VK_MM_BTYPE=1	1	0	12	2745	12	64	21.0	10.0	32.0	0	1	1	3.53	1	1	0
+moge2	3	splitk2	vulkan	MAPGGML_VK_MM_SPLITK=2	1	0	12	2745	12	90	24.0	20.0	25.0	0	1	1	3.88	1	1	0
+moge2	3	cu_ref	cuda		1	0	12	2730	12	77	38.5	38.0	39.0	0	1	1	2.82	1	1	0
+moge2	3	base	vulkan		1	0	12	2730	12	90	32.0	27.0	37.0	0	1	1	2.44	1	1	0
+moge2	3	tile_m	vulkan	MAPGGML_VK_MM_TILE=1	1	0	11	2730	11	38	21.5	17.0	26.0	0	1	1	3.83	1	1	0
+moge2	3	tile_s	vulkan	MAPGGML_VK_MM_TILE=0	1	0	13	2730	13	90	33.0	22.0	37.0	0	1	1	3.96	1	1	0

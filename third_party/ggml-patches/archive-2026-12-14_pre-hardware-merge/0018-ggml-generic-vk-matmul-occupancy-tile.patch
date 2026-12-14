@@ -1,0 +1,50 @@
+diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
+index c8f9c2e..f9b3412 100644
+--- a/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -2894,13 +2894,43 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             return 0;
+         };
+     } else {
+-        device->matmul_tile_selector = [](uint32_t m, uint32_t n, uint32_t /*k*/, uint32_t /*shader_core_count*/,
++        device->matmul_tile_selector = [](uint32_t m, uint32_t n, uint32_t /*k*/, uint32_t shader_core_count,
+                                           const std::vector<vk_matmul_pipeline_pair>& configs) -> uint32_t {
+             if (configs.size() <= 1) return 0;
+             if (m <= 32 || n <= 32) return 0;
+             if (configs.size() == 2) return 1;
+             if (m <= 64 || n <= 64) return 1;
+-            return (uint32_t)configs.size() - 1;
++
++            // mapggml patch 0018: the L tile is only the right choice when its
++            // grid can FILL the device. The upstream coopmat1 selector looks at
++            // m and n only, so once both exceed 64 it always returns the L
++            // config (BM=BN=128) — even when that produces FEWER workgroups
++            // than the part has SMs, which leaves the rest of the GPU idle.
++            //
++            // Measured in situ (patch-0016 device timestamps, same session,
++            // same binary, same GGUF, 120 MUL_MAT dst={1024,1370} nodes of
++            // moge2): the L grid for that shape is
++            // ceil(1024/128) x ceil(1370/128) = 8 x 11 = 88 workgroups on a
++            // 128-SM RTX 4090, and the M tile (BM=BN=64) runs the same nodes
++            // 1.88x FASTER (5694 us vs 10515 us at a matched co-tenant level)
++            // even though it moves ~2x the shared-memory traffic. The sibling
++            // shape dst={4096,1370} — same shader, same B type, L grid
++            // 32 x 11 = 352 — is 6% SLOWER on the M tile, so the rule has to be
++            // occupancy, not "always prefer the small tile": the S tile
++            // (BM=BN=32, 1376 workgroups, ~4x the traffic) is a wash.
++            //
++            // MAPGGML_NO_MM_OCCUPANCY is the same-binary control arm (set,
++            // even empty, restores the upstream selector).
++            static const bool occupancy_aware = getenv("MAPGGML_NO_MM_OCCUPANCY") == nullptr;
++            const uint32_t last = (uint32_t)configs.size() - 1;
++            if (occupancy_aware && shader_core_count != 0) {
++                const uint32_t tiles_l = CEIL_DIV(m, configs[last].unaligned->wg_denoms[0]) *
++                                         CEIL_DIV(n, configs[last].unaligned->wg_denoms[1]);
++                if (tiles_l < shader_core_count) {
++                    return 1;
++                }
++            }
++            return last;
+         };
+         device->matmul_id_tile_selector = device->matmul_tile_selector;
+     }

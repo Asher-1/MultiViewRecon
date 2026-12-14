@@ -1,0 +1,32 @@
+# arm new: 5 round file(s), min over rounds and calls
+# arm mmb_off: 5 round file(s), min over rounds and calls
+# arm l1old: 5 round file(s), min over rounds and calls
+# arm cu_ref: 1 round file(s), min over rounds and calls
+in-situ device time per shape, min over instrumented calls [us]
+shape                                    n       new   mmb_off     l1old    cu_ref
+--- TARGET ---
+MUL_MAT (350464, 32, 1, 1)               6    2458.6    2518.0    2594.8    2068.5
+MUL_MAT (350464, 3, 1, 1)                1      86.0      86.0      86.0      14.3
+MUL_MAT (350464, 1, 1, 1)                1      85.0      85.0      85.0      14.3
+MUL_MAT (87616, 64, 1, 1)               14    2067.5    1996.8    1985.5    1782.8
+--- CONTROL ---
+FLASH_ATTN_EXT (64, 16, 1370, 1)        24    4080.7    4074.5    4234.3    1990.7
+MUL_MAT (1024, 1370, 1, 1)             120    5480.2    5806.1    9595.9    5392.4
+MUL_MAT (4096, 1370, 1, 1)              24    2776.4    2778.1    2774.0    2254.8
+MUL_MAT (21904, 128, 1, 1)              14     679.9     895.0     878.6     651.3
+MUL_MAT (5476, 256, 1, 1)               14     693.2    1036.3    1309.7     659.5
+CONV_TRANSPOSE_2D (74, 74, 256, 1)       3     892.9     892.9     894.0     238.6
+--- graph ---
+device total [ms]                             40.267    40.676    44.492    35.915
+
+per-node, the three k=576 {350464,32} nodes [us]
+node                                             new   mmb_off     l1old    cu_ref
+node 866                                         7.2       7.2       7.2       4.1
+node 871                                           -         -         -         -
+node 954                                         6.1       6.1       6.1      12.3
+
+delta vs new on the TARGET shapes [us]
+  MUL_MAT (350464, 32, 1, 1): new=    +0.0  mmb_off=   +59.4  l1old=  +136.2  cu_ref=  -390.1
+  MUL_MAT (350464, 3, 1, 1): new=    +0.0  mmb_off=    +0.0  l1old=    +0.0  cu_ref=   -71.7
+  MUL_MAT (350464, 1, 1, 1): new=    +0.0  mmb_off=    +0.0  l1old=    +0.0  cu_ref=   -70.7
+  MUL_MAT (87616, 64, 1, 1): new=    +0.0  mmb_off=   -70.7  l1old=   -81.9  cu_ref=  -284.7

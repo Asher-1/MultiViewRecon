@@ -1,0 +1,10 @@
+model	round	arm	backend	env	attempt	rc	n_samples	clk_med_busy	n_busy	util_med	cotenant_sm_med	cotenant_sm_min	cotenant_sm_max	n_compute	clock_ok	cotenant_ok	host_busy_cores	host_ok	valid	skipped
+moge2	1	new	vulkan	MAPGGML_VK_MMV_DEBUG=1	1	0	10	2648	10	58	0.0	0.0	0.0	0	1	1	4.01	1	1	0
+moge2	1	cu_ref	cuda	MAPGGML_VK_MMV_DEBUG=1	1	0	11	2730	11	24	0.0	0.0	0.0	0	1	1	3.91	1	1	0
+moge2	1	off	vulkan	MAPGGML_NO_MMV_ROWS=1 MAPGGML_VK_MMV_DEBUG=1	1	0	11	2565	11	59	0.0	0.0	0.0	0	1	1	8.44	1	1	0
+moge2	2	cu_ref	cuda	MAPGGML_VK_MMV_DEBUG=1	1	0	11	2730	11	82	0.0	0.0	0.0	0	1	1	6.22	1	1	0
+moge2	2	off	vulkan	MAPGGML_NO_MMV_ROWS=1 MAPGGML_VK_MMV_DEBUG=1	1	0	10	2648	10	24	0.0	0.0	0.0	0	1	1	4.06	1	1	0
+moge2	2	new	vulkan	MAPGGML_VK_MMV_DEBUG=1	1	0	10	2730	10	92	0.0	0.0	0.0	0	1	1	5.05	1	1	0
+moge2	3	off	vulkan	MAPGGML_NO_MMV_ROWS=1 MAPGGML_VK_MMV_DEBUG=1	1	0	10	2730	10	26	0.0	0.0	0.0	0	1	1	3.92	1	1	0
+moge2	3	new	vulkan	MAPGGML_VK_MMV_DEBUG=1	1	0	10	2730	10	54	0.0	0.0	0.0	0	1	1	3.98	1	1	0
+moge2	3	cu_ref	cuda	MAPGGML_VK_MMV_DEBUG=1	1	0	11	2730	11	50	0.0	0.0	0.0	0	1	1	4.06	1	1	0

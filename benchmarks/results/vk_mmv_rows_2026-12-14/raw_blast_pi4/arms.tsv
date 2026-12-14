@@ -1,0 +1,10 @@
+model	round	arm	backend	env	rc	n_samples	clk_med_busy	n_busy	util_med	cotenant_sm_med	cotenant_sm_min	cotenant_sm_max	n_compute	clock_ok	cotenant_ok	host_busy_cores	host_ok	valid	prod_min_ms
+pi4	1	new	vulkan	MAPGGML_VK_MMV_DEBUG=1	0	128	2730	124	84	23.0	0.0	45.0	1	1	0	21.79	0	0	750.240
+pi4	1	cu_ref	cuda	MAPGGML_VK_MMV_DEBUG=1	0	128	2715	121	78	23.0	5.0	53.0	1	1	0	23.15	0	0	826.990
+pi4	1	off	vulkan	MAPGGML_NO_MMV_ROWS=1 MAPGGML_VK_MMV_DEBUG=1	0	133	2715	122	86	19.0	0.0	52.0	2	1	0	20.07	0	0	816.680
+pi4	2	cu_ref	cuda	MAPGGML_VK_MMV_DEBUG=1	0	121	2715	114	87	17.0	0.0	52.0	1	1	0	2.17	1	0	747.050
+pi4	2	off	vulkan	MAPGGML_NO_MMV_ROWS=1 MAPGGML_VK_MMV_DEBUG=1	0	122	2715	117	89	13.0	0.0	47.0	3	1	0	3.20	1	0	750.990
+pi4	2	new	vulkan	MAPGGML_VK_MMV_DEBUG=1	0	310	2715	307	100	66.0	32.0	99.0	3	1	0	3.06	1	0	2017.180
+pi4	3	off	vulkan	MAPGGML_NO_MMV_ROWS=1 MAPGGML_VK_MMV_DEBUG=1	0	246	2715	246	100	59.0	0.0	99.0	3	1	0	2.73	1	0	768.260
+pi4	3	new	vulkan	MAPGGML_VK_MMV_DEBUG=1	0	246	2715	246	100	61.0	0.0	98.0	3	1	0	3.11	1	0	777.910
+pi4	3	cu_ref	cuda	MAPGGML_VK_MMV_DEBUG=1	0	180	2700	180	100	42.0	0.0	99.0	3	1	0	4.19	1	0	759.240

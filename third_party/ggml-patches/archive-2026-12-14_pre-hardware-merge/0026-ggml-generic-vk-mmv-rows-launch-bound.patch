@@ -1,0 +1,137 @@
+diff --git a/src/ggml-vulkan/ggml-vulkan-types.h b/src/ggml-vulkan/ggml-vulkan-types.h
+index fb802f8..d6be008 100644
+--- a/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -806,6 +806,16 @@ struct vk_device_struct {
+     vk_pipeline pipeline_dequant_mul_mat_vec_f16_f32[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
+     vk_pipeline pipeline_dequant_mul_mat_vec_id_f32[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT];
+ 
++    // mapggml patch 0026: high-rows variants of the NON-QUANTISED GEMV
++    // pipelines. Identical SPIR-V and identical pipeline name; they differ
++    // ONLY in the NUM_ROWS spec constant (constant_id 1) and in wg_denoms[0],
++    // which ggml_vk_dispatch_pipeline divides the element count by. They are
++    // selected per node by ggml_vk_get_dequantize_mul_mat_vec when the node is
++    // workgroup-launch bound, so a shape that is NOT launch bound keeps the
++    // upstream pipeline and the upstream grid.
++    vk_pipeline pipeline_dequant_mul_mat_vec_f32_f32_hi[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
++    vk_pipeline pipeline_dequant_mul_mat_vec_f16_f32_hi[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
++
+     vk_pipeline pipeline_dequant_mul_mat_vec_q8_1_f32[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
+     vk_pipeline pipeline_dequant_mul_mat_vec_id_q8_1_f32[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT];
+ 
+diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
+index f727a82..a61c189 100644
+--- a/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1737,6 +1737,55 @@ static uint32_t ggml_vk_mmv_rows_env() {
+     return v;
+ }
+ 
++// mapggml patch 0026: shape gate + accumulator budget for the high-rows GEMV
++// pipeline variants. See the measurement table in the long comment below and
++// in benchmarks/RESULTS.md.
++//
++// MEASURED (2026-12-14, moge2 f16 518x518 S=1, in-situ patch-0016 device
++// timestamps, min over 5 rounds x 20 instrumented calls, per-shape):
++//
++//   MUL_MAT dst={350464,3} (k=32, num_cols=3, upstream rows=2): 86.0 us
++//     rows=1 167.9 | rows=4 71.7 | rows=8 71.7 | rows=16 98.3 | CUDA 14.3
++//   MUL_MAT dst={350464,1} (k=32, num_cols=1, upstream rows=2): 85.0 us
++//     rows=1 166.9 | rows=4 44.0 | rows=8 30.7 | rows=16 27.6 | CUDA 14.3
++//   MUL_MAT dst={1024,1}   (k=1024, num_cols=1, NOT launch bound): 11.3 us
++//     rows=1 10.2 | rows=4 11.3 | rows=8 12.3 | rows=16 14.3
++//
++// rows=1 costs EXACTLY 2x rows=2 (167.9 vs 86.0, 166.9 vs 85.0). That is the
++// signature of a workgroup-launch bound node: halving the workgroup count
++// halves the time. The gain then flattens and reverses, and it reverses at a
++// different rows for num_cols=3 than for num_cols=1 -- the accumulator array
++// in mul_mat_vec.comp is FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], so the register
++// cost is the PRODUCT, not NUM_ROWS alone. 24 accumulators is free (num_cols=3
++// rows=8: 71.7 us, identical to rows=4's 12 accumulators); 48 is not
++// (num_cols=3 rows=16: 98.3 us, +12.3 us). That product cap is the budget.
++//
++// The {1024,1} node shows the OPPOSITE sign (+1.0 us at rows=8, +3.1 us at
++// rows=16): it is not launch bound -- k=1024 keeps all 32 lanes of the
++// subgroup busy -- so cutting its workgroup count from 512 to 128 only costs
++// parallelism. Hence a shape gate instead of a global default: the fleet has
++// non-quantised GEMV nodes with m as small as 1 (pi3 f32 k=512 m=3,
++// vggt_omega f32 k=1024 m=9, moge2 f16 k=1024 m=1), where a blanket rows bump
++// would leave one or two workgroups for 128 SMs.
++//
++// MAPGGML_NO_MMV_ROWS=1 restores the upstream pipeline and the upstream grid
++// for every node -- that is the control arm for this lever.
++static const uint32_t MAPGGML_MMV_ACC_BUDGET   = 24;
++static const uint32_t MAPGGML_MMV_LAUNCH_K_MAX = 128;
++static const uint32_t MAPGGML_MMV_LAUNCH_M_MIN = 16384;
++
++static uint32_t ggml_vk_mmv_rows_hi(uint32_t num_cols) {
++    uint32_t rows = 16;
++    while (rows > 1 && rows * num_cols > MAPGGML_MMV_ACC_BUDGET) {
++        rows >>= 1;
++    }
++    return rows;
++}
++
++static bool ggml_vk_mmv_launch_bound(uint32_t m, uint32_t k) {
++    return k <= MAPGGML_MMV_LAUNCH_K_MAX && m >= MAPGGML_MMV_LAUNCH_M_MIN;
++}
++
+ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+     VK_LOG_DEBUG("ggml_vk_load_shaders(" << device->name << ")");
+ 
+@@ -3120,6 +3169,20 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_F32 ][i], "mul_mat_vec_f32_f32_f32",  arr_dmmv_f32_f32_f32_len[reduc],  arr_dmmv_f32_f32_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_f32, 1, 1}, {wg_size_subgroup, mmv_rows_f32, i+1}, 1, false, use_subgroups, force_subgroup_size);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_F16 ][i], "mul_mat_vec_f16_f32_f32",  arr_dmmv_f16_f32_f32_len[reduc],  arr_dmmv_f16_f32_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_f16, 1, 1}, {wg_size_subgroup, mmv_rows_f16, i+1}, 1, false, use_subgroups, force_subgroup_size);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_BF16][i], "mul_mat_vec_bf16_f32_f32", arr_dmmv_bf16_f32_f32_len[reduc], arr_dmmv_bf16_f32_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_bf16, 1, 1}, {wg_size_subgroup, mmv_rows_bf16, i+1}, 1, false, use_subgroups, force_subgroup_size);
++
++            // mapggml patch 0026: high-rows variants of the three
++            // non-quantised f32-B GEMV pipelines. Same SPIR-V, same pipeline
++            // name (so get_subgroup_size() resolves exactly as it does for
++            // the two w variants, which already share a name); ONLY the
++            // NUM_ROWS spec constant and wg_denoms[0] differ. They are
++            // compiled lazily, when ggml_vk_get_dequantize_mul_mat_vec
++            // actually selects one.
++            {
++                const uint32_t mmv_rows_hi = ggml_vk_mmv_rows_hi(i + 1);
++                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32_hi[w][GGML_TYPE_F32 ][i], "mul_mat_vec_f32_f32_f32",  arr_dmmv_f32_f32_f32_len[reduc],  arr_dmmv_f32_f32_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_hi, 1, 1}, {wg_size_subgroup, mmv_rows_hi, i+1}, 1, false, use_subgroups, force_subgroup_size);
++                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32_hi[w][GGML_TYPE_F16 ][i], "mul_mat_vec_f16_f32_f32",  arr_dmmv_f16_f32_f32_len[reduc],  arr_dmmv_f16_f32_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_hi, 1, 1}, {wg_size_subgroup, mmv_rows_hi, i+1}, 1, false, use_subgroups, force_subgroup_size);
++                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32_hi[w][GGML_TYPE_BF16][i], "mul_mat_vec_bf16_f32_f32", arr_dmmv_bf16_f32_f32_len[reduc], arr_dmmv_bf16_f32_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_hi, 1, 1}, {wg_size_subgroup, mmv_rows_hi, i+1}, 1, false, use_subgroups, force_subgroup_size);
++            }
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_Q1_0][i], "mul_mat_vec_q1_0_f32_f32", arr_dmmv_q1_0_f32_f32_len[reduc], arr_dmmv_q1_0_f32_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2*rm_stdq, 1, 1}, {wg_size_subgroup, 2*rm_stdq, i+1}, 1, true, use_subgroups, force_subgroup_size);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_Q2_0][i], "mul_mat_vec_q2_0_f32_f32", arr_dmmv_q2_0_f32_f32_len[reduc], arr_dmmv_q2_0_f32_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2*rm_stdq, 1, 1}, {wg_size_subgroup, 2*rm_stdq, i+1}, 1, true, use_subgroups, force_subgroup_size);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_Q4_0][i], "mul_mat_vec_q4_0_f32_f32", arr_dmmv_q4_0_f32_f32_len[reduc], arr_dmmv_q4_0_f32_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2*rm_stdq, 1, 1}, {wg_size_subgroup, 2*rm_stdq, i+1}, 1, true, use_subgroups, force_subgroup_size);
+@@ -3149,6 +3212,14 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_F32 ][i], "mul_mat_vec_f32_f16_f32",  arr_dmmv_f32_f16_f32_len[reduc],  arr_dmmv_f32_f16_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_f32, 1, 1}, {wg_size_subgroup, mmv_rows_f32, i+1}, 1, false, use_subgroups, force_subgroup_size);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_F16 ][i], "mul_mat_vec_f16_f16_f32",  arr_dmmv_f16_f16_f32_len[reduc],  arr_dmmv_f16_f16_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_f16, 1, 1}, {wg_size_subgroup, mmv_rows_f16, i+1}, 1, false, use_subgroups, force_subgroup_size);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_BF16][i], "mul_mat_vec_bf16_f16_f32", arr_dmmv_bf16_f16_f32_len[reduc], arr_dmmv_bf16_f16_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_bf16, 1, 1}, {wg_size_subgroup, mmv_rows_bf16, i+1}, 1, false, use_subgroups, force_subgroup_size);
++
++            // mapggml patch 0026: high-rows variants, f16-B family.
++            {
++                const uint32_t mmv_rows_hi = ggml_vk_mmv_rows_hi(i + 1);
++                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32_hi[w][GGML_TYPE_F32 ][i], "mul_mat_vec_f32_f16_f32",  arr_dmmv_f32_f16_f32_len[reduc],  arr_dmmv_f32_f16_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_hi, 1, 1}, {wg_size_subgroup, mmv_rows_hi, i+1}, 1, false, use_subgroups, force_subgroup_size);
++                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32_hi[w][GGML_TYPE_F16 ][i], "mul_mat_vec_f16_f16_f32",  arr_dmmv_f16_f16_f32_len[reduc],  arr_dmmv_f16_f16_f32_data[reduc],  "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_hi, 1, 1}, {wg_size_subgroup, mmv_rows_hi, i+1}, 1, false, use_subgroups, force_subgroup_size);
++                ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32_hi[w][GGML_TYPE_BF16][i], "mul_mat_vec_bf16_f16_f32", arr_dmmv_bf16_f16_f32_len[reduc], arr_dmmv_bf16_f16_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {mmv_rows_hi, 1, 1}, {wg_size_subgroup, mmv_rows_hi, i+1}, 1, false, use_subgroups, force_subgroup_size);
++            }
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_Q1_0][i], "mul_mat_vec_q1_0_f16_f32", arr_dmmv_q1_0_f16_f32_len[reduc], arr_dmmv_q1_0_f16_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2*rm_stdq, 1, 1}, {wg_size_subgroup, 2*rm_stdq, i+1}, 1, true, use_subgroups, force_subgroup_size);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_Q2_0][i], "mul_mat_vec_q2_0_f16_f32", arr_dmmv_q2_0_f16_f32_len[reduc], arr_dmmv_q2_0_f16_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2*rm_stdq, 1, 1}, {wg_size_subgroup, 2*rm_stdq, i+1}, 1, true, use_subgroups, force_subgroup_size);
+             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_f16_f32[w][GGML_TYPE_Q4_0][i], "mul_mat_vec_q4_0_f16_f32", arr_dmmv_q4_0_f16_f32_len[reduc], arr_dmmv_q4_0_f16_f32_data[reduc], "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants), {2*rm_stdq, 1, 1}, {wg_size_subgroup, 2*rm_stdq, i+1}, 1, true, use_subgroups, force_subgroup_size);
+@@ -5858,6 +5929,19 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context *
+         return ctx->device->pipeline_dequant_mul_mat_vec_q8_1_f32[dmmv_wg][a_type][num_cols-1];
+     }
+ 
++    // mapggml patch 0026: select the high-rows variant for a launch-bound
++    // node. MAPGGML_VK_MMV_ROWS (patch 0025) already overrides the BASE
++    // pipelines globally, so the _hi variants must not be used in that case;
++    // MAPGGML_NO_MMV_ROWS is the control arm for the whole lever.
++    if (ggml_vk_mmv_rows_env() == 0 &&
++        getenv("MAPGGML_NO_MMV_ROWS") == nullptr &&
++        ggml_vk_mmv_launch_bound(m, k) &&
++        (a_type == GGML_TYPE_F32 || a_type == GGML_TYPE_F16 || a_type == GGML_TYPE_BF16)) {
++        return b_type == GGML_TYPE_F32
++            ? ctx->device->pipeline_dequant_mul_mat_vec_f32_f32_hi[dmmv_wg][a_type][num_cols-1]
++            : ctx->device->pipeline_dequant_mul_mat_vec_f16_f32_hi[dmmv_wg][a_type][num_cols-1];
++    }
++
+     return b_type == GGML_TYPE_F32 ? ctx->device->pipeline_dequant_mul_mat_vec_f32_f32[dmmv_wg][a_type][num_cols-1] : ctx->device->pipeline_dequant_mul_mat_vec_f16_f32[dmmv_wg][a_type][num_cols-1];
+ }
+ 

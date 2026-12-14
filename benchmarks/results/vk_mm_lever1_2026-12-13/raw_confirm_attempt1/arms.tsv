@@ -1,0 +1,2 @@
+model	round	arm	backend	env	attempt	rc	n_samples	clk_med_busy	n_busy	util_med	cotenant_sm_med	cotenant_sm_min	cotenant_sm_max	n_compute	clock_ok	cotenant_ok	host_busy_cores	host_ok	valid	skipped
+moge2	1	old	vulkan	MAPGGML_NO_MM_OCCUPANCY=1	0	-1	0	0	0	0	-	-	-	-	0	0	-	0	0	1

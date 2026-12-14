@@ -1,0 +1,23 @@
+nohup: 忽略输入
+[15:30:58] session start  model=moge2 rounds=3 calls=40 instrumented_from=20
+[15:30:58] gates: busy clk median >= 2500 MHz AND co-tenant SM% <= 5 AND 0 foreign compute AND host busy cores <= 12
+[15:34:58]   [idle] moge2 r1 new: GPU quiet after 240s
+[15:35:01]   moge2 r1 new (vulkan) attempt1 rc=0 busy-clk=2648 co-tenant med=0.0 (0.0/0.0) compute=0 host=4.01 cores ok=1/1/1 valid=1
+[15:35:10]   [idle] moge2 r1 cu_ref: GPU quiet after 9s
+[15:35:14]   moge2 r1 cu_ref (cuda) attempt1 rc=0 busy-clk=2730 co-tenant med=0.0 (0.0/0.0) compute=0 host=3.91 cores ok=1/1/1 valid=1
+[15:35:23]   [idle] moge2 r1 off: GPU quiet after 9s
+[15:35:26]   moge2 r1 off (vulkan) attempt1 rc=0 busy-clk=2565 co-tenant med=0.0 (0.0/0.0) compute=0 host=8.44 cores ok=1/1/1 valid=1
+[15:35:36]   [idle] moge2 r2 cu_ref: GPU quiet after 10s
+[15:35:39]   moge2 r2 cu_ref (cuda) attempt1 rc=0 busy-clk=2730 co-tenant med=0.0 (0.0/0.0) compute=0 host=6.22 cores ok=1/1/1 valid=1
+[15:35:48]   [idle] moge2 r2 off: GPU quiet after 9s
+[15:35:52]   moge2 r2 off (vulkan) attempt1 rc=0 busy-clk=2648 co-tenant med=0.0 (0.0/0.0) compute=0 host=4.06 cores ok=1/1/1 valid=1
+[15:36:01]   [idle] moge2 r2 new: GPU quiet after 9s
+[15:36:04]   moge2 r2 new (vulkan) attempt1 rc=0 busy-clk=2730 co-tenant med=0.0 (0.0/0.0) compute=0 host=5.05 cores ok=1/1/1 valid=1
+[15:36:13]   [idle] moge2 r3 off: GPU quiet after 9s
+[15:36:17]   moge2 r3 off (vulkan) attempt1 rc=0 busy-clk=2730 co-tenant med=0.0 (0.0/0.0) compute=0 host=3.92 cores ok=1/1/1 valid=1
+[15:37:53]   [idle] moge2 r3 new: GPU quiet after 96s
+[15:37:56]   moge2 r3 new (vulkan) attempt1 rc=0 busy-clk=2730 co-tenant med=0.0 (0.0/0.0) compute=0 host=3.98 cores ok=1/1/1 valid=1
+[15:38:05]   [idle] moge2 r3 cu_ref: GPU quiet after 9s
+[15:38:08]   moge2 r3 cu_ref (cuda) attempt1 rc=0 busy-clk=2730 co-tenant med=0.0 (0.0/0.0) compute=0 host=4.06 cores ok=1/1/1 valid=1
+[15:38:08] session end
+raw: /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/vk_mmv_rows_2026-12-14/raw_quiet3

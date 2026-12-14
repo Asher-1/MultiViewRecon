@@ -1,0 +1,26 @@
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4090 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 24077 MiB):
+  Device 0: NVIDIA GeForce RTX 4090, compute capability 8.9, VMM: yes, VRAM: 24077 MiB
+qkv/proj family  k=1024 m=1024 n=1370, F16 weight x F32 act, FP32 accumulate
+n_rep=8  iters=15  min-of-N per cell
+working set: n_rep x 2.1 MB weight + n_rep x 5.6 MB act = 61.7 MB  (4090 L2 = 72 MB)
+production: 147 F16 linears = 604 MB of weights, 8.4x L2, each read once per inference
+
+in-situ reference (22.17, quiet GPU, device timestamps):
+  CUDA 32 us/node   Vulkan 49 us/node   -> Vulkan/CUDA 1.53x
+
+cell                                                      CUDA us    Vulkan us        V/C
+independent  + L2 warm  (the shipped protocol)               7.77        11.04      1.421
+independent  + L2 flush                                      8.30        11.09      1.336
+chained      + L2 warm                                      59.03        55.78      0.945
+chained      + L2 flush                                     61.85        54.15      0.875
+grouped x4   + L2 warm  (production topology)               14.87        14.95      1.005
+grouped x4   + L2 flush  (production topology)              15.82        15.29      0.966
+
+reading:
+  independent vs chained isolates the DEPENDENCY TOPOLOGY;
+  warm vs flush isolates the CACHE STATE;
+  the cell that reproduces the in-situ 32/49 us and 1.53x is the
+  protocol the microbench should use; any other cell is a different
+  measurement, not a wrong one.

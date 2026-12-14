@@ -1,0 +1,86 @@
+diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
+index e6a0bd7..3382cb3 100644
+--- a/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -7070,6 +7070,23 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
+     GGML_UNUSED(m);
+ }
+ 
++// mapggml patch 0024 helpers: one line per unique GEMV configuration, deduped
++// on the printed string, so a production run prints nothing.
++static bool ggml_vk_mmv_debug_enabled() {
++    static const bool enabled = getenv("MAPGGML_VK_MMV_DEBUG") != nullptr &&
++                                atoi(getenv("MAPGGML_VK_MMV_DEBUG")) > 0;
++    return enabled;
++}
++
++static void ggml_vk_mmv_debug_print(const char * line) {
++    static std::mutex mtx;
++    static std::set<std::string> seen;
++    std::lock_guard<std::mutex> guard(mtx);
++    if (seen.insert(std::string(line)).second) {
++        std::cerr << line << std::endl;
++    }
++}
++
+ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx, bool swap_inputs = false) {
+     ggml_tensor * dst = cgraph->nodes[node_idx];
+     const ggml_tensor * src0 = dst->src[swap_inputs ? 1 : 0];
+@@ -7265,6 +7282,57 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+         groups_x = CEIL_DIV(groups_x, groups_z);
+     }
+ 
++    // mapggml patch 0024: GEMV-path (ggml_vk_mul_mat_vec_q_f16) dispatch PROBE.
++    //
++    // WHY. MUL_MAT dst={350464,3} and dst={350464,1} are the two worst V/C
++    // ratios left in the moge2 graph (5.60x and 5.93x, +141 us combined) and
++    // every MUL_MAT knob added by patches 0017/0018/0021 cannot reach them,
++    // because ggml_vk_mul_mat routes dst->ne[1] <= mul_mat_vec_max_cols here
++    // instead of to the coopmat matmul. The patch-0016 dump cannot even tell
++    // us k: it records only the dst shape and the src op names, so a first
++    // attempt to reason from bytes was impossible -- 576 x 350464 x 2 B =
++    // 403.7 MB divided by the measured 86 us is 4.7 TB/s, which no DRAM on this
++    // device can do, so ne00 for these two nodes is NOT the 576 of their
++    // {350464,32} siblings. This prints the real parameterisation.
++    //
++    // The line that matters most is `groups_x = ne01` above: the GEMV path
++    // launches EXACTLY ONE WORKGROUP PER OUTPUT ROW. For ne01 = 350464 that is
++    // 350464 workgroups, each doing a k-long dot product plus a subgroup
++    // reduction and a 4-byte store. If k is small the node cannot be bandwidth
++    // bound at all -- it is bound by the workgroup launch rate and by the
++    // per-workgroup reduction, which is the same class of bottleneck AGENTS.md
++    // #18 recorded for one-block-per-row gathers (~0.6 ns/block at ~1M blocks).
++    //
++    // MAPGGML_VK_MMV_DEBUG=1 prints once per unique configuration. It changes no
++    // dispatch, no shader and no value: a pure observation probe.
++    if (ggml_vk_mmv_debug_enabled()) {
++        char buf[1024];
++        snprintf(buf, sizeof(buf),
++                 "MAPGGML_VK_MMV src0=%s src1=%s dst=%s "
++                 "ne00=%llu ne01=%llu ne02=%llu ne03=%llu "
++                 "ne10=%llu ne11=%llu ne12=%llu ne13=%llu "
++                 "ne20=%llu ne21=%llu batch_n=%d quantize_y=%d f16_f32_kernel=%d "
++                 "x_non_contig=%d y_non_contig=%d qx_needs_dequant=%d qy_needs_dequant=%d "
++                 "groups_x=%u groups_z=%u max_groups_x=%u "
++                 "src0_bytes=%llu src1_bytes=%llu dst_bytes=%llu "
++                 "k_per_wg_bytes=%llu wg_per_row=1",
++                 ggml_type_name(src0->type), ggml_type_name(src1->type), ggml_type_name(dst->type),
++                 (unsigned long long)ne00, (unsigned long long)ne01,
++                 (unsigned long long)ne02, (unsigned long long)ne03,
++                 (unsigned long long)ne10, (unsigned long long)ne11,
++                 (unsigned long long)ne12, (unsigned long long)ne13,
++                 (unsigned long long)ne20, (unsigned long long)ne21,
++                 (int)batch_n, (int)quantize_y, (int)f16_f32_kernel,
++                 (int)x_non_contig, (int)y_non_contig,
++                 (int)qx_needs_dequant, (int)qy_needs_dequant,
++                 groups_x, groups_z, max_groups_x,
++                 (unsigned long long)ggml_nbytes(src0),
++                 (unsigned long long)ggml_nbytes(src1),
++                 (unsigned long long)ggml_nbytes(dst),
++                 (unsigned long long)(ggml_type_size(src0->type) * ne00 / ggml_blck_size(src0->type)));
++        ggml_vk_mmv_debug_print(buf);
++    }
++
+     uint32_t fusion_flags = 0;
+ 
+     vk_subbuffer d_F0 = d_D;

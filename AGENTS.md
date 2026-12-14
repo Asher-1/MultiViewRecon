@@ -17,7 +17,7 @@
    at CMake configure time by `scripts/apply_ggml_patches.sh`).
    Hand-editing the vendored ggml sources is forbidden. Since 2026-12-12 the
    submodule is pinned at ggml **v0.27.0** (`a05c992`; it was v0.24.0
-   `456172e` until then) and the stack is FIFTEEN patches —
+   `456172e` until then) and the stack is SEVENTEEN patches —
    `0001-ggml-generic-kernels` (kernels every
    model may execute), `0002-ggml-pi4-refiner-and-submconv` and
    `0003-ggml-pi4-refiner-pool-and-tc-bias` (both pi4-only, CUDA-only),
@@ -72,15 +72,42 @@
    all, the Vulkan pipeline declarations + push-constant structs that moved
    into `ggml-vulkan-types.h` / `ggml-vulkan-push-constants.h`, and the
    `ldc = nb1 / sizeof(cuda_t)` fix for the direct-F16-dst path —
-   pitfall #73);
-   all are applied for every build, the split is organisational. The former 21
+   pitfall #73),
+   `0016-ggml-cuda-gpu-node-timestamps` (CUDA hardware, instrumentation: the
+   CUDA half of the per-node device timestamps — `%globaltimer` from a
+   one-thread marker kernel at every node boundary, because events cannot be
+   timed inside a stream-captured graph) and
+   `0017-ggml-vulkan-timestamps-probes-and-levers` (Vulkan hardware: the
+   Vulkan half of the SAME timestamps plus every Vulkan probe/lever added
+   2026-12-12..14 — the matmul tile / B-type / split-k probes, the occupancy
+   tile, the FA probes and the OPT-IN F16 K/V scratch, the B-F16 pre-convert,
+   the coopmat1 tile probe, the conv probe, the GEMV probe and the
+   rows-per-workgroup knob with its launch-bound default, pitfall #93);
+   all are applied for every build, the split is organisational. **Since
+   2026-12-14 everything added after the 0.27.0 port is ONE PATCH PER
+   HARDWARE**: the eleven old `0016..0026` patches touched only
+   `src/ggml-cuda/ggml-cuda.cu`, `src/ggml-vulkan/ggml-vulkan.cpp` and
+   `src/ggml-vulkan/ggml-vulkan-types.h` — no CPU and no generic content — so
+   the hardware boundary IS the file boundary and no hunk-level split was
+   needed. `scripts/merge_patches_by_backend.sh` regenerates them from a TEMP
+   index (HEAD + 0001..0015 diffed against the live worktree, `GIT_INDEX_FILE`
+   verified `<unset>` afterwards); the merged stack re-verified `RESULT: PASS`
+   (17/17 applied, zero skipped, byte-identical to the live worktree, reverse
+   back to pristine HEAD) and the live worktree is byte-for-byte what it was,
+   so no build and no gate had to be re-run. The originals are archived
+   verbatim in `ggml-patches/archive-2026-12-14_pre-hardware-merge/` (not
+   applied). **The vendored sources still carry `// mapggml patch 00NN`
+   comments naming the OLD numbers — do NOT renumber them** (that would be a
+   hand-edit of the vendored tree); resolve them with the old -> new table in
+   `ggml-patches/README.md`, exactly as this file already does for the
+   archived per-lever ids. The former 21
    per-lever patches are archived verbatim in
    `ggml-patches/archive-2026-11-27_per-lever/` (not applied) and the pre-port
    13-patch v0.24.0 stack in
    `ggml-patches/archive-2026-12-12_0.24.0-stack/` (not applied); code comments,
    reports and this file still cite them as lever ids — the old-number ->
    new-patch table is `ggml-patches/README.md`. A NEW ggml change is appended
-   as `0016-<generic|pi4>-*.patch`; never hand-edit 0001..0015
+   as `0018-<cuda|vulkan|cpu|generic|pi4>-*.patch`; never hand-edit 0001..0017
    (regenerating them means re-running the line-level splitter documented in
    the README).
    Verification:
@@ -1441,6 +1468,415 @@ source of truth).
     `make -n` reporting "would rebuild" is a mtime statement only, never a
     content statement; verify by recompile-and-compare before concluding
     anything about binary/source drift.
+
+80. **A CUDA event recorded during stream capture CANNOT be timed — use a marker
+    kernel writing `%globaltimer`, captured INTO the graph** (2026-12-12,
+    `results/gpu_ts_attrib_2026-12-12/repro/cugraph_ev{,2,3}.cu`, driver
+    580.95.05 / CUDA 13.0 / RTX 4090). `cudaEventQuery` AND
+    `cudaEventElapsedTime` both return `cudaErrorInvalidValue` for a
+    capture-mode event; with `cudaEventDisableTiming` the query succeeds and the
+    elapsed call returns `cudaErrorInvalidResourceHandle`. Explicit
+    `cudaGraphAddEventRecordNode` + `cudaGraphAddDependencies` nodes CAN be timed
+    (0.003072 ms measured), but a stream-captured graph offers no place to insert
+    them at ggml node positions, so "CUDA events" is not an option for a per-node
+    timeline. The marker kernel is validated against a spin kernel (10 us →
+    11.264 us, 100 us → 101.376 us; quantum 1024 ns). The Vulkan half of the same
+    patch must NOT call `ggml_vk_sync_buffers` — that function is a pipeline
+    barrier, and it is exactly what the upstream `GGML_VK_PERF_LOGGER` pays
+    ~25 us per node for; one `vkCmdWriteTimestamp` into the command buffer that
+    already carries the node's work costs ~1.2 us in situ. Both backends emit the
+    SAME record format, which is what makes the two sides one method.
+
+81. **A per-node timestamp method must measure its OWN cost in situ, and its
+    device total must come from the SAME process as the production reference**
+    (2026-12-12, `results/gpu_ts_attrib_2026-12-12/`). A back-to-back calibration
+    pair (two markers with no work between them) UNDERSTATES the real cost — it
+    misses the "marker behind a heavy kernel" case; measure it with a stride knob
+    (`MAPGGML_GPU_TS_STRIDE=N` writes one boundary every N nodes, always keeping
+    the first node boundary and the closing one, so the total stays exact) and
+    difference stride=1 against stride=1e6. And a global min over processes mixes
+    performance modes: moge2's `cuda_tss_r2` holds its PRODUCTION window in the
+    medium mode and one INSTRUMENTED call in the fast mode, so "min device total
+    over all arms" paired with "min production wall over all arms" produces a
+    "% of production gap" that no process ever exhibited (moge2 reported 106% of
+    the gap that way). Pair every device total with its OWN process's production
+    min, and match the sparse arm by DEVICE total — never by production wall.
+
+82. **`nvidia-smi clocks.sm` is not a trustworthy in-run gate signal on this
+    box** (2026-12-12, `results/gpu_ts_attrib_2026-12-12/raw_mode/`). The reading
+    was CONSTANT within a process and DIFFERENT across processes — 2730 MHz
+    during the main harness, 495 MHz during a probe run, 840 MHz in a later run —
+    while `power.draw` stayed physically consistent (340-368 W at 88% util; a
+    4090 at 495 MHz cannot draw 368 W). Three query shapes (single field,
+    3 fields, 6 fields incl. throttle reasons) agree with each other, so the
+    stale value is not a query-shape artifact. The §21.7 busy-filtered gate is
+    still applied exactly as specified and every arm passed, but it is weaker
+    evidence than it looks: a gate can pass on a stale clock. Record
+    `power.draw` alongside it.
+
+83. **One backend can be TRIMODAL while the other is stable, and then the
+    "production ratio" is not a number — the mode is the DESKTOP CO-TENANT**
+    (2026-12-12, RESULTS.md §22.15). The nine moge2 CUDA arms of ONE session
+    (same binary, same GGUF, same frames) landed at 30.62 / 33.24-33.52 /
+    36.24-36.49 ms, and the device timeline shows the split is not uniform: it
+    lands on conv-GEMM (+40.66 us/node), PAD (+30.86), FLASH_ATTN_EXT (+38.53)
+    and linears (+9.40), while im2col / cont / ADD / MUL / NORM / UPSCALE / conv
+    ops move by < 0.2 us/node. moge3 shows no such split (0.85% spread).
+    Falsified: the sampler (no-sampler runs split the same way), eager-vs-CUDA-
+    graph (the marker calibration pair reads 1.024 us in every process and the
+    graph decision is deterministic for this graph), thermal (62 °C of 84), power
+    (368 W of 450 W), ASLR (`setarch -R` still spreads), a per-call ramp (a
+    300-call run never speeds up) and the SM clock — a `%clock64`/`%globaltimer`
+    probe reads 2734-2743 MHz during the slow run, i.e. full boost. The cause is
+    the co-tenant: `nvidia-smi pmon -s um` during the run shows Xorg 17%,
+    gnome-shell 12% and the IDE's GPU process 9% SM (medians) against the
+    benchmark's own 44%, and adding ONE trivial CUDA co-tenant (a 1-thread spin
+    kernel) doubles moge2 from 36.9 to 70.8 ms. Consequence: a GPU latency row
+    measured on a desktop box is a function of (code x co-tenant share); sample
+    `pmon` next to every production row, and quote a ratio only against the
+    co-tenant state it was measured in. `nvidia-smi -lgc` cannot fix it here
+    (root; `sudo` is blocked by `no-new-privileges`).
+
+84. **"The GPU is never idle on this box" is a CLAIM — test it with a poller,
+    and make the gate a measurement taken DURING the arm** (2026-12-13,
+    RESULTS.md §22.17, `results/gpu_ts_attrib_2026-12-12/watch_gpu_idle_close.sh`
+    + `cotenant.py` + `run_gpu_ts_attrib_idle.sh`). I measured a constant
+    35-42 % co-tenant SM (gnome-shell 12 / Xorg 9 / QoderCN 9 / Qoder 6.5 on a
+    4K@144Hz X11 desktop, `xset q` DPMS timeouts all 0 so the monitor never
+    auto-blanks) and concluded a quiet GPU could never happen. The poller
+    falsified that 360 s later: with nobody rendering, the co-tenant drops to
+    **0-3 % SM** and the moge2 CUDA trimodality collapses from 19.2 %
+    (30.62 / 33.42 / 36.49 ms) to **1.45 %** (29.96-30.40 ms) — the §22.15 root
+    cause is confirmed with a number, and the per-family split that carried it
+    (+40.66 us/node conv-GEMM, +30.86 PAD, +38.53 FA) is now < 0.65 us/node
+    everywhere. Three rules this cost: (a) gate the arm BEFORE and verify it
+    AFTER from the pmon file with `--only-when-pid <benchmark pid>`, so "quiet"
+    is measured over the intervals the benchmark actually ran and not around
+    them; (b) a gate must be able to REJECT the arm (3 of 36 arms were
+    re-run this way, one of them because a foreign compute context appeared);
+    (c) the co-tenant costs CUDA more than Vulkan (moge3 CUDA 38.74 -> 34.88 =
+    -4.86 ms vs Vulkan 46.40 -> 42.87 = -3.53 ms), so every ratio measured on a
+    busy desktop is biased LOW — the historical moge2 1.2237x / moge3 1.2015x
+    are ~2-3 % under the clean-GPU 1.2476x / 1.2308x.
+
+85. **A torch reference can be NONDETERMINISTIC run-to-run — repeat it in the
+    SAME environment before blaming the environment** (2026-12-13,
+    `logs/close_pi4_determinism.log`). The pi4 ref regenerated after the `/tmp`
+    wipe differed from the pre-wipe manifest in 93/121 tensors, and the natural
+    story was "this box has torch 2.6.0+cu124 while pi4 pins 2.12.1+cu126".
+    Building the EXACT environment (torch 2.12.1+cu126 + triton 3.7.1 +
+    flex_gemm) did NOT reproduce it either — 108/121 differ. Two regenerations
+    in that same exact environment differ from EACH OTHER in **15/121** tensors
+    (`ref_f0_iter{0,1,2}_{logdepth,residual}`, `local_points`, `points`), i.e.
+    the reference is a random variable: environment accounts for ~93 tensors,
+    run-to-run noise for ~15. Consequences: never quote "the ref is wrong
+    because of the torch version" without a same-env repeat, and any gate that
+    compares cpp against such a ref carries an irreducible noise floor that
+    belongs in the threshold discussion, not in a "the ref changed" excuse.
+
+86. **A GPU-quiet arm can still be disturbed — gate on HOST load too, and check
+    whether the arm was GPU-bound at all** (2026-12-13). One arm of the clean
+    run, `moge2_vulkan_ctrl_r2`, was 20-50 % slow (calls bimodal 38-57 ms, p50
+    43.99) while the GPU co-tenant read 0-2 % SM and 0-1 % MEM for every
+    interval the benchmark was present. The discriminator is the benchmark's
+    OWN pmon line: its SM% peaked at 31 %, so the arm was NOT GPU-bound and the
+    disturbance was host-side. The harness now snapshots `/proc/stat` around
+    every arm (`hostload.py`, busy cores over the arm) and gates on it, so the
+    next run measures this instead of leaving it unexplained. Generalisation: a
+    co-tenant gate covers the GPU only; a Vulkan arm is host-heavy
+    (command-buffer recording) and a CUDA-graph arm is not, so a host burst is
+    asymmetric between the two backends in exactly the same way the GPU
+    co-tenant was.
+
+87. **A per-op microbench CANNOT rank which family carries an end-to-end gap —
+    it measures a different physical quantity, and the dependency topology
+    alone moves it 7.6x** (2026-12-13, RESULTS.md §23). Nine optimisation
+    rounds went to families that the in-situ device timestamps now measure as
+    Vulkan-FASTER (im2col −0.560 ms, PAD −0.497 ms, cont −0.577 ms) while
+    45 % of the real gap sat in ONE shape (MUL_MAT dst={1024,1370}, 120 nodes)
+    that no round ever targeted. The judge was the microbench, and it was
+    wrong: on the qkv/proj family the SAME binary gives CUDA 7.80 us/node with
+    independent copies, 59.11 us/node chained, and 32 us/node in situ — and the
+    Vulkan/CUDA ratio flips from 1.417 to 0.877 on the topology alone, while
+    the in-situ value is 1.53x. No protocol reproduces in situ, because the
+    microbench's per-op time is the kernel's INDEPENDENT THROUGHPUT (n_rep
+    concurrent copies amortised over one graph) whereas the in-situ interval is
+    the node's OCCUPANCY inside the production dependency graph (kernel time +
+    pipeline bubbles + the wait on its predecessors; 4-way concurrency inside
+    a block, none across blocks). Pitfall #65's L2 story is real but
+    second-order here (≤ 8 %) next to topology (7.6x). Use the microbench only
+    to VERIFY a specific kernel change (same protocol, both arms); rank
+    families with in-situ device time (`shape_delta.py`).
+    Corollary, same bug class as #64 and #58: a source comment that states a
+    conclusion from a superseded number keeps steering the next round —
+    `tests/vk_ops_bench.cpp` section L still said the encoder linears "are NOT
+    the Vulkan gap (0.896x)", the figure #64 overturned two days earlier. When
+    a number is superseded, grep the sources for the conclusion it justified.
+
+88. **A tile-size heuristic that only looks at m and n is not a tile-size
+    heuristic — it is a bet that the GPU is always full, and it loses exactly
+    when the shape is small** (2026-12-13, RESULTS.md §24, ggml patches
+    0017/0018). The coopmat1 matmul selector returns the L config (BM=BN=128)
+    for every m,n > 64, which for moge2's `MUL_MAT dst={1024,1370}` is
+    `ceil(1024/128) x ceil(1370/128)` = 8 x 11 = **88 workgroups on a 128-SM
+    part** — 40 SMs idle, and the shape that carries 45 % of the whole
+    Vulkan/CUDA gap. The M tile (BM=BN=64, 352 workgroups) runs the SAME nodes
+    **1.88x faster** in situ, and the measurement that makes the rule honest is
+    the sibling shapes: `dst={4096,1370}` (L grid 352, already full) is 6 %
+    SLOWER on the M tile and `dst={21904,128}` (L grid 172) is 36 % slower, so
+    the fix is occupancy (`tiles_l < shader_core_count`), NOT "prefer the
+    small tile" — the S tile (1376 workgroups, ~4x the shared-memory traffic)
+    is a wash. Three more things this shape taught:
+    (a) **grouping by dst `ne` hides k** — that family is 96 GEMMs with k=1024
+    and 24 with k=4096, and only the second is 2.19x; split them STRUCTURALLY
+    (a `{1024,1370}` MUL_MAT whose previous MUL_MAT is the `{4096,1370}` fc1
+    output is that block's fc2) before concluding anything about "the shape";
+    (b) **split-k is not the same lever** — it also multiplies the workgroup
+    count (1.24x on the shape) but loses end to end because the reduce pass
+    costs more than the occupancy win; (c) **the B type is not the lever
+    either** — halving the activation traffic with an F16 B buys 0.96x, which
+    is what a NON-bandwidth-bound kernel looks like.
+    And the judge: min-of-N is only an unbiased estimator when the contention
+    is the SAME in both arms. Under a co-tenant that varies INSIDE an arm, the
+    base arm's per-call spread was 44.68-52.54 ms against 43.28-45.54 ms for the
+    new default, so min-of-N picked a lucky quiet call for one arm and a
+    typical call for the other and reported 3.1 % where the device total said
+    9.7 % and the median said 10.2 %. Report the per-shape in-situ number (it
+    has 120 nodes x 20 calls behind it and separated the arms with no overlap)
+    and keep the end-to-end number open until a quiet window exists.
+    Trap hit while generating the two patches: the temp-index recipe exports
+    `GIT_INDEX_FILE=/tmp/pNN.index`, and the agent shell is REUSED across
+    commands, so the variable leaks into every later `git` call — `git status`
+    in the parent repo then reads the SUBMODULE's index and dies with
+    `fatal: unable to read <sha>` (the object lives in the submodule's object
+    DB). It looks like a corrupt repo and is not one. Export it inside a
+    subshell (`( export ...; ... )`) or `env -u GIT_INDEX_FILE` the next call.
+
+89. **A node's total device time cannot separate "slow kernel" from "bubble",
+    and "do what the fast backend does" is a hypothesis, not a fix** (2026-12-13,
+    RESULTS.md §25, ggml patches 0019/0020). Four things this lever taught:
+    (a) **Write the extra boundary instead of arguing from the node total.** The
+    `FLASH_ATTN_EXT dst={64,16,1370}` node (24 of them, 26 % of the moge2
+    Vulkan/CUDA gap, V/C 2.05x) looks like it could be a pipeline bubble or a
+    predecessor wait; one extra patch-0016 timestamp written right after the FA
+    dispatch (patch 0019, `MAPGGML_VK_FA_TS_SPLIT=1`) splits the interval into
+    **169.984 us dispatch + 1.024 us gap** — 99.4 % is the kernel, and the node
+    issues exactly ONE dispatch with zero internal syncs and no submit boundary.
+    The two halves sum to exactly the patch-0016 interval, so an A/B may enable
+    the split in both arms and stay comparable. Without it, "bubble" and "kernel"
+    are indistinguishable and the fix gets aimed at the wrong thing.
+    (b) **An upstream predicate can exclude exactly the layout the builder
+    produces.** `is_dense_kv_cache()` requires `nb[2] == row_size(ne0)`, i.e. the
+    transposed `{ne0, ne2, ne1}` KV-cache layout; a contiguous `{HSK, KV, n_head}`
+    K/V has `nb[2] = HSK*KV*4` and NEVER satisfies it. Copying it into a new
+    condition keeps the new path permanently OFF — and the first A/B then
+    compares two identical arms (same md5s, same `k_eff=f32` in the probe print),
+    which reads as "no effect" instead of "the code never ran". **Print the
+    configuration the arm ACTUALLY ran and check it before reading any A/B**
+    (the probe caught this twice in one session: first the predicate, then an
+    OR-ed term that left another factor of the same expression untouched).
+    (c) **OR-ing a new term into a multi-factor boolean only works if every
+    factor is touched.** Adding `use_f16_kv_scratch` to the first and last factor
+    of `use_dequant_kv` still left `is_dense_kv_cache(k) && is_dense_kv_cache(v)`
+    in the middle, so the whole expression stayed false. Restructure into
+    `upstream_condition || new_condition` (keeping the upstream expression
+    verbatim as its own variable) instead of editing factors in place.
+    (d) **Mirroring the fast backend's structure is a hypothesis.** CUDA converts
+    F32 K/V to F16 ONCE into a scratch buffer (`fattn.cu`: `need_f16_K/V` ->
+    `ggml_cuda_flash_attn_ext_get_f16_extra_data`); Vulkan decodes F32 K/V inside
+    every workgroup, and with `Br=16` that is 86 re-reads per head (965 MB of K/V
+    traffic per node = 5.7 TB/s, i.e. on the L2 roofline). Doing the same
+    conversion in the Vulkan backend is bit-exact (same f32->f16 rounding the
+    shader already applies; all 5 moge2 outputs hash identically) and it is
+    **NEGATIVE**: 170.01 -> 197.55 us/node (+16.2 %), +0.66 ms on the whole graph
+    and fully explained by the FA shape (the MUL_MAT / CONT / CONV_TRANSPOSE_2D
+    control shapes stay flat), because the conversion pass (2 dispatches + a
+    barrier, 11.2 MB read + 5.6 MB write per node) costs more than the F16 kernel
+    saves. Both the conversion and the kernel live inside the SAME node interval,
+    so the per-shape number reports the net honestly. The builder-side
+    `ggml_cast` experiment had already reached "end-to-end wash" (pitfall #59); a
+    second independent implementation reproducing the verdict is a result, not a
+    duplicate.
+    (e) **A closed direction ships as an OPT-IN patch, default OFF.** Keep it in
+    the stack so the control arm stays reproducible, and prove the default is
+    byte-identical to the pre-patch binary (md5 the outputs) — otherwise "default
+    OFF" is an assumption. And when the GPU cannot be made quiet, a SAME-SESSION
+    arm pair whose control shapes are flat (0.06 % apart here) is still a usable
+    direction signal; label it contaminated and never write it as the conclusion.
+
+90. **A gate that was never satisfied is not a result, and re-arming a stopped
+    poller destroys its own record** (2026-12-13, RESULTS.md §25.5/§25.9, the
+    `vk_fa_lever2` / `vk_mm_lever1` sessions). Five things the quiet-GPU
+    acceptance run taught:
+    (a) **Stopping a poller to protect another session leaves a hole — re-arm
+    it, and archive before you do.** The lever-1 confirm poller was killed at
+    14:07 so it could not contaminate the lever-2 acceptance run; that left
+    lever 1 at 0/9 arm-rounds with a single `SKIPPED` row. Re-arming is one
+    command, but `run_mm_variant.sh` starts with `printf ... > "$TSV"` and
+    `: > "$OUT/idle_wait.log"` — it TRUNCATES its own evidence. Move the
+    directory aside first (`raw_confirm` -> `raw_confirm_attempt1`) or the
+    "the GPU was never quiet in 3600 s" record is gone and the next reader
+    cannot tell a re-run from a first run.
+    (b) **Read the quiet session for GATE INTEGRITY, not just for numbers.**
+    12/12 arm-rounds valid, but 19 attempts ran: 7 were rejected (host busy
+    cores 24.99, co-tenant median 6.0 / 17.5 / 8.5 %, one foreign compute
+    context twice) and retried. Report the accepted ranges AND the rejected
+    attempts — a bare "12/12" hides the fact that the gate is what made the
+    number trustworthy.
+    (c) **A closed lever changes the gap COMPOSITION — re-derive the ranking in
+    the same session, and never let a cross-session delta pose as an
+    attribution.** After patch 0018 shipped the §23.1 ranking is stale:
+    `FLASH_ATTN_EXT {64,16,1370}` went from 26 % to **50.8 %** of the net device
+    gap and `MUL_MAT dst={1024,1370}` from V/C 1.68x to **1.011**, and the
+    whole-graph V/C moved with it (1.2243x in §22.11 -> 1.1337x dev / 1.1118x
+    prod here). Those are observations of the CURRENT tree; the attribution is
+    the same-session `new` vs `old` arm pair, which is exactly what is still
+    open.
+    (d) **An instrumentation split costs the same order as the thing it
+    measures — read the NO-SPLIT arm for the change's own cost.** The
+    `f16kv_on_split` arm carries 24 extra patch-0016 boundaries = +24.6 us
+    (~1.02 us each) while the gap it measures is 12.288 us (0.512 us/node).
+    The split arm is for the dispatch/gap RATIO only.
+    (e) **min-of-per-shape-sums is not min-of-whole-graph-total, and the
+    precision evidence must come from the same session's outputs.** The FA
+    shape's delta (+583.5 us) and the whole-graph device delta (+561 us) differ
+    by construction — state which statistic is which instead of "explaining"
+    one by the other. And "bit-exact" here was verified over 9 Vulkan
+    arm-rounds (3 arms x 3 rounds) + 3 CUDA arm-rounds of the QUIET session's
+    own `.bin` outputs; a claim about an earlier session's outputs is not
+    evidence for this one.
+91. **A global probe knob is not the patch, and a shape predicate can misfire
+    on a compute-bound sibling** (2026-12-13, lever 3 = Vulkan MUL_MAT B-type
+    F16, `benchmarks/results/vk_mm350k_lever3_2026-12-13/`). Four things the
+    screening taught:
+    (a) **Measure the patch's OWN arm, never the probe that inspired it.**
+    `MAPGGML_VK_MM_BTYPE=1` (patch 0017) forces an F16 B on EVERY mul_mat;
+    patch 0021 fires only when `ceil(m/BM) >= 64` AND the saved traffic is
+    `>= 32 MiB`, i.e. on four moge2 shapes. Quoting the probe's numbers as the
+    patch's would have overstated it — the probe's per-shape deltas and the
+    patch's differ because the probe also converts the small-k nodes the rule
+    leaves alone. Every patch gets its own control arm
+    (`MAPGGML_NO_MM_B_F16`), and the acceptance table is built from THAT arm.
+    (b) **Interleave the arms across rounds AND read the controls per round.**
+    With 5 interleaved rounds the per-shape minima converged to the quiet run
+    within 0.1-6%, which is what makes a contaminated screening usable at all
+    (co-tenancy only ADDS latency, so min-of-N converges — do not skip a
+    measurement because the GPU is busy, change the statistic). But the arm
+    that always ran FIRST in each round never hit the lowest contention level:
+    its FLASH_ATTN_EXT control was +5.4% above the others' while the same
+    shape was flat in every other arm. An aggregate control table hides that;
+    the per-round one shows it.
+    (c) **Identical `m*n*k` and identical B/A traffic ratio do NOT imply the
+    same verdict.** `{21904,128}` gained 21.3% and `{87616,64}` LOST 3.1%
+    under the same rule — same 3.23e9 FLOPs/node, and `{87616,64}` moves MORE
+    memory (325 vs 163 MB), yet it already runs at 38.9 TFLOP/s / 1.96 TB/s and
+    is therefore compute-bound, so halving B's traffic buys nothing and only
+    the extra `to_fp16` dispatch remains (+2..+13 us on each of its 9 k=576
+    nodes). No predicate derivable from the shape separates the two, so the
+    cost was RECORDED rather than removed by tightening the threshold — tuning
+    a threshold until the regression disappears is sample selection, not a fix.
+    (d) **A per-node extra dispatch is a real cost, not a rounding error.**
+    The conversion the rule adds is a separate dispatch per node; on a shape
+    where the traffic saving does not land it is a pure loss. That is why the
+    rule also demands `saved_bytes >= 32 MiB` — the saving has to amortize the
+    dispatch, not merely exceed the conversion's own bytes.
+
+92. **A shape you cannot reason about from bytes needs a probe, and a new
+    shader variant can cost MORE THAN THE MEASUREMENT IS WORTH** (2026-12-13,
+    three new probe patches 0022/0023/0024,
+    `benchmarks/results/vk_fa_tile_2026-12-13/` +
+    `benchmarks/results/vk_mm350k_lever3_2026-12-13/raw_lever13/`). Five
+    things this round taught:
+    (a) **The patch-0016 dump is not enough to reason about a MUL_MAT.** It
+    records the dst shape and the src OP NAMES, not `ne00`. For
+    `dst={350464,3}` / `{350464,1}` (V/C 6.01x / 5.94x, the worst in the graph)
+    assuming the sibling `{350464,32}`'s `k=576` gives 403.7 MB / 86 us =
+    4.7 TB/s, which no DRAM on the device can do — the tell that the assumption
+    was wrong. Patch 0024 printed the truth: `ne00=32`, so A is 22.43 MB and
+    fits in L2. **When a byte-count derivation contradicts the roofline, the
+    derivation is wrong; write the probe instead of reconciling the arithmetic.**
+    (b) **A "one workgroup per row" GEMV is launch-rate bound, not bandwidth
+    bound.** `ggml_vk_mul_mat_vec_q_f16` sets `groups_x = ne01`, so those two
+    nodes launch 350464 workgroups that each read **64 bytes** of A: 309 GB/s
+    against a 1008 GB/s peak, versus CUDA's 1.73 TB/s out of L2, i.e.
+    0.245 ns/workgroup — the same class of bottleneck as #18. The fix is a
+    rows-per-workgroup loop, not a memory-layout change.
+    **SUPERSEDED BY #93**: the conclusion (launch-rate bound, fix = rows per
+    workgroup) is right and was confirmed by measurement, but the two numbers
+    are wrong — `ggml_vk_dispatch_pipeline` divides by `wg_denoms[0]`, which is
+    the `NUM_ROWS` spec constant (2 for F16 src0), so the real grid is 175232
+    workgroups and the real rate 0.49 ns/workgroup, not 350464 / 0.245 ns.
+    (c) **A backend gap can be a STAGING gate on the other side, not a kernel.**
+    `CONV_TRANSPOSE_2D {74,74,256}` (V/C 3.74x) is not a slow shader: patch 0023
+    showed Vulkan runs it with `src0=f32` while CUDA runs `src0=f16`, and
+    `src/vggt_graph.cpp:1325` gates `f16_weight_prefixes()` on
+    `be.name.rfind("CUDA", 0) == 0`. That F16 staging is the ONLY reason patch
+    0007's k==s==2 4-GEMM path can fire at all (its condition is
+    `kernel->type == GGML_TYPE_F16 && stride == 2 && k == stride`). Before
+    blaming a kernel, print the operand TYPES on both backends — a dtype
+    asymmetry is invisible in the node-time table.
+    (d) **A tile space can be closed by a shared-memory limit you can compute
+    before you measure.** `nsg=8` (Bc=128) needs 51552 B against the device's
+    `maxComputeSharedMemorySize = 49152`, so
+    `ggml_vk_flash_attn_coopmat_shmem_support` SILENTLY demotes it to
+    `FA_SCALAR` (`path=scalar Br=8 Bc=32`) — an arm that would have looked like
+    a 3x regression if the probe print had not been on. Every arm must print
+    the path it actually took (#20/#28) or a demotion reads as a result.
+    (e) **ggml-vulkan has NO pipeline-cache persistence, so a new
+    spec-constant combination is a multi-minute cold-start stall.** The legal
+    `nsg=2` FA config (Bc=32, row_split=2, wg=64) never finished compiling in
+    9 min 36 s at 101 % CPU with the GPU at 10 %, and it would be paid on every
+    cold start. A probe whose arm needs a new pipeline is a probe whose arm may
+    never report; check whether the variant already exists in the driver's
+    cache before building a screen around it.
+
+93. **`ggml_vk_dispatch_pipeline`'s argument is ELEMENTS, not workgroups — a
+    probe that prints the call-site argument lies about the grid by a factor of
+    `wg_denoms`** (2026-12-14, patches 0025/0026,
+    `benchmarks/results/vk_mmv_rows_2026-12-14/`). **This CORRECTS #92(b).**
+    `ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, bufs, pc, elements)`
+    computes `wg0 = CEIL_DIV(elements[0], pipeline->wg_denoms[0])` before it
+    submits, so a call site that passes `{ne01, ...}` does NOT launch `ne01`
+    workgroups. For every dequant `mul_mat_vec` pipeline `wg_denoms[0]` is the
+    SAME number as the `NUM_ROWS` spec constant (`mul_mat_vec.comp`
+    `constant_id = 1`; `main()` computes `first_row = NUM_ROWS *
+    gl_WorkGroupID.x`), which is 2 for an F16 src0. Patch 0024 printed
+    `groups_x=350464` and concluded "EXACTLY ONE WORKGROUP PER OUTPUT ROW" and
+    "0.245 ns/workgroup"; the grid actually submitted was
+    `CEIL_DIV(350464, 2) = 175232` and the real rate 0.49 ns/workgroup. **A
+    probe must print `wg_denoms` AND the post-division grid, never the
+    argument.** The same trap applies to every op whose dispatch passes an
+    element count — read `ggml_vk_dispatch_pipeline` before trusting any
+    `groups_*` variable. Three more things this round taught:
+    (a) **A launch-rate hypothesis is falsifiable in ONE number.** `rows=1`
+    (350464 workgroups) costs EXACTLY 2x `rows=2` (175232): 167.9 vs 86.0 us
+    and 166.9 vs 85.0 us on the two target nodes. Halving the workgroup count
+    and halving the time is the signature of a launch-bound node; halving it
+    and changing nothing means the node was never launch bound. The
+    non-launch-bound `{1024,1}` node (k=1024, all 32 lanes of the subgroup
+    busy) moved the OTHER way — +1.0 us at rows=8, +3.1 us at rows=16 — which
+    is why the lever ships with a SHAPE GATE (`k <= 128 && m >= 16384`) instead
+    of a global default. The fleet really does contain non-quantised GEMV nodes
+    with `m` as small as 1 (pi3 f32 k=512 m=3, vggt_omega f32 k=1024 m=9,
+    moge2 f16 k=1024 m=1), where a blanket bump leaves one or two workgroups
+    for 128 SMs.
+    (b) **A per-workgroup tuning knob's optimum can depend on a SECOND spec
+    constant, through a PRODUCT.** `mul_mat_vec.comp` accumulates into
+    `FLOAT_TYPE temp[NUM_COLS][NUM_ROWS]`, so the register cost is
+    `NUM_COLS * NUM_ROWS`. Measured: 24 accumulators is free (`num_cols=3`,
+    `rows=8` = 71.7 us, identical to `rows=4`'s 12), 48 is not (`num_cols=3`,
+    `rows=16` = 98.3 us, +12.3 us). A single "best rows per workgroup" number
+    is therefore wrong by construction — the budget is on the product. Sweep
+    the knob against the OTHER constant before picking a default.
+    (c) **A `snprintf` probe with one argument too few reads past the argument
+    list and still looks plausible.** The first 0025 draft passed 7 arguments
+    for 8 conversions: `rows_per_wg` printed correctly (it was the first
+    conversion after the string) while `wg_denoms` and `dispatched_wg` were
+    shifted by one and the last field was stack garbage. It was caught only
+    because the printed `wg_denoms=(1,1,175232)` is impossible for a 3-element
+    array. **Count conversions against arguments when adding a field to a
+    probe, and sanity-check the SHAPE of what it prints, not just that it
+    printed something.** A shifted probe is worse than no probe.
 
 ## 5. Debugging methodology (proven localization chain)
 

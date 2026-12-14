@@ -1,0 +1,154 @@
+## moge3 — DEVICE-SIDE per-node GPU attribution, CUDA vs Vulkan (f16, 518x518, S=1)
+
+clock-gated records: cuda 9, vulkan 9; steady calls per process 17 of 40 (first 2 dropped, plus the instrumented call in the ts arm)
+graph nodes: cuda 2058, vulkan 2058; boundaries: cuda 1052, vulkan 1052; nodes swallowed by fusion: cuda 0, vulkan 0; nodes with NO boundary (view/no-op/non-compute): cuda 1006, vulkan 1006
+cuda clock gate per record: r1/ctrl: busy median 2730 MHz over 11/11 samples, util median 49%, r2/ctrl: busy median 2730 MHz over 7/11 samples, util median 82%, r3/ctrl: busy median 2730 MHz over 7/11 samples, util median 82%, r1/ts: busy median 2730 MHz over 12/12 samples, util median 73%, r2/ts: busy median 2730 MHz over 8/12 samples, util median 67%, r3/ts: busy median 2730 MHz over 8/12 samples, util median 66%, r1/tss: busy median 2730 MHz over 8/12 samples, util median 72%, r2/tss: busy median 2730 MHz over 12/12 samples, util median 77%, r3/tss: busy median 2730 MHz over 8/12 samples, util median 69%
+vulkan clock gate per record: r1/ctrl: busy median 2730 MHz over 8/12 samples, util median 86%, r2/ctrl: busy median 2730 MHz over 8/12 samples, util median 81%, r3/ctrl: busy median 2730 MHz over 8/12 samples, util median 88%, r1/ts: busy median 2730 MHz over 8/12 samples, util median 84%, r2/ts: busy median 2730 MHz over 8/12 samples, util median 86%, r3/ts: busy median 2730 MHz over 8/12 samples, util median 84%, r1/tss: busy median 2730 MHz over 12/12 samples, util median 90%, r2/tss: busy median 2730 MHz over 8/12 samples, util median 86%, r3/tss: busy median 2730 MHz over 8/12 samples, util median 86%
+
+### production reference (whole-graph ggml_backend_graph_compute, min-of-N)
+CUDA 37.83 ms | Vulkan 46.41 ms | Vulkan/CUDA 1.2269x | gap +8.58 ms
+env control arm (same binary, MAPGGML_GPU_TS set vs unset): CUDA ctrl 38.68 / ts 38.63 ms (-0.14%), Vulkan ctrl 46.42 / ts 46.62 ms (+0.43%)
+
+### device-side totals (sum of the per-boundary intervals, min over the instrumented calls)
+CUDA 39.05 ms | Vulkan 47.67 ms | Vulkan/CUDA 1.2209x | device gap +8.63 ms
+instrumented calls per process: cuda 21, vulkan 21 (every call from 20 on); device-total spread inside the chosen process: cuda 39.045-41.427 ms, vulkan 47.671-49.139 ms
+device total vs production wall of the SAME process: CUDA 39.05 vs 38.63 ms (+1.09%), Vulkan 47.67 vs 46.62 ms (+2.27%)
+
+### instrumentation cost (measured, not assumed)
+per-boundary cost, LOWER bound (calibration pair = two back-to-back boundaries with no work between them): CUDA 1.024 us, Vulkan 0.960 us
+per-boundary cost, IN SITU (same session, same graph, same binary, stride=1 vs stride=1000000 — the sparse run keeps only the first node boundary and the closing one, so its total is still exact): CUDA 0.551 us (1052 -> 1 boundaries, 39.045 -> 38.466 ms), Vulkan 1.170 us (1052 -> 1 boundaries, 47.671 -> 46.442 ms)
+instrumentation total: CUDA 0.580 ms, Vulkan 1.230 ms
+device work with the instrumentation removed: CUDA 38.465 ms, Vulkan 46.441 ms (gap +7.976 ms)
+host-side overhead the device timeline cannot see (production wall - device work): CUDA -0.640 ms, Vulkan -0.033 ms (gap +0.607 ms)
+device-timer resolution measured as the GCD of all intervals: CUDA 1024.0 ns, Vulkan 32.0 ns (Vulkan ts_period 1.000 ns/tick)
+boundaries x calibration cost: CUDA 1052 x 1.024 us = 1.077 ms; Vulkan 1052 x 0.960 us = 1.010 ms
+instrumented call wall time vs production min of the SAME process: CUDA 51.51 vs 38.63 ms, Vulkan 49.20 vs 46.62 ms
+boundaries that end a command buffer (Vulkan only, flag 16): 9; CUDA has no equivalent notion
+
+### family table (device time; ms and share of that backend's device total)
+
+| family | boundaries C/V | CUDA ms | CUDA % | Vulkan ms | Vulkan % | Δ ms (V−C) | Δ corrected ms | % of production gap |
+|---|---|---|---|---|---|---|---|---|
+| im2col | 74/74 | 9.393 | 24.06% | 7.699 | 16.15% | -1.694 | -1.740 | -20.27% |
+| conv-GEMM (mul_mat fed by im2col) | 74/74 | 8.115 | 20.78% | 10.608 | 22.25% | +2.492 | +2.447 | 28.51% |
+| conv ops (CONV_2D / CONV_TRANSPOSE_2D) | 12/12 | 1.090 | 2.79% | 1.839 | 3.86% | +0.750 | +0.742 | 8.65% |
+| linears (mul_mat) | 147/147 | 8.214 | 21.04% | 13.180 | 27.65% | +4.967 | +4.876 | 56.81% |
+| ADD | 368/368 | 4.269 | 10.93% | 5.377 | 11.28% | +1.108 | +0.881 | 10.26% |
+| UNARY | 56/56 | 0.629 | 1.61% | 0.860 | 1.80% | +0.231 | +0.196 | 2.29% |
+| concat | 2/2 | 0.015 | 0.04% | 0.015 | 0.03% | +0.000 | -0.001 | -0.01% |
+| cont | 87/87 | 1.067 | 2.73% | 0.549 | 1.15% | -0.518 | -0.572 | -6.66% |
+| FLASH_ATTN_EXT | 24/24 | 1.988 | 5.09% | 4.294 | 9.01% | +2.306 | +2.291 | 26.70% |
+| NORM | 52/52 | 0.716 | 1.83% | 0.502 | 1.05% | -0.214 | -0.246 | -2.86% |
+| MUL | 100/100 | 0.950 | 2.43% | 0.759 | 1.59% | -0.192 | -0.253 | -2.95% |
+| PAD | 46/46 | 1.974 | 5.06% | 1.367 | 2.87% | -0.607 | -0.636 | -7.41% |
+| UPSCALE | 7/7 | 0.615 | 1.58% | 0.605 | 1.27% | -0.010 | -0.015 | -0.17% |
+| SUB/DIV/other binary | 2/2 | 0.008 | 0.02% | 0.013 | 0.03% | +0.005 | +0.004 | 0.05% |
+| other ops | 1/1 | 0.002 | 0.01% | 0.004 | 0.01% | +0.002 | +0.001 | 0.02% |
+| **conv family rollup** (im2col + conv-GEMM + conv ops) | 160/160 | 18.598 | 47.63% | 20.146 | 42.26% | +1.548 | +1.449 | 16.89% |
+| **TOTAL (sum of the boundaries)** | 1052/1052 | 39.045 | 100% | 47.671 | 100% | +8.626 | +7.976 | 92.93% |
+
+Δ corrected = Δ - (Vulkan per-boundary cost - CUDA per-boundary cost) x boundaries: the two backends pay a DIFFERENT price per boundary, and that difference is spread over the families in proportion to their boundary count, so it has to come out before the column can be read as a production quantity. The corrected TOTAL is the device-work gap.
+
+### residual (stated, never folded into a family)
+production gap +8.58 ms vs RAW device-side family gap +8.63 ms -> UNATTRIBUTED -0.04 ms (-0.5% of the production gap)
+production gap +8.58 ms vs CORRECTED device-work gap +7.98 ms -> host-side residual +0.61 ms (7.1% of the production gap) = CUDA host -0.640 ms vs Vulkan host -0.033 ms
+That host-side number is what the device timestamps cannot see: CUDA graph launch + synchronize, Vulkan command-buffer recording + submit + fence wait, and the CPU side of ggml_backend_graph_compute. It is measured as a difference of two device-side quantities, not decomposed further.
+
+### what is still NOT closed
+* the host-side number above is a DIFFERENCE (production wall minus device
+  work); it is not split between CUDA graph launch / synchronize, Vulkan
+  command-buffer recording / submit / fence wait and the CPU side of
+  ggml_backend_graph_compute — that needs a host-side timeline, which this
+  patch deliberately does not add;
+* the two backends' timestamp semantics are NOT identical: CUDA's
+  %globaltimer resolves at 1024 ns here, Vulkan's query
+  pool at 32 ns, and the in-situ per-boundary cost
+  differs (0.551 us vs 1.170 us). The intervals telescope, so
+  each BACKEND'S TOTAL is exact, but a single boundary's value carries that
+  backend's quantum;
+* CUDA instrumented calls re-capture the CUDA graph (the marker kernels
+  must be inside it), so the instrumented call pays a one-off capture +
+  instantiate on the host; the device timeline is unaffected, but the
+  instrumented call's WALL time is not a production number;
+* a CUDA event recorded during stream capture CANNOT be timed on this driver
+  (cudaEventQuery / cudaEventElapsedTime both return cudaErrorInvalidValue),
+  which is why the CUDA side uses a marker kernel instead — see RESULTS.md
+  §22.14 for the isolated reproducer.
+
+## moge2 — DEVICE-SIDE per-node GPU attribution, CUDA vs Vulkan (f16, 518x518, S=1)
+
+clock-gated records: cuda 9, vulkan 9; steady calls per process 17 of 40 (first 2 dropped, plus the instrumented call in the ts arm)
+graph nodes: cuda 1896, vulkan 1896; boundaries: cuda 973, vulkan 973; nodes swallowed by fusion: cuda 0, vulkan 0; nodes with NO boundary (view/no-op/non-compute): cuda 923, vulkan 923
+cuda clock gate per record: r1/ctrl: busy median 2730 MHz over 10/10 samples, util median 37%, r2/ctrl: busy median 2730 MHz over 10/10 samples, util median 74%, r3/ctrl: busy median 2730 MHz over 6/10 samples, util median 87%, r1/ts: busy median 2730 MHz over 6/10 samples, util median 72%, r2/ts: busy median 2730 MHz over 10/10 samples, util median 76%, r3/ts: busy median 2730 MHz over 11/11 samples, util median 73%, r1/tss: busy median 2730 MHz over 6/10 samples, util median 72%, r2/tss: busy median 2730 MHz over 6/10 samples, util median 77%, r3/tss: busy median 2730 MHz over 7/11 samples, util median 78%
+vulkan clock gate per record: r1/ctrl: busy median 2730 MHz over 10/10 samples, util median 77%, r2/ctrl: busy median 2730 MHz over 10/10 samples, util median 85%, r3/ctrl: busy median 2730 MHz over 11/11 samples, util median 89%, r1/ts: busy median 2730 MHz over 10/10 samples, util median 87%, r2/ts: busy median 2730 MHz over 11/11 samples, util median 87%, r3/ts: busy median 2730 MHz over 7/11 samples, util median 88%, r1/tss: busy median 2730 MHz over 6/10 samples, util median 87%, r2/tss: busy median 2730 MHz over 6/10 samples, util median 87%, r3/tss: busy median 2730 MHz over 7/11 samples, util median 88%
+
+### production reference (whole-graph ggml_backend_graph_compute, min-of-N)
+CUDA 30.62 ms | Vulkan 40.21 ms | Vulkan/CUDA 1.3132x | gap +9.59 ms
+env control arm (same binary, MAPGGML_GPU_TS set vs unset): CUDA ctrl 33.24 / ts 30.62 ms (-7.89%), Vulkan ctrl 40.21 / ts 40.50 ms (+0.74%)
+
+### device-side totals (sum of the per-boundary intervals, min over the instrumented calls)
+CUDA 31.20 ms | Vulkan 41.54 ms | Vulkan/CUDA 1.3313x | device gap +10.34 ms
+instrumented calls per process: cuda 21, vulkan 21 (every call from 20 on); device-total spread inside the chosen process: cuda 31.202-32.570 ms, vulkan 41.538-42.797 ms
+device total vs production wall of the SAME process: CUDA 31.20 vs 30.62 ms (+1.90%), Vulkan 41.54 vs 40.50 ms (+2.55%)
+
+### instrumentation cost (measured, not assumed)
+per-boundary cost, LOWER bound (calibration pair = two back-to-back boundaries with no work between them): CUDA 0.000 us, Vulkan 0.832 us
+per-boundary cost, IN SITU (same session, same graph, same binary, stride=1 vs stride=1000000 — the sparse run keeps only the first node boundary and the closing one, so its total is still exact): CUDA 1.167 us (973 -> 1 boundaries, 31.202 -> 30.068 ms), Vulkan 1.335 us (973 -> 1 boundaries, 41.538 -> 40.241 ms)
+instrumentation total: CUDA 1.136 ms, Vulkan 1.299 ms
+device work with the instrumentation removed: CUDA 30.067 ms, Vulkan 40.239 ms (gap +10.173 ms)
+host-side overhead the device timeline cannot see (production wall - device work): CUDA +0.553 ms, Vulkan -0.032 ms (gap -0.584 ms)
+device-timer resolution measured as the GCD of all intervals: CUDA 1024.0 ns, Vulkan 32.0 ns (Vulkan ts_period 1.000 ns/tick)
+boundaries x calibration cost: CUDA 973 x 0.000 us = 0.000 ms; Vulkan 973 x 0.832 us = 0.810 ms
+instrumented call wall time vs production min of the SAME process: CUDA 47.53 vs 30.62 ms, Vulkan 43.30 vs 40.50 ms
+boundaries that end a command buffer (Vulkan only, flag 16): 9; CUDA has no equivalent notion
+
+### family table (device time; ms and share of that backend's device total)
+
+| family | boundaries C/V | CUDA ms | CUDA % | Vulkan ms | Vulkan % | Δ ms (V−C) | Δ corrected ms | % of production gap |
+|---|---|---|---|---|---|---|---|---|
+| im2col | 58/58 | 6.616 | 21.20% | 6.098 | 14.68% | -0.518 | -0.528 | -5.51% |
+| conv-GEMM (mul_mat fed by im2col) | 58/58 | 5.465 | 17.52% | 7.385 | 17.78% | +1.920 | +1.910 | 19.92% |
+| conv ops (CONV_2D / CONV_TRANSPOSE_2D) | 9/9 | 0.580 | 1.86% | 2.120 | 5.10% | +1.541 | +1.539 | 16.05% |
+| linears (mul_mat) | 147/147 | 7.578 | 24.29% | 12.239 | 29.46% | +4.661 | +4.636 | 48.35% |
+| ADD | 342/342 | 4.072 | 13.05% | 4.591 | 11.05% | +0.519 | +0.461 | 4.81% |
+| UNARY | 50/50 | 0.570 | 1.83% | 0.782 | 1.88% | +0.212 | +0.203 | 2.12% |
+| concat | 2/2 | 0.014 | 0.05% | 0.015 | 0.04% | +0.001 | +0.001 | 0.01% |
+| cont | 87/87 | 1.074 | 3.44% | 0.557 | 1.34% | -0.518 | -0.532 | -5.55% |
+| FLASH_ATTN_EXT | 24/24 | 1.987 | 6.37% | 4.966 | 11.96% | +2.980 | +2.976 | 31.04% |
+| NORM | 52/52 | 0.719 | 2.30% | 0.503 | 1.21% | -0.216 | -0.225 | -2.34% |
+| MUL | 100/100 | 0.521 | 1.67% | 0.758 | 1.82% | +0.237 | +0.220 | 2.29% |
+| PAD | 36/36 | 1.529 | 4.90% | 1.053 | 2.53% | -0.476 | -0.482 | -5.03% |
+| UPSCALE | 5/5 | 0.466 | 1.49% | 0.455 | 1.09% | -0.011 | -0.012 | -0.13% |
+| SUB/DIV/other binary | 2/2 | 0.009 | 0.03% | 0.012 | 0.03% | +0.003 | +0.003 | 0.03% |
+| other ops | 1/1 | 0.002 | 0.01% | 0.004 | 0.01% | +0.002 | +0.002 | 0.02% |
+| **conv family rollup** (im2col + conv-GEMM + conv ops) | 125/125 | 12.661 | 40.58% | 15.604 | 37.56% | +2.943 | +2.922 | 30.47% |
+| **TOTAL (sum of the boundaries)** | 973/973 | 31.202 | 100% | 41.538 | 100% | +10.336 | +10.173 | 106.09% |
+
+Δ corrected = Δ - (Vulkan per-boundary cost - CUDA per-boundary cost) x boundaries: the two backends pay a DIFFERENT price per boundary, and that difference is spread over the families in proportion to their boundary count, so it has to come out before the column can be read as a production quantity. The corrected TOTAL is the device-work gap.
+
+### residual (stated, never folded into a family)
+production gap +9.59 ms vs RAW device-side family gap +10.34 ms -> UNATTRIBUTED -0.75 ms (-7.8% of the production gap)
+production gap +9.59 ms vs CORRECTED device-work gap +10.17 ms -> host-side residual -0.58 ms (-6.1% of the production gap) = CUDA host +0.553 ms vs Vulkan host -0.032 ms
+That host-side number is what the device timestamps cannot see: CUDA graph launch + synchronize, Vulkan command-buffer recording + submit + fence wait, and the CPU side of ggml_backend_graph_compute. It is measured as a difference of two device-side quantities, not decomposed further.
+
+### what is still NOT closed
+* the host-side number above is a DIFFERENCE (production wall minus device
+  work); it is not split between CUDA graph launch / synchronize, Vulkan
+  command-buffer recording / submit / fence wait and the CPU side of
+  ggml_backend_graph_compute — that needs a host-side timeline, which this
+  patch deliberately does not add;
+* the two backends' timestamp semantics are NOT identical: CUDA's
+  %globaltimer resolves at 1024 ns here, Vulkan's query
+  pool at 32 ns, and the in-situ per-boundary cost
+  differs (1.167 us vs 1.335 us). The intervals telescope, so
+  each BACKEND'S TOTAL is exact, but a single boundary's value carries that
+  backend's quantum;
+* CUDA instrumented calls re-capture the CUDA graph (the marker kernels
+  must be inside it), so the instrumented call pays a one-off capture +
+  instantiate on the host; the device timeline is unaffected, but the
+  instrumented call's WALL time is not a production number;
+* a CUDA event recorded during stream capture CANNOT be timed on this driver
+  (cudaEventQuery / cudaEventElapsedTime both return cudaErrorInvalidValue),
+  which is why the CUDA side uses a marker kernel instead — see RESULTS.md
+  §22.14 for the isolated reproducer.
+

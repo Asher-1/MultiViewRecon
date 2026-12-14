@@ -1,0 +1,57 @@
+diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
+index 25f5241..82bf195 100644
+--- a/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -6567,6 +6567,52 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
+     ggml_type y_kernel_type = ggml_vk_mul_mat_b_type(ctx, src0->type, src1, f16_type,
+                                         (ggml_prec)dst->op_params[0], false, can_quantize_y, prefer_f16_b);
+ 
++    // mapggml patch 0021: pre-convert B to F16 when the grid re-reads it many
++    // times.
++    //
++    // WHY: upstream only prefers an F16 B kernel when src0 is QUANTIZED
++    // (`prefer_f16_b` above). With an F16 src0 and an F32 src1 the B tensor
++    // stays F32, and EVERY workgroup of the grid converts it to F16 inside the
++    // shader — the coopmat operands have to be F16 anyway, so the conversion
++    // is pure overhead that is repeated ceil(m/BM) times. Converting B once up
++    // front costs a single tiny dispatch and halves that traffic.
++    //
++    // Measured in situ (patch-0016 device timestamps, moge2 f16 518x518 S=1,
++    // 5 interleaved rounds, min over rounds and calls, MAPGGML_VK_MM_BTYPE=1
++    // as the probe arm):
++    //   MUL_MAT dst={5476,256}  wg0=86     1031.2 ->  684.0 us  (-33.7 %)
++    //   MUL_MAT dst={21904,128} wg0=172     863.2 ->  673.8 us  (-21.9 %)
++    //   MUL_MAT dst={350464,32} wg0=10952  2484.2 -> 2424.8 us  (-2.4 %)
++    // while shapes whose B is re-read only a few times do not benefit:
++    //   MUL_MAT dst={1024,1370} wg0=16     median 6100.6 -> 6157.4 us
++    //   MUL_MAT dst={4096,1370} wg0=32     2763.8 -> 2631.7 us (-4.8 %, noise)
++    // and CONV_TRANSPOSE_2D {74,74,256} — a shape no MUL_MAT knob can touch —
++    // stayed at 889.9-897.0 us in every arm and every round.
++    //
++    // The rule therefore fires only when B is re-read at least 64 times AND the
++    // saved traffic is at least 32 MiB, which is what it takes to amortize the
++    // extra conversion dispatch. MAPGGML_NO_MM_B_F16 is the same-binary control
++    // arm: set (even empty) restores the upstream choice.
++    {
++        static const bool b_f16_enabled = getenv("MAPGGML_NO_MM_B_F16") == nullptr;
++        if (b_f16_enabled && is_coopmat && src0->type == GGML_TYPE_F16 &&
++            src1->type == GGML_TYPE_F32 && y_kernel_type == GGML_TYPE_F32) {
++            const ggml_prec prec = (ggml_prec)dst->op_params[0];
++            const std::vector<vk_matmul_pipeline_pair> * f32_map =
++                ggml_vk_get_mul_mat_mat_pipeline_map(ctx, src0->type, GGML_TYPE_F32, prec);
++            if (f32_map != nullptr && !f32_map->empty() &&
++                ggml_vk_get_mul_mat_mat_pipeline_map(ctx, src0->type, f16_type, prec) != nullptr) {
++                const uint32_t idx = ggml_vk_matmul_tile_index(ctx, *f32_map, ne01, ne11, false);
++                const uint32_t bm  = (*f32_map)[idx].unaligned->wg_denoms[0];
++                const uint32_t wg0 = CEIL_DIV(ne01, bm);
++                const uint64_t saved_bytes = (uint64_t)wg0 * ne00 * ne11 * 2;
++                if (wg0 >= 64 && saved_bytes >= (32ull << 20)) {
++                    y_kernel_type = f16_type;
++                }
++            }
++        }
++    }
++
+     // mapggml patch 0017 probe: force the B (activation) kernel type. The
+     // guard mirrors ggml_vk_mul_mat_b_type's own availability test, so a
+     // forced type that has no pipeline for this A type falls back to the

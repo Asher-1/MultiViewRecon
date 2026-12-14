@@ -1,0 +1,24 @@
+nohup: 忽略输入
+[14:54:08] session start  model=moge2 rounds=3 calls=40 instrumented_from=20
+[14:54:08] gates: busy clk median >= 2500 MHz AND co-tenant SM% <= 5 AND 0 foreign compute AND host busy cores <= 12
+[15:05:02]   [idle] moge2 r1 new: GPU quiet after 654s
+[15:05:06]   moge2 r1 new (vulkan) attempt1 rc=0 busy-clk=2745 co-tenant med=3.5 (2.0/5.0) compute=0 host=2.42 cores ok=1/1/1 valid=1
+[15:13:22]   [idle] moge2 r1 cu_ref: GPU quiet after 496s
+[15:13:26]   moge2 r1 cu_ref (cuda) attempt1 rc=0 busy-clk=2730 co-tenant med=1.5 (0.0/3.0) compute=0 host=2.17 cores ok=1/1/1 valid=1
+[15:15:30]   [idle] moge2 r1 off: GPU quiet after 124s
+[15:15:33]   moge2 r1 off (vulkan) attempt1 rc=0 busy-clk=2730 co-tenant med=9.0 (6.0/12.0) compute=0 host=2.12 cores ok=1/0/1 valid=0
+[15:30:47]   [idle] moge2 r1 off retry: GPU NEVER quiet within 900s -> arm SKIPPED
+[15:45:49]   [idle] moge2 r2 cu_ref: GPU NEVER quiet within 900s -> arm SKIPPED
+[16:00:54]   [idle] moge2 r2 off: GPU NEVER quiet within 900s -> arm SKIPPED
+[16:15:59]   [idle] moge2 r2 new: GPU NEVER quiet within 900s -> arm SKIPPED
+[16:31:02]   [idle] moge2 r3 off: GPU NEVER quiet within 900s -> arm SKIPPED
+[16:46:04]   [idle] moge2 r3 new: GPU NEVER quiet within 900s -> arm SKIPPED
+[16:53:24]   [idle] moge2 r3 cu_ref: GPU quiet after 440s
+[16:53:27]   moge2 r3 cu_ref (cuda) attempt1 rc=0 busy-clk=2730 co-tenant med=14.0 (2.0/26.0) compute=0 host=2.42 cores ok=1/0/1 valid=0
+[16:56:42]   [idle] moge2 r3 cu_ref retry: GPU quiet after 195s
+[16:56:46]   moge2 r3 cu_ref (cuda) attempt2 rc=0 busy-clk=2745 co-tenant med=11.5 (9.0/14.0) compute=0 host=2.15 cores ok=1/0/1 valid=0
+[16:57:09]   [idle] moge2 r3 cu_ref retry: GPU quiet after 23s
+[16:57:13]   moge2 r3 cu_ref (cuda) attempt3 rc=0 busy-clk=2730 co-tenant med=12.5 (3.0/22.0) compute=0 host=2.00 cores ok=1/0/1 valid=0
+[16:57:13]   !! moge2 r3 cu_ref never produced a valid attempt
+[16:57:13] session end
+raw: /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/vk_mmv_rows_2026-12-14/raw_quiet2

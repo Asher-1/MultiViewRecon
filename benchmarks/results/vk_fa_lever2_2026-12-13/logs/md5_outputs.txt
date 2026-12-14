@@ -1,0 +1,45 @@
+# md5 of the moge2 outputs of the QUIET lever-2 session
+# valid arm-rounds from raw/arms.tsv: [('cu_ref', '1'), ('cu_ref', '2'), ('cu_ref', '3'), ('f16kv_off', '1'), ('f16kv_off', '2'), ('f16kv_off', '3'), ('f16kv_on', '1'), ('f16kv_on', '2'), ('f16kv_on', '3'), ('f16kv_on_split', '1'), ('f16kv_on_split', '2'), ('f16kv_on_split', '3')]
+
+## per arm-round
+arm_round          depth         local_points  mask          scale         intrinsics  
+cu_ref_r1          453649cab8c10099288b47e0931be4b2  eb5f7b18b914dd3cbcc53a9bf46fdb28  6b7c2de0439d7e51efc94b802feae562  f351dac71fa2c40b1926f746052d0089  b6f38e58b50e9f175cd71e1792052849
+cu_ref_r2          453649cab8c10099288b47e0931be4b2  eb5f7b18b914dd3cbcc53a9bf46fdb28  6b7c2de0439d7e51efc94b802feae562  f351dac71fa2c40b1926f746052d0089  b6f38e58b50e9f175cd71e1792052849
+cu_ref_r3          453649cab8c10099288b47e0931be4b2  eb5f7b18b914dd3cbcc53a9bf46fdb28  6b7c2de0439d7e51efc94b802feae562  f351dac71fa2c40b1926f746052d0089  b6f38e58b50e9f175cd71e1792052849
+f16kv_off_r1       b7f65d9794b1beabb80c450362520ae9  3c160e18f5ca637dc5bc6c11de7a40b6  e2a03e2e3726444f6ec212e5ce6fd736  b4cfcd922c536c97f32ceb9cfad19f3c  a65aa417a511bf3a8e7b8a46b0a21589
+f16kv_off_r2       b7f65d9794b1beabb80c450362520ae9  3c160e18f5ca637dc5bc6c11de7a40b6  e2a03e2e3726444f6ec212e5ce6fd736  b4cfcd922c536c97f32ceb9cfad19f3c  a65aa417a511bf3a8e7b8a46b0a21589
+f16kv_off_r3       b7f65d9794b1beabb80c450362520ae9  3c160e18f5ca637dc5bc6c11de7a40b6  e2a03e2e3726444f6ec212e5ce6fd736  b4cfcd922c536c97f32ceb9cfad19f3c  a65aa417a511bf3a8e7b8a46b0a21589
+f16kv_on_r1        b7f65d9794b1beabb80c450362520ae9  3c160e18f5ca637dc5bc6c11de7a40b6  e2a03e2e3726444f6ec212e5ce6fd736  b4cfcd922c536c97f32ceb9cfad19f3c  a65aa417a511bf3a8e7b8a46b0a21589
+f16kv_on_r2        b7f65d9794b1beabb80c450362520ae9  3c160e18f5ca637dc5bc6c11de7a40b6  e2a03e2e3726444f6ec212e5ce6fd736  b4cfcd922c536c97f32ceb9cfad19f3c  a65aa417a511bf3a8e7b8a46b0a21589
+f16kv_on_r3        b7f65d9794b1beabb80c450362520ae9  3c160e18f5ca637dc5bc6c11de7a40b6  e2a03e2e3726444f6ec212e5ce6fd736  b4cfcd922c536c97f32ceb9cfad19f3c  a65aa417a511bf3a8e7b8a46b0a21589
+f16kv_on_split_r1  b7f65d9794b1beabb80c450362520ae9  3c160e18f5ca637dc5bc6c11de7a40b6  e2a03e2e3726444f6ec212e5ce6fd736  b4cfcd922c536c97f32ceb9cfad19f3c  a65aa417a511bf3a8e7b8a46b0a21589
+f16kv_on_split_r2  b7f65d9794b1beabb80c450362520ae9  3c160e18f5ca637dc5bc6c11de7a40b6  e2a03e2e3726444f6ec212e5ce6fd736  b4cfcd922c536c97f32ceb9cfad19f3c  a65aa417a511bf3a8e7b8a46b0a21589
+f16kv_on_split_r3  b7f65d9794b1beabb80c450362520ae9  3c160e18f5ca637dc5bc6c11de7a40b6  e2a03e2e3726444f6ec212e5ce6fd736  b4cfcd922c536c97f32ceb9cfad19f3c  a65aa417a511bf3a8e7b8a46b0a21589
+
+## cross-arm agreement (only arms with the SAME hash on every family)
+   3 arm-round(s): cu_ref_r1, cu_ref_r2, cu_ref_r3
+      depth         453649cab8c10099288b47e0931be4b2
+      local_points  eb5f7b18b914dd3cbcc53a9bf46fdb28
+      mask          6b7c2de0439d7e51efc94b802feae562
+      scale         f351dac71fa2c40b1926f746052d0089
+      intrinsics    b6f38e58b50e9f175cd71e1792052849
+   9 arm-round(s): f16kv_off_r1, f16kv_off_r2, f16kv_off_r3, f16kv_on_r1, f16kv_on_r2, f16kv_on_r3, f16kv_on_split_r1, f16kv_on_split_r2, f16kv_on_split_r3
+      depth         b7f65d9794b1beabb80c450362520ae9
+      local_points  3c160e18f5ca637dc5bc6c11de7a40b6
+      mask          e2a03e2e3726444f6ec212e5ce6fd736
+      scale         b4cfcd922c536c97f32ceb9cfad19f3c
+      intrinsics    a65aa417a511bf3a8e7b8a46b0a21589
+
+## gate-rejected attempts present in raw/ (NOT used): 12 files
+  moge2_cu_ref_r2.attempt1.invalid
+  moge2_cu_ref_r2.attempt1.invalid.ts
+  moge2_cu_ref_r3.attempt1.invalid
+  moge2_cu_ref_r3.attempt1.invalid.ts
+  moge2_f16kv_off_r3.attempt1.invalid
+  moge2_f16kv_off_r3.attempt1.invalid.ts
+  moge2_f16kv_on_r2.attempt1.invalid
+  moge2_f16kv_on_r2.attempt1.invalid.ts
+  moge2_f16kv_on_split_r2.attempt1.invalid
+  moge2_f16kv_on_split_r2.attempt1.invalid.ts
+  moge2_f16kv_on_split_r2.attempt2.invalid
+  moge2_f16kv_on_split_r2.attempt2.invalid.ts

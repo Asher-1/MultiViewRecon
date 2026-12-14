@@ -1,0 +1,65 @@
+nohup: 忽略输入
+[14:47:34] CONTAMINATED screen start  model=moge2 rounds=20 calls=40 instrumented_from=20
+[14:47:34] gates are RECORDED ONLY (not enforced); every row with valid=0 is contaminated
+[14:47:37]   r1 new (vulkan) rc=0 busy-clk=2730 co-tenant med=15.0 (15.0/15.0) compute=1 host=3.39 ok=1/0/1 valid=0 prod_min=33.730ms
+[14:47:40]   r1 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=14.5 (5.0/24.0) compute=1 host=4.10 ok=1/0/1 valid=0 prod_min=31.180ms
+[14:47:44]   r1 off (vulkan) rc=0 busy-clk=2730 co-tenant med=10.0 (0.0/20.0) compute=1 host=3.41 ok=1/0/1 valid=0 prod_min=33.720ms
+[14:47:47]   r2 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=16.0 (13.0/19.0) compute=1 host=3.98 ok=1/0/1 valid=0 prod_min=31.370ms
+[14:47:50]   r2 off (vulkan) rc=0 busy-clk=2730 co-tenant med=8.5 (2.0/15.0) compute=1 host=4.86 ok=1/0/1 valid=0 prod_min=33.740ms
+[14:47:54]   r2 new (vulkan) rc=0 busy-clk=2730 co-tenant med=15.0 (12.0/18.0) compute=1 host=3.59 ok=1/0/1 valid=0 prod_min=33.850ms
+[14:47:57]   r3 off (vulkan) rc=0 busy-clk=2738 co-tenant med=17.5 (17.0/18.0) compute=1 host=3.64 ok=1/0/1 valid=0 prod_min=34.030ms
+[14:48:00]   r3 new (vulkan) rc=0 busy-clk=2745 co-tenant med=6.5 (0.0/13.0) compute=1 host=3.47 ok=1/0/1 valid=0 prod_min=33.980ms
+[14:48:03]   r3 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=31.5 (17.0/46.0) compute=1 host=4.88 ok=1/0/1 valid=0 prod_min=32.490ms
+[14:48:07]   r4 new (vulkan) rc=0 busy-clk=2730 co-tenant med=18.5 (17.0/20.0) compute=1 host=4.42 ok=1/0/1 valid=0 prod_min=33.960ms
+[14:48:10]   r4 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=38.0 (21.0/55.0) compute=1 host=3.53 ok=1/0/1 valid=0 prod_min=32.270ms
+[14:48:13]   r4 off (vulkan) rc=0 busy-clk=2730 co-tenant med=6.5 (0.0/13.0) compute=1 host=3.80 ok=1/0/1 valid=0 prod_min=34.020ms
+[14:48:17]   r5 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=10.5 (5.0/16.0) compute=1 host=3.19 ok=1/0/1 valid=0 prod_min=31.980ms
+[14:48:21]   r5 off (vulkan) rc=0 busy-clk=2730 co-tenant med=9.0 (5.0/13.0) compute=1 host=3.65 ok=1/0/1 valid=0 prod_min=34.020ms
+[14:48:24]   r5 new (vulkan) rc=0 busy-clk=2730 co-tenant med=22.5 (14.0/31.0) compute=1 host=3.60 ok=1/0/1 valid=0 prod_min=34.070ms
+[14:48:27]   r6 off (vulkan) rc=0 busy-clk=2730 co-tenant med=16.5 (16.0/17.0) compute=1 host=3.33 ok=1/0/1 valid=0 prod_min=33.700ms
+[14:48:31]   r6 new (vulkan) rc=0 busy-clk=2730 co-tenant med=21.0 (19.0/23.0) compute=1 host=3.68 ok=1/0/1 valid=0 prod_min=33.700ms
+[14:48:34]   r6 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=12.5 (0.0/25.0) compute=1 host=3.48 ok=1/0/1 valid=0 prod_min=33.460ms
+[14:48:37]   r7 new (vulkan) rc=0 busy-clk=2730 co-tenant med=12.0 (12.0/12.0) compute=1 host=3.88 ok=1/0/1 valid=0 prod_min=33.720ms
+[14:48:40]   r7 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=38.5 (18.0/59.0) compute=1 host=3.33 ok=1/0/1 valid=0 prod_min=31.490ms
+[14:48:44]   r7 off (vulkan) rc=0 busy-clk=2730 co-tenant med=23.0 (20.0/26.0) compute=1 host=3.36 ok=1/0/1 valid=0 prod_min=34.190ms
+[14:48:47]   r8 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=22.0 (18.0/26.0) compute=1 host=3.42 ok=1/0/1 valid=0 prod_min=31.240ms
+[14:48:50]   r8 off (vulkan) rc=0 busy-clk=2730 co-tenant med=37.0 (25.0/49.0) compute=1 host=3.36 ok=1/0/1 valid=0 prod_min=33.720ms
+[14:48:53]   r8 new (vulkan) rc=0 busy-clk=2730 co-tenant med=21.0 (14.0/28.0) compute=1 host=3.29 ok=1/0/1 valid=0 prod_min=33.840ms
+[14:48:57]   r9 off (vulkan) rc=0 busy-clk=2730 co-tenant med=24.0 (17.0/31.0) compute=1 host=3.38 ok=1/0/1 valid=0 prod_min=33.830ms
+[14:49:00]   r9 new (vulkan) rc=0 busy-clk=2730 co-tenant med=6.0 (0.0/12.0) compute=1 host=3.62 ok=1/0/1 valid=0 prod_min=34.270ms
+[14:49:03]   r9 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=18.0 (17.0/19.0) compute=1 host=3.89 ok=1/0/1 valid=0 prod_min=32.150ms
+[14:49:06]   r10 new (vulkan) rc=0 busy-clk=2730 co-tenant med=19.0 (14.0/24.0) compute=1 host=3.29 ok=1/0/1 valid=0 prod_min=33.860ms
+[14:49:11]   r10 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=10.5 (0.0/21.0) compute=1 host=2.91 ok=1/0/1 valid=0 prod_min=32.930ms
+[14:49:14]   r10 off (vulkan) rc=0 busy-clk=2730 co-tenant med=27.0 (26.0/28.0) compute=1 host=3.64 ok=1/0/1 valid=0 prod_min=33.750ms
+[14:49:17]   r11 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=14.5 (10.0/19.0) compute=1 host=4.33 ok=1/0/1 valid=0 prod_min=32.720ms
+[14:49:21]   r11 off (vulkan) rc=0 busy-clk=2730 co-tenant med=20.0 (15.0/25.0) compute=1 host=4.64 ok=1/0/1 valid=0 prod_min=34.120ms
+[14:49:24]   r11 new (vulkan) rc=0 busy-clk=2730 co-tenant med=15.0 (14.0/16.0) compute=1 host=4.07 ok=1/0/1 valid=0 prod_min=33.830ms
+[14:49:27]   r12 off (vulkan) rc=0 busy-clk=2730 co-tenant med=19.0 (19.0/19.0) compute=1 host=4.47 ok=1/0/1 valid=0 prod_min=33.760ms
+[14:49:30]   r12 new (vulkan) rc=0 busy-clk=2730 co-tenant med=16.5 (16.0/17.0) compute=1 host=4.77 ok=1/0/1 valid=0 prod_min=33.750ms
+[14:49:34]   r12 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=9.0 (2.0/16.0) compute=1 host=4.60 ok=1/0/1 valid=0 prod_min=31.550ms
+[14:49:37]   r13 new (vulkan) rc=0 busy-clk=2730 co-tenant med=6.0 (0.0/12.0) compute=1 host=4.28 ok=1/0/1 valid=0 prod_min=34.070ms
+[14:49:41]   r13 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=24.0 (18.0/30.0) compute=1 host=4.71 ok=1/0/1 valid=0 prod_min=33.470ms
+[14:49:44]   r13 off (vulkan) rc=0 busy-clk=2730 co-tenant med=14.5 (13.0/16.0) compute=1 host=4.69 ok=1/0/1 valid=0 prod_min=34.090ms
+[14:49:48]   r14 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=27.5 (23.0/32.0) compute=1 host=4.35 ok=1/0/1 valid=0 prod_min=33.000ms
+[14:49:51]   r14 off (vulkan) rc=0 busy-clk=2730 co-tenant med=6.5 (0.0/13.0) compute=1 host=3.57 ok=1/0/1 valid=0 prod_min=33.930ms
+[14:49:54]   r14 new (vulkan) rc=0 busy-clk=2730 co-tenant med=7.0 (2.0/12.0) compute=1 host=3.43 ok=1/0/1 valid=0 prod_min=33.980ms
+[14:49:57]   r15 off (vulkan) rc=0 busy-clk=2730 co-tenant med=17.0 (9.0/25.0) compute=1 host=3.31 ok=1/0/1 valid=0 prod_min=33.710ms
+[14:50:01]   r15 new (vulkan) rc=0 busy-clk=2730 co-tenant med=9.5 (0.0/19.0) compute=1 host=3.58 ok=1/0/1 valid=0 prod_min=33.670ms
+[14:50:05]   r15 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=6.0 (0.0/12.0) compute=1 host=3.11 ok=1/0/1 valid=0 prod_min=33.170ms
+[14:50:08]   r16 new (vulkan) rc=0 busy-clk=2730 co-tenant med=12.0 (6.0/18.0) compute=1 host=3.43 ok=1/0/1 valid=0 prod_min=33.730ms
+[14:50:12]   r16 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=26.5 (26.0/27.0) compute=1 host=3.37 ok=1/0/1 valid=0 prod_min=31.580ms
+[14:50:15]   r16 off (vulkan) rc=0 busy-clk=2715 co-tenant med=20.5 (12.0/29.0) compute=1 host=3.25 ok=1/0/1 valid=0 prod_min=33.680ms
+[14:50:19]   r17 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=17.5 (17.0/18.0) compute=1 host=3.35 ok=1/0/1 valid=0 prod_min=33.280ms
+[14:50:22]   r17 off (vulkan) rc=0 busy-clk=2730 co-tenant med=10.0 (6.0/14.0) compute=1 host=3.70 ok=1/0/1 valid=0 prod_min=34.100ms
+[14:50:26]   r17 new (vulkan) rc=0 busy-clk=2730 co-tenant med=12.0 (12.0/12.0) compute=1 host=3.46 ok=1/0/1 valid=0 prod_min=33.670ms
+[14:50:29]   r18 off (vulkan) rc=0 busy-clk=2730 co-tenant med=6.0 (0.0/12.0) compute=1 host=3.27 ok=1/0/1 valid=0 prod_min=33.790ms
+[14:50:32]   r18 new (vulkan) rc=0 busy-clk=2715 co-tenant med=15.0 (14.0/16.0) compute=1 host=4.25 ok=1/0/1 valid=0 prod_min=34.000ms
+[14:50:35]   r18 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=27.0 (16.0/38.0) compute=1 host=3.52 ok=1/0/1 valid=0 prod_min=33.240ms
+[14:50:39]   r19 new (vulkan) rc=0 busy-clk=2730 co-tenant med=18.0 (13.0/23.0) compute=1 host=3.38 ok=1/0/1 valid=0 prod_min=33.630ms
+[14:50:42]   r19 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=18.5 (12.0/25.0) compute=1 host=3.62 ok=1/0/1 valid=0 prod_min=31.740ms
+[14:50:45]   r19 off (vulkan) rc=0 busy-clk=2730 co-tenant med=14.0 (13.0/15.0) compute=1 host=3.92 ok=1/0/1 valid=0 prod_min=34.340ms
+[14:50:48]   r20 cu_ref (cuda) rc=0 busy-clk=2730 co-tenant med=20.0 (16.0/24.0) compute=1 host=3.47 ok=1/0/1 valid=0 prod_min=31.400ms
+[14:50:52]   r20 off (vulkan) rc=0 busy-clk=2730 co-tenant med=34.0 (32.0/36.0) compute=1 host=3.61 ok=1/0/1 valid=0 prod_min=34.290ms
+[14:50:55]   r20 new (vulkan) rc=0 busy-clk=2715 co-tenant med=17.5 (12.0/23.0) compute=1 host=3.41 ok=1/0/1 valid=0 prod_min=33.920ms
+[14:50:55] CONTAMINATED screen end
+raw: /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/vk_mmv_rows_2026-12-14/raw_minN

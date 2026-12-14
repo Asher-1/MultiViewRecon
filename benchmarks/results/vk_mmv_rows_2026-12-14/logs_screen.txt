@@ -1,0 +1,34 @@
+[12:37:32] CONTAMINATED screen start  model=moge2 rounds=5 calls=40 instrumented_from=20
+[12:37:32] gates are RECORDED ONLY (not enforced); every row with valid=0 is contaminated
+[12:37:38]   r1 rows1 (vulkan) rc=0 busy-clk=2715 co-tenant med=49.0 (38.0/79.0) compute=2 host=4.29 ok=1/0/1 valid=0 prod_min=105.940ms
+[12:37:42]   r1 rows4 (vulkan) rc=0 busy-clk=2715 co-tenant med=16.0 (13.0/19.0) compute=3 host=3.95 ok=1/0/1 valid=0 prod_min=33.730ms
+[12:37:48]   r1 rows8 (vulkan) rc=0 busy-clk=2678 co-tenant med=70.0 (27.0/86.0) compute=3 host=4.26 ok=1/0/1 valid=0 prod_min=40.820ms
+[12:37:54]   r1 rows16 (vulkan) rc=0 busy-clk=2685 co-tenant med=55.0 (44.0/98.0) compute=3 host=3.90 ok=1/0/1 valid=0 prod_min=101.380ms
+[12:38:00]   r1 cu_ref (cuda) rc=0 busy-clk=2715 co-tenant med=81.5 (13.0/99.0) compute=2 host=3.89 ok=1/0/1 valid=0 prod_min=33.380ms
+[12:38:07]   r1 base (vulkan) rc=0 busy-clk=2715 co-tenant med=84.0 (70.0/99.0) compute=2 host=4.03 ok=1/0/1 valid=0 prod_min=105.520ms
+[12:38:11]   r2 rows4 (vulkan) rc=0 busy-clk=2715 co-tenant med=43.0 (18.0/68.0) compute=3 host=3.80 ok=1/0/1 valid=0 prod_min=33.720ms
+[12:38:17]   r2 rows8 (vulkan) rc=0 busy-clk=2655 co-tenant med=69.0 (47.0/81.0) compute=3 host=3.91 ok=1/0/1 valid=0 prod_min=94.100ms
+[12:38:24]   r2 rows16 (vulkan) rc=0 busy-clk=2685 co-tenant med=82.0 (33.0/82.0) compute=3 host=2.91 ok=1/0/1 valid=0 prod_min=95.830ms
+[12:38:30]   r2 cu_ref (cuda) rc=0 busy-clk=2715 co-tenant med=77.0 (42.0/98.0) compute=3 host=2.87 ok=1/0/1 valid=0 prod_min=63.060ms
+[12:38:36]   r2 base (vulkan) rc=0 busy-clk=2685 co-tenant med=77.0 (66.0/98.0) compute=3 host=3.01 ok=1/0/1 valid=0 prod_min=102.430ms
+[12:38:43]   r2 rows1 (vulkan) rc=0 busy-clk=2715 co-tenant med=40.5 (15.0/67.0) compute=2 host=4.84 ok=1/0/1 valid=0 prod_min=34.370ms
+[12:38:47]   r3 rows8 (vulkan) rc=0 busy-clk=2715 co-tenant med=40.5 (17.0/64.0) compute=3 host=6.23 ok=1/0/1 valid=0 prod_min=33.820ms
+[12:38:53]   r3 rows16 (vulkan) rc=0 busy-clk=2685 co-tenant med=52.0 (44.0/83.0) compute=3 host=7.37 ok=1/0/1 valid=0 prod_min=94.530ms
+[12:39:00]   r3 cu_ref (cuda) rc=0 busy-clk=2700 co-tenant med=83.0 (49.0/98.0) compute=3 host=7.33 ok=1/0/1 valid=0 prod_min=62.020ms
+[12:39:05]   r3 base (vulkan) rc=0 busy-clk=2715 co-tenant med=56.0 (18.0/82.0) compute=2 host=7.29 ok=1/0/1 valid=0 prod_min=34.440ms
+[12:39:09]   r3 rows1 (vulkan) rc=0 busy-clk=2715 co-tenant med=40.0 (20.0/98.0) compute=3 host=7.74 ok=1/0/1 valid=0 prod_min=34.440ms
+[12:39:15]   r3 rows4 (vulkan) rc=0 busy-clk=2700 co-tenant med=66.0 (39.0/86.0) compute=3 host=7.06 ok=1/0/1 valid=0 prod_min=46.030ms
+[12:39:22]   r4 rows16 (vulkan) rc=0 busy-clk=2685 co-tenant med=79.0 (39.0/99.0) compute=3 host=7.43 ok=1/0/1 valid=0 prod_min=100.130ms
+[12:39:27]   r4 cu_ref (cuda) rc=0 busy-clk=2715 co-tenant med=46.5 (42.0/84.0) compute=2 host=8.22 ok=1/0/1 valid=0 prod_min=65.300ms
+[12:39:34]   r4 base (vulkan) rc=0 busy-clk=2715 co-tenant med=86.0 (55.0/99.0) compute=2 host=6.82 ok=1/0/1 valid=0 prod_min=104.690ms
+[12:39:41]   r4 rows1 (vulkan) rc=0 busy-clk=2715 co-tenant med=79.0 (39.0/99.0) compute=2 host=6.86 ok=1/0/1 valid=0 prod_min=105.670ms
+[12:39:47]   r4 rows4 (vulkan) rc=0 busy-clk=2715 co-tenant med=98.0 (49.0/99.0) compute=2 host=6.81 ok=1/0/1 valid=0 prod_min=105.740ms
+[12:39:54]   r4 rows8 (vulkan) rc=0 busy-clk=2715 co-tenant med=61.0 (61.0/99.0) compute=2 host=6.46 ok=1/0/1 valid=0 prod_min=106.310ms
+[12:39:58]   r5 cu_ref (cuda) rc=0 busy-clk=2715 co-tenant med=30.5 (28.0/33.0) compute=3 host=5.89 ok=1/0/1 valid=0 prod_min=30.960ms
+[12:40:04]   r5 base (vulkan) rc=0 busy-clk=2670 co-tenant med=49.0 (30.0/99.0) compute=3 host=10.60 ok=1/0/1 valid=0 prod_min=89.120ms
+[12:40:10]   r5 rows1 (vulkan) rc=0 busy-clk=2700 co-tenant med=86.0 (61.0/98.0) compute=3 host=7.20 ok=1/0/1 valid=0 prod_min=101.250ms
+[12:40:17]   r5 rows4 (vulkan) rc=0 busy-clk=2715 co-tenant med=66.0 (44.0/99.0) compute=3 host=6.11 ok=1/0/1 valid=0 prod_min=96.650ms
+[12:40:23]   r5 rows8 (vulkan) rc=0 busy-clk=2715 co-tenant med=66.0 (49.0/99.0) compute=3 host=6.08 ok=1/0/1 valid=0 prod_min=96.600ms
+[12:40:29]   r5 rows16 (vulkan) rc=0 busy-clk=2715 co-tenant med=84.0 (70.0/84.0) compute=3 host=6.44 ok=1/0/1 valid=0 prod_min=99.830ms
+[12:40:29] CONTAMINATED screen end
+raw: /home/asher/develop/code/dl/MultiViewRecon/benchmarks/results/vk_mmv_rows_2026-12-14/raw_screen
