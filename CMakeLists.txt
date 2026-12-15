@@ -91,8 +91,8 @@ option(GGML_LLAMAFILE "Enable tinyBLAS SGEMM kernels in ggml" ON)
 # Apply the local ggml integration patches before we descend into the
 # submodule. They live in third_party/ggml-patches/ and are applied
 # idempotently; zero patches is a valid configuration. Only top-level
-# *.patch files are applied (currently 0001 generic + 0002 pi4; the old
-# per-lever stack is archived in a subdirectory, see ggml-patches/README.md).
+# *.patch files are applied (currently the four per-backend patches:
+# 0001 generic, 0002 cuda, 0003 vulkan, 0004 cpu; see ggml-patches/README.md).
 # See scripts/apply_ggml_patches.sh; it can also be invoked standalone.
 execute_process(
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/apply_ggml_patches.sh

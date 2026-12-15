@@ -38,9 +38,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 # mapanything lives in the third_party/mapanything-src submodule (the launcher
-# uses "." for the same purpose); its local delta must be applied first.
-bash scripts/apply_mapanything_patches.sh >/dev/null \
-  || { echo "mapanything-src delta patch FAILED (is the submodule initialized?)"; exit 1; }
+# uses "." for the same purpose), pinned pristine upstream like the other
+# model submodules.
 export PYTHONPATH="$PWD/third_party/mapanything-src${MAPGGML_PYTHONPATH:+:$MAPGGML_PYTHONPATH}"
 log() { echo "== $* =="; }
 

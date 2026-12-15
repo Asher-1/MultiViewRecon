@@ -17,99 +17,53 @@
    at CMake configure time by `scripts/apply_ggml_patches.sh`).
    Hand-editing the vendored ggml sources is forbidden. Since 2026-12-12 the
    submodule is pinned at ggml **v0.27.0** (`a05c992`; it was v0.24.0
-   `456172e` until then) and the stack is SEVENTEEN patches —
-   `0001-ggml-generic-kernels` (kernels every
-   model may execute), `0002-ggml-pi4-refiner-and-submconv` and
-   `0003-ggml-pi4-refiner-pool-and-tc-bias` (both pi4-only, CUDA-only),
-   `0004-ggml-generic-pad-replicate` (generic, CUDA-only: a third
-   `GGML_OP_PAD` mode for REPLICATE rings, pitfall #48),
-   `0005-ggml-generic-f16-gemm-fp32-accum` (generic, CUDA-only, OPT-IN via
-   `MAPGGML_F16_GEMM_ACC32`: FP32 accumulation for F16 x F16 GEMMs,
-   pitfall #49),
-   `0006-ggml-generic-im2col-adjacent-iow` (generic, CUDA-only, BIT-EXACT:
-   one block owns 4 adjacent iow so the 9x window reuse reaches L1,
-   pitfall #50),
-   `0007-ggml-generic-convt-gemm` (generic, CUDA-only, NOT bit-exact:
-   k==s==2 conv_transpose as 4 cuBLAS GEMMs + a phase scatter, pitfall #50),
-   `0008-ggml-generic-vk-im2col-adjacent-ow` (generic, Vulkan-only, BIT-EXACT:
-   the Vulkan mirror of 0006 — one workgroup owns 4 adjacent ow, pitfall #53) and
-   `0009-ggml-generic-vk-pad-replicate` (generic, Vulkan-only, BIT-EXACT: the
-   Vulkan half of 0004 — `pad.comp` dispatches on `p.circular` as a MODE so
-   `ggml_pad_ext_replicate` runs there too, pitfall #55),
-   `0010-ggml-generic-cpu-im2col-row-split` (generic, CPU-only, BIT-EXACT:
-   parallelise im2col over the OUTPUT ROWS instead of over IC, so each thread
-   owns a contiguous dst slice and the IC-split false sharing disappears,
-   pitfall #61)
-   and `0011-ggml-generic-cpu-pad-replicate` (generic, CPU-only, BIT-EXACT:
-   the CPU third of 0004 — `ggml_compute_forward_pad` read `op_params[8]`
-   through a `(bool)` cast, so mode 2 would have silently run the CIRCULAR
-   path; the new `ggml_compute_forward_pad_f32_replicate` has a row-copy fast
-   path and a generic clamped loop selected PER CALL by
-   `MAPGGML_NO_CPU_PAD_REPLICATE`, 2026-12-11)
-   and `0012-ggml-generic-cpu-perf-logger` (generic, CPU-only, INSTRUMENTATION
-   ONLY: a per-node wall-clock recorder in `ggml_graph_compute_thread`, gated
-   by `MAPGGML_CPU_PERF_LOGGER` read on EVERY `ggml_graph_compute` call, printing
-   `CPU_PERF <node_n> <n_fused> <op> <type> <n_dims> ne0..ne3 <us>` per node;
-   no math touched, 6/6 output md5s identical with the logger on vs off, gate
-   log md5-identical to the pre-patch one, 2026-12-12)
-   and `0013-ggml-generic-cpu-convt-gemm` (generic, CPU-only, NOT bit-exact:
-   the CPU half of 0007 — with k==s==2 every output pixel belongs to exactly
-   one phase p = kh*2+kw, so the op is four GEMMs sharing X, stacked into ONE
-   tinyBLAS call with m = co*4+p, plus a phase scatter that writes every dst
-   element exactly once; the upstream path's serial permutes + memset + per-
-   (Cout,pixel,tap) vec_dot ran at 109-206 GFLOP/s against ~850 for the same
-   backend's GEMM. `MAPGGML_NO_CPU_CONVT_GEMM` is the control arm, read per
-   CALL; a false return from llamafile_sgemm falls through to the upstream
-   path. 3.37x on the family microbench, 1.0506x / 1.0649x end to end on
-   moge2 / moge3 CPU f16, gate 12/12 with only last-digit CPU movement,
-   2026-12-12, pitfall #70),
-   `0014-ggml-0270-cuda-repoint` and `0015-ggml-0270-vulkan-repoint` (the
-   2026-12-12 0.24→0.27 port overlays — the 37 of 183 hunks the mechanical
-   replay rejected, re-ported by hand: CUDA norm/group-norm F16 on upstream's
-   NEW `norm_f32(nchannels, nsamples, stride_row/channel/sample)` signature,
-   im2col's `int64_t N` parameter, pad replicate on the rewritten pad kernel,
-   the `GGML_OP_CUSTOM` `supports_op` case 0.27.0's switch no longer has at
-   all, the Vulkan pipeline declarations + push-constant structs that moved
-   into `ggml-vulkan-types.h` / `ggml-vulkan-push-constants.h`, and the
-   `ldc = nb1 / sizeof(cuda_t)` fix for the direct-F16-dst path —
-   pitfall #73),
-   `0016-ggml-cuda-gpu-node-timestamps` (CUDA hardware, instrumentation: the
-   CUDA half of the per-node device timestamps — `%globaltimer` from a
-   one-thread marker kernel at every node boundary, because events cannot be
-   timed inside a stream-captured graph) and
-   `0017-ggml-vulkan-timestamps-probes-and-levers` (Vulkan hardware: the
-   Vulkan half of the SAME timestamps plus every Vulkan probe/lever added
-   2026-12-12..14 — the matmul tile / B-type / split-k probes, the occupancy
-   tile, the FA probes and the OPT-IN F16 K/V scratch, the B-F16 pre-convert,
-   the coopmat1 tile probe, the conv probe, the GEMV probe and the
-   rows-per-workgroup knob with its launch-bound default, pitfall #93);
-   all are applied for every build, the split is organisational. **Since
-   2026-12-14 everything added after the 0.27.0 port is ONE PATCH PER
-   HARDWARE**: the eleven old `0016..0026` patches touched only
-   `src/ggml-cuda/ggml-cuda.cu`, `src/ggml-vulkan/ggml-vulkan.cpp` and
-   `src/ggml-vulkan/ggml-vulkan-types.h` — no CPU and no generic content — so
-   the hardware boundary IS the file boundary and no hunk-level split was
-   needed. `scripts/merge_patches_by_backend.sh` regenerates them from a TEMP
-   index (HEAD + 0001..0015 diffed against the live worktree, `GIT_INDEX_FILE`
-   verified `<unset>` afterwards); the merged stack re-verified `RESULT: PASS`
-   (17/17 applied, zero skipped, byte-identical to the live worktree, reverse
-   back to pristine HEAD) and the live worktree is byte-for-byte what it was,
-   so no build and no gate had to be re-run. The originals are archived
-   verbatim in `ggml-patches/archive-2026-12-14_pre-hardware-merge/` (not
-   applied). **The vendored sources still carry `// mapggml patch 00NN`
-   comments naming the OLD numbers — do NOT renumber them** (that would be a
-   hand-edit of the vendored tree); resolve them with the old -> new table in
-   `ggml-patches/README.md`, exactly as this file already does for the
-   archived per-lever ids. The former 21
-   per-lever patches are archived verbatim in
-   `ggml-patches/archive-2026-11-27_per-lever/` (not applied) and the pre-port
-   13-patch v0.24.0 stack in
-   `ggml-patches/archive-2026-12-12_0.24.0-stack/` (not applied); code comments,
-   reports and this file still cite them as lever ids — the old-number ->
-   new-patch table is `ggml-patches/README.md`. A NEW ggml change is appended
-   as `0018-<cuda|vulkan|cpu|generic|pi4>-*.patch`; never hand-edit 0001..0017
-   (regenerating them means re-running the line-level splitter documented in
-   the README).
+   `456172e` until then). Since 2026-12-15 the stack is **FOUR patches, one
+   per backend** — the FILE boundary is the bucket boundary (46 touched files,
+   no file is edited from two buckets), so no hunk-level split was needed:
+   - `0001-ggml-generic.patch` — `include/ggml.h` + `src/ggml.c` only: the
+     core-op API (`ggml_get_rows_typed`, `ggml_pad_ext_replicate`, the third
+     `GGML_OP_PAD` mode for REPLICATE rings, pitfall #48);
+   - `0002-ggml-cuda.patch` — every CUDA lever: conv_transpose k==s fast path,
+     TF32 env knob, `ggml_get_rows_typed` impl + narrow-row grid-stride,
+     norm/group-norm F16, GN multi-block + im2col F16 src, cuBLAS direct-F16
+     dst, pi4 submconv (custom op + tensor-core + bias), refiner GPU index
+     build + fused refiner pool, `pad_replicate` mode, f16-GEMM FP32-accum
+     (OPT-IN via `MAPGGML_F16_GEMM_ACC32`, pitfall #49), im2col adjacent-iow
+     (BIT-EXACT, pitfall #50), k==s==2 convt-GEMM (NOT bit-exact, pitfall
+     #50), the 0.27.0 repoint hunks (pitfall #73), per-node device timestamps
+     (`%globaltimer`, instrumentation);
+   - `0003-ggml-vulkan.patch` — every Vulkan lever: norm/group-norm F16,
+     get_rows vec narrow-row, im2col F16 src, the pi4 refiner (conv0 device
+     idx, bins, pool chain, fill, fused sync, coopmat2 fused row-gather GEMM,
+     subgroup-per-row NORM), `pad.comp` mode 2 (pitfall #55), im2col
+     adjacent-ow (BIT-EXACT, pitfall #53), the 0.27.0 repoint hunks, the
+     per-node timestamps and every probe/lever (matmul tile / B-type /
+     split-k probe, occupancy tile, FA probe + OPT-IN F16 K/V scratch, B-F16
+     pre-convert, coopmat1 tile probe, conv probe, GEMV probe, rows-per-
+     workgroup knob + launch-bound default, pitfall #93);
+   - `0004-ggml-cpu.patch` — every CPU lever: im2col row split (BIT-EXACT,
+     pitfall #61), `pad_replicate` mode (BIT-EXACT), per-node wall-clock perf
+     logger (`MAPGGML_CPU_PERF_LOGGER`, instrumentation), k==s==2 convt-GEMM
+     (NOT bit-exact, pitfall #70), AVX2 gelu-erf.
+   All four are applied for every build; the split is organisational.
+   `scripts/merge_patches_by_backend.sh <out_dir>` regenerates them from the
+   patch stack via a TEMP index (HEAD + `git apply --cached` of every
+   top-level patch, asserted equal to the live worktree, then `git diff
+   --cached` per bucket; `GIT_INDEX_FILE` verified `<unset>` afterwards); the
+   merged stack verified `RESULT: PASS` (4/4 applied, zero skipped,
+   byte-identical to the live worktree, reverse back to pristine HEAD) and
+   the live worktree is byte-for-byte what it was, so no build and no gate
+   had to be re-run. The pre-merge 18-patch stack (0001..0018 — the 0.27.0
+   port + the 2026-12-14 hardware merge) and the three older archive
+   directories are deleted; both stay recoverable from git history (commit
+   ids in `ggml-patches/README.md`, which also maps old patch ids and the
+   older per-lever ids to the four backend patches). **The vendored sources
+   still carry `// mapggml patch 00NN` comments naming the OLD numbers — do
+   NOT renumber them** (that would be a hand-edit of the vendored tree);
+   resolve them with the table in `ggml-patches/README.md`. A NEW ggml change
+   is appended as `0005-<cuda|vulkan|cpu|generic>-*.patch` (or folded into its
+   backend via `scripts/merge_patches_by_backend.sh`); never hand-edit a
+   patch file.
    Verification:
    for a SINGLE patch, inside `third_party/ggml`
    `git apply --check --reverse ../ggml-patches/NNNN-*.patch` passing
@@ -146,18 +100,16 @@
    identity-probe support; a self-contradiction like "corr ~0 but the final
    corr is 0.9999" means the comparison script's layout is wrong, not the
    model.
-6. **`third_party/mapanything-src` is upstream and is never hand-edited
-   either** — local changes travel as
-   `third_party/mapanything-patches/NNNN-*.patch`, applied idempotently by
-   `scripts/apply_mapanything_patches.sh`. Since 2026-12-08 the stack is ONE
-   patch (`0001-mapanything-local-delta`, 5 files, +7/-9: the upstream
-   `np.linalg.linalg.svd` typo in `align()`, plus the `--output_dir` default
-   that points at `<repo-root>/data/`). A NEW change is appended as
-   `0002-*.patch`. The two patch stacks fail DIFFERENTLY on purpose: the ggml
-   applier treats "neither direction applies" as applied-but-superseded
-   (its patches edit each other's lines), the mapanything applier treats it
-   as a hard error (its patches never stack, so it means the submodule is at
-   the wrong commit).
+6. **`third_party/mapanything-src` is upstream, pinned (`3d10cf7`, upstream
+   `main`) and kept PRISTINE**, exactly like the other model submodules
+   (`moge-src`, `pi3-src`, `pi4-src`, `vggt-src`, `vggt-omega-src`,
+   `dust3r-src`) — it is never hand-edited and carries NO patch stack. The
+   former five-file local delta (`third_party/mapanything-patches/`, deleted
+   2026-12-15 with its applier) only fixed an upstream
+   `np.linalg.linalg.svd` spelling in `align()` — the alias still resolves on
+   numpy 1.26/2.2 (numpy 2.x warns it is private; upstream still has the
+   typo at `b9e220c`) — plus a `--output_dir` default that no script in this
+   repo uses.
    Layout note (2026-12-08): this repo is the former `cpp_ggml/` directory of
    `map-anything-ggml` promoted to the repository root. The python framework
    is no longer part of the repo — it is the `mapanything-src` submodule — so

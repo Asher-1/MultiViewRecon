@@ -1,11 +1,11 @@
-# MultiViewRecon — nine 3D-vision models in pure C++ (ggml 0.24.0)
+# MultiViewRecon — nine 3D-vision models in pure C++ (ggml 0.27.0)
 
 Pure C++ ggml inference for nine feed-forward 3D-vision models, with zero
 PyTorch dependency at runtime. MultiViewRecon is the C++/ggml stack that grew
 inside `map-anything-ggml`'s `cpp_ggml/` directory; it now stands alone, with
 the upstream MapAnything framework attached as `third_party/mapanything-src`
-(parity reference only, plus a five-file local delta kept in
-`third_party/mapanything-patches/`):
+(parity reference only, pinned pristine upstream like the other model
+submodules):
 
 | Model | Alias | Family / paradigm | Outputs |
 |---|---|---|---|
@@ -19,17 +19,16 @@ the upstream MapAnything framework attached as `third_party/mapanything-src`
 | [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-2-vitl`) | `moge2` | **monocular** | metric pointmap, depth, validity mask, intrinsics, metric scale (no pose, S=1) |
 | [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-3-vitl`) | `moge3` | **monocular** + normal head | moge2's contract **+ `.normal.bin`**; Stage A = `refine_steps=0` (the Sparse3DUNet refiner is NOT converted) |
 
-ggml is pinned as a git submodule at v0.24.0 (`third_party/ggml` @
-`456172e`); each model's official source is attached under
+ggml is pinned as a git submodule at v0.27.0 (`third_party/ggml` @
+`a05c992`); each model's official source is attached under
 `third_party/*-src` (reference only, for parity checks). All source-tree
 modifications to ggml travel as git patches
 (`third_party/ggml-patches/*.patch`, applied automatically by CMake at
 configure time) so a fresh clone reproduces the build exactly. The stack is
-three patches — `0001-ggml-generic-kernels` (kernels every model may
-execute), `0002-ggml-pi4-refiner-and-submconv` and
-`0003-ggml-pi4-refiner-pool-and-tc-bias` (both pi4-only, CUDA-only);
-`third_party/ggml-patches/README.md`
-maps the archived per-lever patch numbers that the reports still cite.
+four patches, one per backend — `0001-ggml-generic` (core-op API),
+`0002-ggml-cuda`, `0003-ggml-vulkan` and `0004-ggml-cpu`;
+`third_party/ggml-patches/README.md` records what each one carries and maps
+the old patch / lever numbers that the reports still cite.
 
 ## Model selection guide
 

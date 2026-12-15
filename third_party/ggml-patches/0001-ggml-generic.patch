@@ -1,0 +1,105 @@
+diff --git a/include/ggml.h b/include/ggml.h
+index c37ba94..6ef0ffc 100644
+--- a/include/ggml.h
++++ b/include/ggml.h
+@@ -1733,6 +1733,15 @@ extern "C" {
+             struct ggml_tensor  * a,  // data
+             struct ggml_tensor  * b); // row indices
+ 
++    // ggml_get_rows with an explicit result type (e.g. F16 to keep gathered
++    // activations half-width). Backend support varies: CUDA handles F32/F16/
++    // BF16/I32 results; the CPU path only supports the ggml_get_rows default.
++    GGML_API struct ggml_tensor * ggml_get_rows_typed(
++            struct ggml_context * ctx,
++            struct ggml_tensor  * a,  // data
++            struct ggml_tensor  * b,  // row indices
++            enum ggml_type        type); // result type
++
+     GGML_API struct ggml_tensor * ggml_get_rows_back(
+             struct ggml_context * ctx,
+             struct ggml_tensor  * a,  // gradients of ggml_get_rows result
+@@ -2411,6 +2420,24 @@ extern "C" {
+             int                   p0,
+             int                   p1);
+ 
++    // pad each dimension by repeating the edge element (clamp / REPLICATE):
++    // [a, b, c, d] -> [a, a, b, c, d, d]. Equivalent to torch's
++    // F.pad(mode='replicate') and to building the pad out of ggml_concat of
++    // edge views, but in ONE kernel instead of one full-tensor concat per
++    // padded side. CUDA only: the CPU op is a zero/circular template pair and
++    // the Vulkan shader only understands those two modes.
++    GGML_API struct ggml_tensor * ggml_pad_ext_replicate(
++            struct ggml_context * ctx,
++            struct ggml_tensor  * a,
++            int                   lp0,
++            int                   rp0,
++            int                   lp1,
++            int                   rp1,
++            int                   lp2,
++            int                   rp2,
++            int                   lp3,
++            int                   rp3);
++
+     // Move tensor elements by an offset given for each dimension. Elements that
+     // are shifted beyond the last position are wrapped around to the beginning.
+     GGML_API struct ggml_tensor * ggml_roll(
+diff --git a/src/ggml.c b/src/ggml.c
+index 01dc8d0..d34a6d8 100644
+--- a/src/ggml.c
++++ b/src/ggml.c
+@@ -3976,16 +3976,24 @@ struct ggml_tensor * ggml_get_rows(
+         struct ggml_context * ctx,
+         struct ggml_tensor  * a,
+         struct ggml_tensor  * b) {
+-    GGML_ASSERT(a->ne[2] == b->ne[1]);
+-    GGML_ASSERT(a->ne[3] == b->ne[2]);
+-    GGML_ASSERT(b->ne[3] == 1);
+-    GGML_ASSERT(b->type == GGML_TYPE_I32);
+-
+     // TODO: implement non F32 return
+     enum ggml_type type = GGML_TYPE_F32;
+     if (a->type == GGML_TYPE_I32) {
+         type = a->type;
+     }
++    return ggml_get_rows_typed(ctx, a, b, type);
++}
++
++struct ggml_tensor * ggml_get_rows_typed(
++        struct ggml_context * ctx,
++        struct ggml_tensor  * a,
++        struct ggml_tensor  * b,
++        enum ggml_type        type) {
++    GGML_ASSERT(a->ne[2] == b->ne[1]);
++    GGML_ASSERT(a->ne[3] == b->ne[2]);
++    GGML_ASSERT(b->ne[3] == 1);
++    GGML_ASSERT(b->type == GGML_TYPE_I32);
++
+     struct ggml_tensor * result = ggml_new_tensor_4d(ctx, type, a->ne[0], b->ne[0], b->ne[1], b->ne[2]);
+ 
+     result->op     = GGML_OP_GET_ROWS;
+@@ -5307,6 +5315,25 @@ struct ggml_tensor * ggml_pad_ext_circular(
+     return result;
+ }
+ 
++// ggml_pad_ext_replicate
++
++struct ggml_tensor * ggml_pad_ext_replicate(
++        struct ggml_context * ctx,
++        struct ggml_tensor  * a,
++        int                  lp0,
++        int                  rp0,
++        int                  lp1,
++        int                  rp1,
++        int                  lp2,
++        int                  rp2,
++        int                  lp3,
++        int                  rp3
++        ) {
++    struct ggml_tensor * result = ggml_pad_ext(ctx, a, lp0, rp0, lp1, rp1, lp2, rp2, lp3, rp3);
++    ggml_set_op_params_i32(result, 8, 2); // replicate (edge clamp)
++    return result;
++}
++
+ // ggml_pad_reflect_1d
+ 
+ struct ggml_tensor * ggml_pad_reflect_1d(

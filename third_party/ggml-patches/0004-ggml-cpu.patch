@@ -1,0 +1,846 @@
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index ab82e3d..a5dba2d 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -2979,6 +2979,17 @@ struct ggml_cplan ggml_graph_plan(
+                         cur += ggml_type_size(node->src[0]->type) * ne00 * ne01 * ne02 * ne03;
+                         cur += ggml_type_size(node->src[0]->type) * ne10 * ne11 * ne12 * ne13;
+ 
++                        // map-anything-ggml patch 0013: the k==s==2 F32 fast path
++                        // (ops.cpp) stages the GEMM output {4*Cout, NP} before its
++                        // phase scatter, so it needs one more buffer of exactly
++                        // dst size. Sized unconditionally for the matching shape,
++                        // because the plan is built once while the control
++                        // variable is read per call.
++                        if (node->src[0]->type == GGML_TYPE_F32 && ne00 == 2 && ne01 == 2 &&
++                            ne13 == 1 && ggml_get_op_params_i32(node, 0) == 2) {
++                            cur += sizeof(float) * ne02 * 4 * ne10 * ne11;
++                        }
++
+                     } break;
+                 case GGML_OP_TOP_K:
+                     {
+@@ -3098,6 +3109,53 @@ static int ggml_cpu_try_fuse_ops(
+     return 0;
+ }
+ 
++// ---------------- per-node CPU perf logger (patch 0012) ----------------
++//
++// WHY: perf attributes the CPU compute phase to SYMBOLS (tinyBLAS gemm_bloc,
++// im2col, ...), so the per-SHAPE cost of a node ON THE REAL GRAPH cannot be
++// read off any profile, and a sum of isolated microbench nodes does not have
++// to reconcile with the profile (pitfall #66). This logger records the
++// wall-clock of every node as the real graph computes it. The threadpool
++// already synchronizes on a barrier after every node, so on thread 0 the
++// interval [before ggml_compute_forward, after that barrier] IS the node's
++// cost -- no extra synchronization is introduced and no math is touched, so
++// the outputs stay bit-identical.
++//
++// Control arm: MAPGGML_CPU_PERF_LOGGER is read on EVERY ggml_graph_compute
++// call (never cached in a static), so an A/B can flip it inside one process.
++// getenv() != NULL counts as SET even for an empty string (pitfall #30c), so
++// the "off" arm must UNSET it.
++
++#define MAPGGML_CPU_PERF_MAX 32768
++
++struct mapggml_cpu_perf_rec {
++    int      node_n;   // first node of the (possibly fused) group
++    int      n_fused;  // 0 = single node, >0 = ggml_cpu_try_fuse_ops consumed n_fused more
++    int      op;
++    int      type;
++    int      n_dims;
++    int64_t  ne[GGML_MAX_DIMS];
++    double   us;
++};
++
++static struct mapggml_cpu_perf_rec g_mapggml_cpu_perf[MAPGGML_CPU_PERF_MAX];
++static int g_mapggml_cpu_perf_n  = 0;
++static int g_mapggml_cpu_perf_on = 0;  // written by ggml_graph_compute before the threads start
++
++static void mapggml_cpu_perf_dump(void) {
++    for (int i = 0; i < g_mapggml_cpu_perf_n; i++) {
++        const struct mapggml_cpu_perf_rec * r = &g_mapggml_cpu_perf[i];
++        fprintf(stderr,
++                "CPU_PERF %d %d %s %s %d %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %.3f\n",
++                r->node_n, r->n_fused,
++                ggml_op_name((enum ggml_op) r->op),
++                ggml_type_name((enum ggml_type) r->type),
++                r->n_dims, r->ne[0], r->ne[1], r->ne[2], r->ne[3], r->us);
++    }
++    fprintf(stderr, "CPU_PERF_TOTAL %d nodes\n", g_mapggml_cpu_perf_n);
++    g_mapggml_cpu_perf_n = 0;
++}
++
+ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
+     struct ggml_threadpool    * tp    = state->threadpool;
+@@ -3126,6 +3184,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
+ #endif
+ 
++    const int perf_on = (state->ith == 0) && g_mapggml_cpu_perf_on;
++    int       perf_pending    = -1;   // record whose end is not final yet (last node)
++    int64_t   perf_pending_t0 = 0;
++
+     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
+         struct ggml_tensor * node = cgraph->nodes[node_n];
+ 
+@@ -3138,6 +3200,9 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+             continue;
+         }
+ 
++        const int     perf_first = node_n;
++        const int64_t perf_t0    = perf_on ? ggml_time_us() : 0;
++
+         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
+         // Try fused ops, fall back to normal compute
+         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
+@@ -3153,9 +3218,33 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+             tp->ec    = GGML_STATUS_ABORTED;
+         }
+ 
+-        if (node_n + 1 < cgraph->n_nodes) {
++        const int perf_barrier = (node_n + 1 < cgraph->n_nodes);
++
++        if (perf_barrier) {
+             ggml_barrier(state->threadpool);
+         }
++
++        if (perf_on) {
++            const int64_t perf_t1 = perf_barrier ? ggml_time_us() : 0;
++            if (g_mapggml_cpu_perf_n < MAPGGML_CPU_PERF_MAX) {
++                struct mapggml_cpu_perf_rec * r = &g_mapggml_cpu_perf[g_mapggml_cpu_perf_n++];
++                r->node_n  = perf_first;
++                r->n_fused = n_fused;
++                r->op      = (int) node->op;
++                r->type    = (int) node->type;
++                r->n_dims  = ggml_n_dims(node);
++                for (int d = 0; d < GGML_MAX_DIMS; d++) {
++                    r->ne[d] = node->ne[d];
++                }
++                r->us = (double) (perf_t1 - perf_t0);
++                if (!perf_barrier) {
++                    // the LAST node has no in-loop barrier; its end is the
++                    // final barrier below, so keep it open until then
++                    perf_pending    = g_mapggml_cpu_perf_n - 1;
++                    perf_pending_t0 = perf_t0;
++                }
++            }
++        }
+     }
+ 
+ #ifdef GGML_USE_OPENMP
+@@ -3166,6 +3255,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ 
+     ggml_barrier(state->threadpool);
+ 
++    if (perf_on && perf_pending >= 0) {
++        g_mapggml_cpu_perf[perf_pending].us = (double) (ggml_time_us() - perf_pending_t0);
++    }
++
+ #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
+     ggml_backend_cpu_riscv64_spacemit_clear_numa_thread_affinity_threaded(state->ith);
+ #endif
+@@ -3391,6 +3484,10 @@ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp
+ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cplan * cplan) {
+     ggml_cpu_init();
+ 
++    // patch 0012: the logger switch is read on EVERY call, never cached
++    g_mapggml_cpu_perf_on = getenv("MAPGGML_CPU_PERF_LOGGER") != NULL;
++    g_mapggml_cpu_perf_n  = 0;
++
+     GGML_ASSERT(cplan);
+     GGML_ASSERT(cplan->n_threads > 0);
+     GGML_ASSERT(cplan->work_size == 0 || cplan->work_data != NULL);
+@@ -3456,6 +3553,10 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
+     // don't leave affinity set on the main thread
+     clear_numa_thread_affinity();
+ 
++    if (g_mapggml_cpu_perf_on) {
++        mapggml_cpu_perf_dump();
++    }
++
+     enum ggml_status ret = threadpool->ec;
+ 
+     if (disposable_threadpool) {
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index 7a73e13..194a2f1 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -11,6 +11,18 @@
+ #include <algorithm>
+ #include <cfloat>
+ #include <cmath>
++#include <cstdlib>
++
++// map-anything-ggml patch 0013: the k==s==2 conv_transpose fast path runs one
++// tinyBLAS GEMM, so it needs llamafile_sgemm here. Same guard as ggml-cpu.c,
++// so the two translation units agree on whether the path exists.
++#if defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8)
++#undef GGML_USE_LLAMAFILE
++#endif
++
++#ifdef GGML_USE_LLAMAFILE
++#include "llamafile/sgemm.h"
++#endif
+ 
+ // ggml_compute_forward_dup
+ 
+@@ -6829,24 +6841,166 @@ static void ggml_compute_forward_im2col_f32(
+     {
+         float * const wdata = (float *) dst->data;
+ 
+-        for (int64_t in = 0; in < N; in++) {
+-            for (int64_t ioh = 0; ioh < OH; ioh++) { // 1
+-                for (int64_t iow = 0; iow < OW; iow++) {
+-                    for (int64_t iic = ith; iic < IC; iic += nth) {
+-
+-                        // micro kernel
++        // Parallelise over the OUTPUT rows (in*OH + ioh), not over IC.
++        //
++        // Upstream split IC (`for (iic = ith; iic < IC; iic += nth)`) and left
++        // the in/ioh/iow nests serial, so every thread walked the whole
++        // N*OH*OW space and handled only IC/nth of each output pixel. Two costs
++        // follow: the outer loop overhead is paid nth times, and the writes
++        // land at `dst_data + iic*(KH*KW)` — nth separate runs only KH*KW*4
++        // bytes apart, so neighbouring threads write into the same cache lines
++        // (false sharing). Measured on the moge3 ConvStack shapes at 32
++        // threads: 16.3-48.4 GB/s of dst traffic, far below this box's DRAM
++        // rate, 421.4 ms weighted over the real 4/14/14/14 node counts.
++        //
++        // Splitting the output rows gives each thread a contiguous slice of dst
++        // and leaves the inner IC loop whole, which is also the loop the
++        // hardware prefetcher can follow. Every dst element's value is a pure
++        // function of (in, ioh, iow, iic, ikh, ikw), so the result is
++        // BIT-EXACT for any thread count.
++        //
++        // CONTROL ARM: MAPGGML_NO_CPU_IM2COL_ROWSPLIT=1 restores the upstream
++        // IC split verbatim, so the lever can be A/B'd inside ONE binary and
++        // ONE process (the caller flips the variable between measurements).
++        // That matters because the first version of this patch had NO control
++        // arm and its before/after pair was measured across two different
++        // binaries — the "before" numbers were not reproducible from any
++        // landed log. The read is per CALL rather than `static const` on
++        // purpose: a static would force process-level arms. Cost is measured,
++        // not assumed: 30 ns per getenv with a 92-entry environment, and
++        // 74 im2col nodes x 32 threads = 2368 calls per moge inference =
++        // 0.071 ms on a 2590 ms CPU run (0.003%). getenv() != nullptr counts as
++        // SET even for an empty string, so the ON arm must UNSET the variable.
++        const bool row_split = getenv("MAPGGML_NO_CPU_IM2COL_ROWSPLIT") == nullptr;
++
++        // 3x3 stride-1 interior fast path (mapggml, 2026-12-15).
++        // The generic loop below runs KH*KW = 9 iterations per (pixel, channel)
++        // with a bounds test on every element. For a 3x3 stride-1 dilation-1
++        // conv every interior pixel has all 9 samples in range, and the window
++        // is 3 contiguous rows of KW=3 floats -> 3 memcpy(12 B) per channel
++        // instead of 9 branch+index iterations. BIT-EXACT (same values to the
++        // same dst slots).
++        // CONTROL ARM: MAPGGML_NO_IM2COL_3X3_FAST=1 forces the generic loop.
++        const bool fast3x3 = row_split && KH == 3 && KW == 3 && s0 == 1 && s1 == 1 &&
++                             d0 == 1 && d1 == 1 &&
++                             getenv("MAPGGML_NO_IM2COL_3X3_FAST") == nullptr;
++        if (fast3x3) {
++#if defined(__SSE2__)
++            // Non-temporal store path (mapggml, 2026-12-15). The big 3x3
++            // im2col outputs are DRAM-write bound: regular stores pay the RFO
++            // read of every line (measured 31-33 GB/s pure write) while
++            // _mm_stream_ps avoids it (measured 63-66 GB/s). Only for large
++            // tensors — NT bypasses L3 (36 MB), which would hurt the small
++            // im2cols that fit in it.
++            const size_t dst_bytes = (size_t) N*OH*OW*IC*9*sizeof(float);
++            const bool use_nt = IC % 4 == 0 && dst_bytes >= (size_t) 32*1024*1024 &&
++                                ((uintptr_t) wdata & 15) == 0 &&
++                                getenv("MAPGGML_NO_IM2COL_NT") == nullptr;
++#else
++            const bool use_nt = false;
++#endif
++            for (int64_t in = 0; in < N; in++) {
++                for (int64_t ioh = ith; ioh < OH; ioh += nth) {
++                    const int64_t bh = ioh - p1;
++                    const bool row_ok = bh >= 0 && bh + 2 < IH;
++                    for (int64_t iow = 0; iow < OW; iow++) {
++                        float * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*9);
++                        const int64_t bw = iow - p0;
++                        if (row_ok && bw >= 0 && bw + 2 < IW) {
++                            if (use_nt) {
++#if defined(__SSE2__)
++                                // 4 channels at a time = 36 floats = 144 B =
++                                // 9 x 16-byte NT stores (dst_data + iic*9 is
++                                // 16-byte aligned because IC % 4 == 0).
++                                for (int64_t iic = 0; iic + 3 < IC; iic += 4) {
++                                    float t[36];
++                                    for (int c = 0; c < 4; c++) {
++                                        const float * s = (const float *)((const char *) src1->data + in*ofs0 + (iic + c)*ofs1) + bh*IW + bw;
++                                        memcpy(t + c*9,     s,        3*sizeof(float));
++                                        memcpy(t + c*9 + 3, s + IW,   3*sizeof(float));
++                                        memcpy(t + c*9 + 6, s + 2*IW, 3*sizeof(float));
++                                    }
++                                    float * d = dst_data + iic*9;
++                                    for (int k = 0; k < 9; k++) {
++                                        _mm_stream_ps(d + k*4, _mm_loadu_ps(t + k*4));
++                                    }
++                                }
++#endif
++                            } else {
++                                for (int64_t iic = 0; iic < IC; iic++) {
++                                    const float * src = (const float *)((const char *) src1->data + in*ofs0 + iic*ofs1) + bh*IW + bw;
++                                    float * d = dst_data + iic*9;
++                                    memcpy(d,     src,        3*sizeof(float));
++                                    memcpy(d + 3, src + IW,   3*sizeof(float));
++                                    memcpy(d + 6, src + 2*IW, 3*sizeof(float));
++                                }
++                            }
++                        } else {
++                            for (int64_t iic = 0; iic < IC; iic++) {
++                                const float * const src_data = (const float *)((const char *) src1->data + in*ofs0 + iic*ofs1);
++                                for (int64_t ikh = 0; ikh < 3; ikh++) {
++                                    for (int64_t ikw = 0; ikw < 3; ikw++) {
++                                        const int64_t iiw = iow + ikw - p0;
++                                        const int64_t iih = ioh + ikh - p1;
++                                        dst_data[iic*9 + ikh*3 + ikw] =
++                                            (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW)
++                                                ? 0.0f : src_data[iih*IW + iiw];
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++#if defined(__SSE2__)
++            if (use_nt) {
++                _mm_sfence();
++            }
++#endif
++        } else if (row_split) {
++            for (int64_t in = 0; in < N; in++) {
++                for (int64_t ioh = ith; ioh < OH; ioh += nth) {
++                    for (int64_t iow = 0; iow < OW; iow++) {
+                         float * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
+-                        const float * const src_data = (float *)((char *) src1->data + in*ofs0 + iic*ofs1); // [IH, IW]
++                        for (int64_t iic = 0; iic < IC; iic++) {
++                            const float * const src_data = (float *)((char *) src1->data + in*ofs0 + iic*ofs1); // [IH, IW]
+ 
+-                        for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
+-                            for (int64_t ikw = 0; ikw < KW; ikw++) {
+-                                const int64_t iiw = iow*s0 + ikw*d0 - p0;
+-                                const int64_t iih = ioh*s1 + ikh*d1 - p1;
++                            for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
++                                for (int64_t ikw = 0; ikw < KW; ikw++) {
++                                    const int64_t iiw = iow*s0 + ikw*d0 - p0;
++                                    const int64_t iih = ioh*s1 + ikh*d1 - p1;
+ 
+-                                if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
+-                                    dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
+-                                } else {
+-                                    dst_data[iic*(KH*KW) + ikh*KW + ikw] = (src_data[iih*IW + iiw]);
++                                    if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
++                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
++                                    } else {
++                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = (src_data[iih*IW + iiw]);
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        } else {
++            for (int64_t in = 0; in < N; in++) {
++                for (int64_t ioh = 0; ioh < OH; ioh++) { // 1
++                    for (int64_t iow = 0; iow < OW; iow++) {
++                        for (int64_t iic = ith; iic < IC; iic += nth) {
++
++                            // micro kernel
++                            float * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
++                            const float * const src_data = (float *)((char *) src1->data + in*ofs0 + iic*ofs1); // [IH, IW]
++
++                            for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
++                                for (int64_t ikw = 0; ikw < KW; ikw++) {
++                                    const int64_t iiw = iow*s0 + ikw*d0 - p0;
++                                    const int64_t iih = ioh*s1 + ikh*d1 - p1;
++
++                                    if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
++                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
++                                    } else {
++                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = (src_data[iih*IW + iiw]);
++                                    }
+                                 }
+                             }
+                         }
+@@ -6905,32 +7059,73 @@ static void ggml_compute_forward_im2col_f16(
+     {
+         ggml_fp16_t * const wdata = (ggml_fp16_t *) dst->data;
+ 
+-        for (int64_t in = 0; in < N; in++) {
+-            for (int64_t ioh = 0; ioh < OH; ioh++) { // 1
+-                for (int64_t iow = 0; iow < OW; iow++) {
+-                    for (int64_t iic = ith; iic < IC; iic += nth) {
++        // Same output-row split as ggml_compute_forward_im2col_f32 above, for
++        // the same reason (IC-split false sharing + nth-times-repeated outer
++        // loop), under the same MAPGGML_NO_CPU_IM2COL_ROWSPLIT control arm.
++        // Bit-exact for any thread count.
++        const bool row_split = getenv("MAPGGML_NO_CPU_IM2COL_ROWSPLIT") == nullptr;
+ 
+-                        // micro kernel
++        if (row_split) {
++            for (int64_t in = 0; in < N; in++) {
++                for (int64_t ioh = ith; ioh < OH; ioh += nth) {
++                    for (int64_t iow = 0; iow < OW; iow++) {
+                         ggml_fp16_t * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
+-                        const float * const src_data_f32 = src1->type == GGML_TYPE_F32
+-                            ? (const float *)((const char *) src1->data + in*ofs0 + iic*ofs1)
+-                            : nullptr; // [IH, IW]
+-                        const ggml_fp16_t * const src_data_f16 = src1->type == GGML_TYPE_F16
+-                            ? (const ggml_fp16_t *)((const char *) src1->data + in*ofs0 + iic*ofs1)
+-                            : nullptr; // [IH, IW]
+-
+-                        for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
+-                            for (int64_t ikw = 0; ikw < KW; ikw++) {
+-                                const int64_t iiw = iow*s0 + ikw*d0 - p0;
+-                                const int64_t iih = ioh*s1 + ikh*d1 - p1;
++                        for (int64_t iic = 0; iic < IC; iic++) {
++                            const float * const src_data_f32 = src1->type == GGML_TYPE_F32
++                                ? (const float *)((const char *) src1->data + in*ofs0 + iic*ofs1)
++                                : nullptr; // [IH, IW]
++                            const ggml_fp16_t * const src_data_f16 = src1->type == GGML_TYPE_F16
++                                ? (const ggml_fp16_t *)((const char *) src1->data + in*ofs0 + iic*ofs1)
++                                : nullptr; // [IH, IW]
++
++                            for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
++                                for (int64_t ikw = 0; ikw < KW; ikw++) {
++                                    const int64_t iiw = iow*s0 + ikw*d0 - p0;
++                                    const int64_t iih = ioh*s1 + ikh*d1 - p1;
++
++                                    if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
++                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
++                                    } else {
++                                        if (src_data_f32 != nullptr) {
++                                            dst_data[iic*(KH*KW) + ikh*KW + ikw] = GGML_CPU_FP32_TO_FP16(src_data_f32[iih*IW + iiw]);
++                                        } else {
++                                            dst_data[iic*(KH*KW) + ikh*KW + ikw] = src_data_f16[iih*IW + iiw];
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        } else {
++            for (int64_t in = 0; in < N; in++) {
++                for (int64_t ioh = 0; ioh < OH; ioh++) { // 1
++                    for (int64_t iow = 0; iow < OW; iow++) {
++                        for (int64_t iic = ith; iic < IC; iic += nth) {
+ 
+-                                if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
+-                                    dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
+-                                } else {
+-                                    if (src_data_f32 != nullptr) {
+-                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = GGML_CPU_FP32_TO_FP16(src_data_f32[iih*IW + iiw]);
++                            // micro kernel
++                            ggml_fp16_t * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
++                            const float * const src_data_f32 = src1->type == GGML_TYPE_F32
++                                ? (const float *)((const char *) src1->data + in*ofs0 + iic*ofs1)
++                                : nullptr; // [IH, IW]
++                            const ggml_fp16_t * const src_data_f16 = src1->type == GGML_TYPE_F16
++                                ? (const ggml_fp16_t *)((const char *) src1->data + in*ofs0 + iic*ofs1)
++                                : nullptr; // [IH, IW]
++
++                            for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
++                                for (int64_t ikw = 0; ikw < KW; ikw++) {
++                                    const int64_t iiw = iow*s0 + ikw*d0 - p0;
++                                    const int64_t iih = ioh*s1 + ikh*d1 - p1;
++
++                                    if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
++                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
+                                     } else {
+-                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = src_data_f16[iih*IW + iiw];
++                                        if (src_data_f32 != nullptr) {
++                                            dst_data[iic*(KH*KW) + ikh*KW + ikw] = GGML_CPU_FP32_TO_FP16(src_data_f32[iih*IW + iiw]);
++                                        } else {
++                                            dst_data[iic*(KH*KW) + ikh*KW + ikw] = src_data_f16[iih*IW + iiw];
++                                        }
+                                     }
+                                 }
+                             }
+@@ -7679,8 +7874,127 @@ static void ggml_compute_forward_conv_transpose_2d_impl(
+     GGML_ASSERT(nb00 == ggml_type_size(src0->type));
+     GGML_ASSERT(nb10 == sizeof(float));
+ 
++#if defined(GGML_USE_LLAMAFILE)
++    // ---------------- k==s==2 F32 fast path (map-anything-ggml patch 0013) ----
++    //
++    // Upstream runs this shape as: thread 0 SERIALLY permutes the kernel and
++    // the source and memsets the whole dst, then every thread walks
++    // (Cout, batch, ih, iw, kh, kw) doing a length-Cin vec_dot plus a strided
++    // scatter-add into dst. Measured on the three real moge3 shapes at 32
++    // threads that is 109-206 GFLOP/s, against the ~850 GFLOP/s the SAME
++    // backend's tinyBLAS reaches on the encoder linears, and 2.3x (isolated
++    // microbench, tests/cpu_ops_bench.cpp section G) to 3.0x (in-graph, patch
++    // 0012 logger) slower than torch's mkldnn on the same 12 calls.
++    //
++    // With k == s == 2 every OUTPUT pixel belongs to exactly ONE phase
++    // p = kh*2 + kw (oh = 2*ih + kh, ow = 2*iw + kw), so the whole op is
++    //     O_p[co, pix] = sum_ci W_p[co, ci] * X[ci, pix]
++    // i.e. a plain GEMM per phase. The four phases share X, so they are stacked
++    // along M into ONE call with m = p*Cout + co. X only has to be transposed
++    // to {Cin, NP} -- the layout the upstream path already builds -- and W
++    // repacked once; the GEMM output {4*Cout, NP} is then interleaved into the
++    // dst layout by a phase scatter that writes every element exactly once,
++    // which is also why the upstream memset(dst) is not needed here.
++    //
++    // CONTROL ARM: MAPGGML_NO_CPU_CONVT_GEMM, read per CALL (never cached).
++    // getenv() != nullptr counts as SET even for an empty string, so the fast
++    // arm must UNSET it (pitfall #30c). Setting it restores the upstream path
++    // verbatim; a false return from llamafile_sgemm (unsupported k/m/n) falls
++    // through to that same upstream path, which re-does both permutes itself.
++    //
++    // NOT bit-exact: tinyBLAS accumulates in vector registers over k in KN=8
++    // chunks and hsums at the end, while the upstream path's ggml_vec_dot_f32
++    // uses its own accumulator order. The values differ in the last bits, like
++    // patch 0007 on CUDA -- the gate is the arbiter.
++    if (src0->type == GGML_TYPE_F32 && ne13 == 1 && ne00 == 2 && ne01 == 2 &&
++        ggml_get_op_params_i32(dst, 0) == 2 &&
++        getenv("MAPGGML_NO_CPU_CONVT_GEMM") == nullptr) {
++
++        const int64_t NP = ne10*ne11;
++
++        // wdata layout: [W_cat: 4*Cout*Cin][X: NP*Cin][O: 4*Cout*NP]
++        float * const w_cat = (float *) params->wdata;
++        float * const x_t   = w_cat + nk;
++        float * const o_buf = x_t   + ne12*ne10*ne11;
++
++        // 1) kernel repack: W_cat[(co*4 + p)*Cin + ci] = src0[ci][co][kh][kw],
++        //    p = kh*2 + kw. m = co*4 + p (NOT p*Cout + co) so that the four
++        //    phases of one output channel land on ADJACENT floats of the GEMM
++        //    output, i.e. one cache line per (pixel, co) in the scatter below.
++        for (int64_t co = ith; co < ne02; co += nth) {
++            for (int64_t ci = 0; ci < ne03; ci++) {
++                const char * s = (const char *) src0->data + ci*nb03 + co*nb02;
++                for (int64_t kh = 0; kh < 2; kh++) {
++                    for (int64_t kw = 0; kw < 2; kw++) {
++                        w_cat[(co*4 + kh*2 + kw)*ne03 + ci] =
++                            *(const float *) (s + kh*nb01 + kw*nb00);
++                    }
++                }
++            }
++        }
++
++        // 2) source transpose: x_t[pix*Cin + ci] = src1[ci][ih][iw]
++        for (int64_t ci = ith; ci < ne12; ci += nth) {
++            for (int64_t ih = 0; ih < ne11; ih++) {
++                const float * s = (const float *) ((const char *) src1->data + ci*nb12 + ih*nb11);
++                float * d = x_t + ih*ne10*ne12;
++                for (int64_t iw = 0; iw < ne10; iw++) {
++                    d[iw*ne12 + ci] = s[iw];
++                }
++            }
++        }
++        ggml_barrier(params->threadpool);
++
++        // 3) one GEMM: O[m][pix] = sum_ci W_cat[m][ci] * X[ci][pix]
++        const bool gemm_ok = llamafile_sgemm(params, ne02*4, NP, ne03,
++                                             w_cat, ne03,
++                                             x_t,   ne12,
++                                             o_buf, ne02*4,
++                                             GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32);
++        ggml_barrier(params->threadpool);
++
++        if (gemm_ok) {
++            // 4) phase scatter, one dst plane (Cout) per thread.
++            // tinyBLAS writes C[ldc*n + m] -- the ggml {m, n} convention with m
++            // FASTEST -- so the staged output is O[pix][co*4 + p], NOT
++            // O[p*Cout + co][pix]. (Reading it the other way round is not a
++            // rounding difference: it lands unrelated products in every pixel.)
++            const int64_t ldc = ne02*4;
++            for (int64_t co = ith; co < ne02; co += nth) {
++                char * d = (char *) dst->data + co*nb2;
++                const float * o = o_buf + co*4;
++                for (int64_t ih = 0; ih < ne11; ih++) {
++                    float * r0 = (float *) (d + (2*ih + 0)*nb1);
++                    float * r1 = (float *) (d + (2*ih + 1)*nb1);
++                    for (int64_t iw = 0; iw < ne10; iw++) {
++                        r0[2*iw + 0] = o[0];
++                        r0[2*iw + 1] = o[1];
++                        r1[2*iw + 0] = o[2];
++                        r1[2*iw + 1] = o[3];
++                        o += ldc;
++                    }
++                }
++            }
++            return;
++        }
++        // not handled by tinyBLAS (k % 8, m % 4, n < 2 ...): fall through to the
++        // upstream path below, which rebuilds both permutes on thread 0.
++    }
++#endif  // GGML_USE_LLAMAFILE
++
+     if (ith == 0) {
+-        memset(params->wdata, 0, params->wsize);
++        // patch 0013: zero only the region the two permutes below actually
++        // write, not the whole params->wsize. The k==s==2 fast path above needs
++        // one extra staging buffer of dst size, which raises the GRAPH-wide
++        // work_size -- and this path's memset reads params->wsize, i.e. that
++        // graph-wide maximum. A graph that mixes a stride-4 and a stride-2
++        // conv_transpose (vggt-1b / vggt-omega / mapanything's resize_layers
++        // loop does) would then charge the extra buffer to the stride-4 node,
++        // which does not use it. The permutes overwrite every element of
++        // [0, nk) and [nk, nk + ne13*ne10*ne11*ne12), so nothing downstream
++        // reads the bytes this no longer clears.
++        memset(params->wdata, 0,
++               (size_t) (nk + ne13*ne10*ne11*ne12) * sizeof(kernel_t));
+ 
+         // permute kernel data (src0) from (Kw x Kh x Cout x Cin) to (Cin x Kw x Kh x Cout)
+         {
+@@ -8564,16 +8878,136 @@ static void ggml_compute_forward_pad_f32(
+ }
+ 
+ 
++// ggml_compute_forward_pad_f32_replicate  (patch 0011)
++//
++// op_params[8] == 2, i.e. ggml_pad_ext_replicate(). Before this patch the CPU
++// implemented only zero (0) and circular (1), and ggml_compute_forward_pad
++// read the parameter through a (bool) cast, so mode 2 would have silently run
++// the CIRCULAR path. src/vggt_graph.cpp therefore kept the CPU on the
++// 4-cont + 4-concat edge-replication chain (pad_replicate_moge): 46 sites,
++// 184 concat + 184 view + 184 cont nodes that no other backend has (CUDA has
++// patch 0004, Vulkan patch 0009). tests/cpu_ops_bench.cpp section E2 measures
++// that chain at 115-122 ms against 42-44 ms for ONE pad kernel of the same
++// dst traffic, weighted over the real 4/14/14/14 moge pad sites.
++//
++// Two paths, both bit-exact, selected PER CALL by
++// MAPGGML_NO_CPU_PAD_REPLICATE (getenv() != nullptr counts as SET even for an
++// empty string, so the fast arm must UNSET it):
++//   unset (default)  row copy -- memcpy the interior of every source row and
++//                    write the two clamped edge elements
++//   set              the generic clamped-index loop, shaped like the
++//                    zero/circular loops above
++// The control arm exists so the kernel choice can be A/B'd inside ONE process;
++// a two-binary A/B is what made the first patch-0010 numbers unreproducible.
++static void ggml_compute_forward_pad_f32_replicate(
++    const ggml_compute_params * params,
++          ggml_tensor * dst) {
++
++    const ggml_tensor * src0 = dst->src[0];
++
++    assert(dst->nb[0] == sizeof(float));
++
++    const int ith = params->ith;
++    const int nth = params->nth;
++
++    GGML_TENSOR_UNARY_OP_LOCALS
++
++    float * dst_ptr = (float *) dst->data;
++    const int32_t lp0 = ggml_get_op_params_i32(dst, 0);
++    const int32_t rp0 = ggml_get_op_params_i32(dst, 1);
++    const int32_t lp1 = ggml_get_op_params_i32(dst, 2);
++    const int32_t rp1 = ggml_get_op_params_i32(dst, 3);
++    const int32_t lp2 = ggml_get_op_params_i32(dst, 4);
++    const int32_t rp2 = ggml_get_op_params_i32(dst, 5);
++    const int32_t lp3 = ggml_get_op_params_i32(dst, 6);
++    const int32_t rp3 = ggml_get_op_params_i32(dst, 7);
++
++    const bool generic = getenv("MAPGGML_NO_CPU_PAD_REPLICATE") != nullptr;
++
++    if (generic) {
++        for (int64_t i2 = 0; i2 < ne2; ++i2) {
++            for (int64_t i1 = ith; i1 < ne1; i1 += nth) {
++                for (int64_t i0 = 0; i0 < ne0; ++i0) {
++                    for (int64_t i3 = 0; i3 < ne3; ++i3) {
++                        const int64_t dst_idx = i3*(ne0*ne1*ne2) + i2*(ne0*ne1) + i1*ne0 + i0;
++
++                        int64_t src_i0 = i0 - lp0;
++                        int64_t src_i1 = i1 - lp1;
++                        int64_t src_i2 = i2 - lp2;
++                        int64_t src_i3 = i3 - lp3;
++                        src_i0 = src_i0 < 0 ? 0 : (src_i0 > ne00 - 1 ? ne00 - 1 : src_i0);
++                        src_i1 = src_i1 < 0 ? 0 : (src_i1 > ne01 - 1 ? ne01 - 1 : src_i1);
++                        src_i2 = src_i2 < 0 ? 0 : (src_i2 > ne02 - 1 ? ne02 - 1 : src_i2);
++                        src_i3 = src_i3 < 0 ? 0 : (src_i3 > ne03 - 1 ? ne03 - 1 : src_i3);
++
++                        const int64_t src_idx =
++                            src_i3*nb03 +
++                            src_i2*nb02 +
++                            src_i1*nb01 +
++                            src_i0*nb00;
++
++                        const float * src_ptr = (const float *)((char *) src0->data + src_idx);
++                        dst_ptr[dst_idx] = *src_ptr;
++                    }
++                }
++            }
++        }
++        return;
++    }
++
++    // row copy: one destination row per iteration, so the interior is a
++    // straight memcpy and only the two clamped edge elements are scalar
++    for (int64_t i1 = ith; i1 < ne1; i1 += nth) {
++        int64_t src_i1 = i1 - lp1;
++        src_i1 = src_i1 < 0 ? 0 : (src_i1 > ne01 - 1 ? ne01 - 1 : src_i1);
++        for (int64_t i3 = 0; i3 < ne3; ++i3) {
++            int64_t src_i3 = i3 - lp3;
++            src_i3 = src_i3 < 0 ? 0 : (src_i3 > ne03 - 1 ? ne03 - 1 : src_i3);
++            for (int64_t i2 = 0; i2 < ne2; ++i2) {
++                int64_t src_i2 = i2 - lp2;
++                src_i2 = src_i2 < 0 ? 0 : (src_i2 > ne02 - 1 ? ne02 - 1 : src_i2);
++
++                const char * src_row = (const char *) src0->data
++                                     + src_i3*nb03 + src_i2*nb02 + src_i1*nb01;
++                float * dst_row = dst_ptr + ((i3*ne2 + i2)*ne1 + i1)*ne0;
++
++                const float * first = (const float *) src_row;
++                const float * last  = (const float *)(src_row + (ne00 - 1)*nb00);
++
++                for (int64_t i0 = 0; i0 < lp0; ++i0) {
++                    dst_row[i0] = *first;
++                }
++                if (nb00 == sizeof(float)) {
++                    memcpy(dst_row + lp0, first, ne00*sizeof(float));
++                } else {
++                    for (int64_t i0 = 0; i0 < ne00; ++i0) {
++                        dst_row[lp0 + i0] = *(const float *)(src_row + i0*nb00);
++                    }
++                }
++                for (int64_t i0 = ne0 - rp0; i0 < ne0; ++i0) {
++                    dst_row[i0] = *last;
++                }
++            }
++        }
++    }
++}
++
++
+ void ggml_compute_forward_pad(
+     const ggml_compute_params * params,
+     ggml_tensor * dst) {
+     const ggml_tensor * src0 = dst->src[0];
+-    const bool circular = (bool) ggml_get_op_params_i32(dst, 8);
++    // patch 0011: 0 = zero, 1 = circular, 2 = replicate. The old code read
++    // this through a (bool) cast, so mode 2 would have silently taken the
++    // CIRCULAR path (2 -> true).
++    const int32_t mode = ggml_get_op_params_i32(dst, 8);
+     switch (src0->type) {
+         case GGML_TYPE_F32:
+             {
+-                if (circular) {
++                if (mode == 1) {
+                     ggml_compute_forward_pad_f32<true>(params, dst);
++                } else if (mode == 2) {
++                    ggml_compute_forward_pad_f32_replicate(params, dst);
+                 } else {
+                     ggml_compute_forward_pad_f32<false>(params, dst);
+                 }
+diff --git a/src/ggml-cpu/vec.h b/src/ggml-cpu/vec.h
+index 59fa88f..1f1b7d9 100644
+--- a/src/ggml-cpu/vec.h
++++ b/src/ggml-cpu/vec.h
+@@ -1020,13 +1020,6 @@ inline static void ggml_vec_gelu_f32(const int n, float * y, const float * x) {
+ }
+ #endif
+ 
+-inline static void ggml_vec_gelu_erf_f32(const int n, float * y, const float * x) {
+-    for (int i = 0; i < n; ++i) {
+-        float xi = x[i];
+-        y[i] = 0.5f*xi*(1.0f + erff(xi*SQRT_2_INV));
+-    }
+-}
+-
+ inline static float ggml_gelu_quick_f32(float x) {
+     return x*(1.0f/(1.0f+expf(GELU_QUICK_COEF*x)));
+ }
+@@ -1280,6 +1273,48 @@ inline static __m256 ggml_v_silu(__m256 x) {
+     return _mm256_div_ps(x, one_plus_exp_neg_x);
+ }
+ 
++// erf(x) in single precision vector: erf(x)/x fitted on [0,4] by a degree-18
++// Chebyshev series in z = x^2, evaluated in DOUBLE (__m256d, 4-wide x2) — the
++// float32 power-basis Horner of the same fit is ill-conditioned (2e-3 error).
++// Measured over [-6,6] against erff(): max abs err 5.96e-8, max ULP diff 1
++// (120001-point sweep, 0 points > 1 ULP).
++inline static __m256d ggml_v_erf_poly_d(__m256d z) {
++    static const double c[19] = {
++         1.12837916696481733e+00, -3.76126382833230688e-01,  1.12837867804107816e-01,
++        -2.68660172338103659e-02,  5.22372259036727946e-03, -8.54572987671116608e-04,
++         1.20376666136175165e-04, -1.48406842301566967e-05,  1.61614993064895910e-06,
++        -1.55605018755705228e-07,  1.31374219883334853e-08, -9.56397652076503133e-10,
++         5.86286032047853726e-11, -2.93908542882473890e-12,  1.16284926608258301e-13,
++        -3.46775711286869810e-15,  7.28472803769432795e-17, -9.56913037459698624e-19,
++         5.89451138282030349e-21 };
++    __m256d p = _mm256_set1_pd(c[18]);
++    for (int k = 17; k >= 0; --k) {
++        p = _mm256_fmadd_pd(p, z, _mm256_set1_pd(c[k]));
++    }
++    return p;
++}
++
++inline static __m256 ggml_v_erff(__m256 x) {
++    const __m256 sign = _mm256_and_ps(x, _mm256_set1_ps(-0.0f));
++    const __m256 axf  = _mm256_andnot_ps(_mm256_set1_ps(-0.0f), x);
++    // clamp z to 16 (x = 4) so the polynomial stays inside its fitted range;
++    // then clamp the result to 1 (erf saturates; |x| > 4 has erfc < 1.5e-8)
++    const __m256 zf   = _mm256_min_ps(_mm256_mul_ps(axf, axf), _mm256_set1_ps(16.0f));
++
++    const __m256d lo = _mm256_cvtps_pd(_mm256_castps256_ps128(axf));
++    const __m256d lz = _mm256_cvtps_pd(_mm256_castps256_ps128(zf));
++    const __m256d hi = _mm256_cvtps_pd(_mm256_extractf128_ps(axf, 1));
++    const __m256d hz = _mm256_cvtps_pd(_mm256_extractf128_ps(zf, 1));
++
++    const __m256d rlo = _mm256_min_pd(_mm256_mul_pd(lo, ggml_v_erf_poly_d(lz)), _mm256_set1_pd(1.0));
++    const __m256d rhi = _mm256_min_pd(_mm256_mul_pd(hi, ggml_v_erf_poly_d(hz)), _mm256_set1_pd(1.0));
++
++    const __m128 flo = _mm256_cvtpd_ps(rlo);
++    const __m128 fhi = _mm256_cvtpd_ps(rhi);
++    const __m256 r = _mm256_insertf128_ps(_mm256_castps128_ps256(flo), fhi, 1);
++    return _mm256_or_ps(r, sign);
++}
++
+ #elif defined(__SSE2__) // __AVX2__ / __ARM_NEON
+ 
+ #if defined(__FMA__)
+@@ -1388,6 +1423,44 @@ inline static vfloat32m2_t ggml_v_silu_m2(vfloat32m2_t x, int vl) {
+ 
+ #endif // __ARM_NEON / __AVX2__ / __SSE2__ / __riscv_v_intrinsic
+ 
++// gelu with the exact erf: y = 0.5*x*(1 + erf(x/sqrt(2))).
++//
++// OPT-IN via MAPGGML_AVX2_GELU_ERF (MoGe2Impl::configure_backend_env sets it
++// for moge2/moge3 only). The SIMD path is NOT bit-identical to the scalar
++// erff() loop: even a max-1-ULP erf (120001-point sweep, 0 points > 1 ULP)
++// changes 315/4096 sampled gelu lanes (max abs 2.384e-7) because the shipped
++// formula 0.5f*x*(1.0f + erff(...)) subtracts two near-1 values once x < -2 —
++// 1 ULP in erf becomes ~1e-4 relative in 1+erf. That is enough to push the
++// pi3 q5_K CPU gate cell (baseline 0.05739 against a 0.06 threshold, 4.4 %
++// margin) over the line, so the default MUST stay the scalar loop.
++//
++// CONTROL ARM: set MAPGGML_NO_AVX2_GELU_ERF=1 to force the scalar loop back
++// even when the builder enabled the fast path, so the lever is A/B'd inside
++// ONE binary and ONE process (getenv() != NULL counts as SET even for an empty
++// string — AGENTS pitfall #30c). The builder uses setenv(..., 0) on the
++// positive variable, so the negative arm is the only way to turn it off.
++inline static void ggml_vec_gelu_erf_f32(const int n, float * y, const float * x) {
++    int i = 0;
++#if defined(__AVX2__) && defined(__FMA__)
++    if (getenv("MAPGGML_AVX2_GELU_ERF") != NULL &&
++        getenv("MAPGGML_NO_AVX2_GELU_ERF") == NULL) {
++        const __m256 v_inv  = _mm256_set1_ps(SQRT_2_INV);
++        const __m256 v_half = _mm256_set1_ps(0.5f);
++        const __m256 v_one  = _mm256_set1_ps(1.0f);
++        for (; i + 7 < n; i += 8) {
++            const __m256 vx = _mm256_loadu_ps(x + i);
++            const __m256 vr = ggml_v_erff(_mm256_mul_ps(vx, v_inv));
++            const __m256 vy = _mm256_mul_ps(_mm256_mul_ps(v_half, vx), _mm256_add_ps(v_one, vr));
++            _mm256_storeu_ps(y + i, vy);
++        }
++    }
++#endif
++    for (; i < n; ++i) {
++        const float xi = x[i];
++        y[i] = 0.5f*xi*(1.0f + erff(xi*SQRT_2_INV));
++    }
++}
++
+ inline static void ggml_vec_silu_f16(const int n, ggml_fp16_t * y, const ggml_fp16_t * x) {
+     for (int i = 0; i < n; ++i) {
+         y[i] = ggml_silu_f16(x[i]);

@@ -1,0 +1,7 @@
+model	arm	round	min_ms	p50_ms	load_before	load_after
+moge2	direct	1	2344.98	2399.00	8.06	14.31
+moge2	old	1	2372.72	2392.17	14.31	19.18
+moge2	old	2	2310.63	2363.66	19.18	24.26
+moge2	direct	2	2399.45	2418.50	24.26	25.41
+moge2	direct	3	2391.45	2426.80	25.41	28.88
+moge2	old	3	2269.15	2286.21	28.88	27.43

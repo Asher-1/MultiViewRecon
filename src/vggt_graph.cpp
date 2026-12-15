@@ -11295,6 +11295,15 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     // the FP16 accumulator, so the default must stay upstream.
     void configure_backend_env() const override {
         setenv("MAPGGML_F16_GEMM_ACC32", "1", 1);
+        // CPU-only AVX2 gelu_erf (ggml patch 0018). Opt-in because the SIMD
+        // erf is within 1 ULP of erff() but NOT bit-identical, and that is
+        // enough to push the pi3 q5_K gate cell (0.05739 vs a 0.06 threshold,
+        // 4.4 % margin) over the line. moge2/moge3 are the only archs that
+        // take it; setenv(..., 0) so an explicit caller override still wins
+        // for the same-binary A/B control arm.
+        if (be.name == "CPU") {
+            setenv("MAPGGML_AVX2_GELU_ERF", "1", 0);
+        }
     }
 
     ggml_tensor* conv3x3_rep_moge(ggml_context* ctx, const std::string& p,

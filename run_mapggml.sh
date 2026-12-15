@@ -276,13 +276,6 @@ check_submodules() {
     info "initializing git submodule ${need:+($need)}..."
     run git -C "$REPO_ROOT" "${args[@]}"
   }
-  # mapanything-src carries a local delta (third_party/mapanything-patches);
-  # apply it idempotently whenever that submodule is in play, so the python
-  # side always sees the patched tree without a manual step.
-  if [[ "$need" == "mapanything-src" ]]; then
-    bash "$CPP/scripts/apply_mapanything_patches.sh" >/dev/null \
-      || die "failed to apply the mapanything-src local delta (see third_party/mapanything-patches/README.md)"
-  fi
   return 0
 }
 

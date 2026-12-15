@@ -1,0 +1,118 @@
+torch CPU op-level profile, OFFICIAL moge2, 518x518 S=1
+torch 2.6.0+cu124  threads 24 (interop 24)  mkldnn True
+unprofiled min-of-3 wall : 1702.16 ms
+profiled iteration wall : 1726.04 ms  (profiler overhead 1.01x)
+sum of self CPU time    : 1648.41 ms  (0.97x the unprofiled wall -- torch's CPU ops are internally multithreaded, so self time sums above the wall clock)
+
+FAMILIES (self CPU time, share of the profiled self total)
+
+  family                                      self ms   share    calls
+  GEMM (linear/mm/addmm)                       807.32  48.98%      200
+  other: aten::mkldnn_convolution              375.22  22.76%       57
+  other: aten::_scaled_dot_product_flash_attention_for_cpu     241.75  14.67%       24
+  copy / contiguous                             41.39   2.51%      208
+  other: aten::upsample_bilinear2d              32.18   1.95%        5
+  add                                           31.74   1.93%       74
+  conv2d / conv_transpose2d                     24.37   1.48%      201
+  gelu / relu / erf                             23.06   1.40%       48
+  other: aten::replication_pad2d                22.42   1.36%       36
+  cat (concat)                                  13.04   0.79%       16
+  mul                                           11.65   0.71%       54
+  other: aten::exp                               5.92   0.36%        2
+  other: aten::clamp_min                         5.33   0.32%       24
+  layer_norm                                     5.17   0.31%      104
+  view / reshape / permute (free)                2.45   0.15%     1161
+  other: aten::empty                             1.33   0.08%      442
+  other: aten::as_strided                        0.63   0.04%      611
+  other: aten::t                                 0.59   0.04%       99
+  other: aten::as_strided_                       0.49   0.03%       68
+  other: aten::empty_strided                     0.33   0.02%       39
+  scaled_dot_product_attention                   0.26   0.02%       24
+  other: aten::sum                               0.18   0.01%        1
+  other: aten::empty_like                        0.17   0.01%       44
+  pad                                            0.13   0.01%       36
+  other: aten::dropout                           0.12   0.01%       72
+  upscale / interpolate                          0.12   0.01%        3
+  other: aten::fill_                             0.12   0.01%        7
+  other: aten::resize_                           0.11   0.01%      103
+  other: aten::unbind                            0.09   0.01%       24
+  other: aten::div                               0.08   0.00%        4
+  other: aten::gt                                0.07   0.00%        4
+  other: aten::sigmoid                           0.07   0.00%        1
+  other: aten::_slow_conv2d_forward              0.07   0.00%        1
+  other: aten::resolve_conj                      0.06   0.00%      203
+  other: aten::sub                               0.06   0.00%        1
+  other: aten::linspace                          0.04   0.00%       28
+  other: aten::stack                             0.03   0.00%        9
+  other: aten::meshgrid                          0.03   0.00%        7
+  other: aten::_upsample_bilinear2d_aa           0.02   0.00%        1
+  other: aten::unflatten                         0.02   0.00%        5
+  other: aten::bitwise_and_                      0.02   0.00%        1
+  other: aten::clamp_min_                        0.01   0.00%        2
+  other: aten::_linalg_solve_ex                  0.01   0.00%        1
+  other: aten::linalg_lu_solve                   0.01   0.00%        1
+  other: aten::linalg_solve_ex                   0.01   0.00%        1
+  other: aten::split_with_sizes                  0.01   0.00%        1
+  other: aten::all                               0.01   0.00%        2
+  other: aten::linalg_inv_ex                     0.01   0.00%        1
+  other: aten::linalg_lu_factor_ex               0.01   0.00%        1
+  other: aten::relu_                             0.01   0.00%        2
+  other: aten::detach                            0.01   0.00%        5
+  other: aten::flatten                           0.00   0.00%        1
+  other: aten::le                                0.00   0.00%        1
+  other: aten::ones                              0.00   0.00%        2
+  other: aten::any                               0.00   0.00%        1
+  other: aten::mT                                0.00   0.00%        3
+  other: aten::zeros_like                        0.00   0.00%        1
+  other: aten::ones_like                         0.00   0.00%        1
+  other: aten::thnn_conv2d                       0.00   0.00%        1
+  other: aten::broadcast_to                      0.00   0.00%        4
+  other: aten::item                              0.00   0.00%        3
+  other: aten::zeros                             0.00   0.00%        1
+  other: aten::__iand__                          0.00   0.00%        1
+  other: aten::new_empty                         0.00   0.00%        2
+  other: aten::diagonal                          0.00   0.00%        1
+  other: aten::view_as                           0.00   0.00%        1
+  other: aten::_reshape_alias                    0.00   0.00%        1
+  other: aten::concat                            0.00   0.00%        1
+  other: aten::_local_scalar_dense               0.00   0.00%        3
+  other: aten::zero_                             0.00   0.00%        3
+  other: aten::_nnpack_available                 0.00   0.00%        1
+  other: aten::is_nonzero                        0.00   0.00%        1
+  other: aten::lift_fresh                        0.00   0.00%        5
+  other: aten::detach_                           0.00   0.00%        5
+  other: aten::resolve_neg                       0.00   0.00%        3
+
+TOP 30 OPS (self CPU time)
+
+  op                                                  self ms   share    calls
+  aten::addmm                                          804.75  48.82%       99
+  aten::mkldnn_convolution                             375.22  22.76%       57
+  aten::_scaled_dot_product_flash_attention_for_cpu     241.75  14.67%       24
+  aten::copy_                                           41.19   2.50%      134
+  aten::upsample_bilinear2d                             32.18   1.95%        5
+  aten::add                                             31.70   1.92%       73
+  aten::_convolution                                    23.76   1.44%       67
+  aten::gelu                                            22.99   1.39%       24
+  aten::replication_pad2d                               22.42   1.36%       36
+  aten::cat                                             13.04   0.79%       16
+  aten::mul                                             11.53   0.70%       52
+  aten::exp                                              5.92   0.36%        2
+  aten::clamp_min                                        5.33   0.32%       24
+  aten::native_layer_norm                                5.01   0.30%       52
+  aten::linear                                           2.44   0.15%       99
+  aten::empty                                            1.33   0.08%      442
+  aten::view                                             0.71   0.04%      379
+  aten::as_strided                                       0.63   0.04%      611
+  aten::t                                                0.59   0.04%       99
+  aten::transpose                                        0.53   0.03%      247
+  aten::as_strided_                                      0.49   0.03%       68
+  aten::expand                                           0.48   0.03%      126
+  aten::empty_strided                                    0.33   0.02%       39
+  aten::convolution                                      0.32   0.02%       67
+  aten::scaled_dot_product_attention                     0.26   0.02%       24
+  aten::conv2d                                           0.25   0.02%       58
+  aten::select                                           0.22   0.01%       80
+  aten::reshape                                          0.20   0.01%      156
+  aten::sum                                              0.18   0.01%        1
+  aten::empty_like                                       0.17   0.01%       44

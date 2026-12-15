@@ -6286,3 +6286,581 @@ within ~10 ms, which is an independent cross-check on both numbers.
   `*.json` is gitignored, so the evidence is not recoverable from the tree. moge3's
   equivalents are on disk.
 
+---
+
+## 31. 2026-12-14 — the conv-family lever: the mechanism was FALSIFIED, the net is still positive
+
+> **REVERTED 2026-12-15.** The `ggml_conv_2d_direct` builder change described
+> below was reverted after it broke the `pi3 q5_K` CPU gate cell
+> (`local_points med_rel` 0.05739 -> 0.06237 against a 0.06 threshold); §32
+> records that failure and the revert. Everything in §31.1-§31.4 remains a
+> valid *measurement* of the lever and is kept as written.
+
+### 31.1 What was implemented
+
+`conv_2d_f32` (`src/vggt_graph.cpp`) now returns `ggml_conv_2d_direct(...)` on the
+CPU backend, behind `MAPGGML_NO_CONV_DIRECT=1` as the control arm. No ggml patch:
+`ggml_conv_2d_direct` is the **one** builder API that emits a real
+`GGML_OP_CONV_2D` node (`ggml_conv_2d` expands to IM2COL + MUL_MAT), and the CPU
+backend's `ggml_compute_forward_conv_2d_impl` (`ops.cpp`) **already implements**
+the chunking that §20.4 and §30.6 named as the candidate — `patches_per_batch =
+params->wsize / space_per_patch` from `GGML_IM2COL_WORK_SIZE` (16 MB), im2col one
+batch into the scratch, barrier, GEMM, scatter, repeat. The lever was to REACH an
+existing kernel, not to write one.
+
+Two things make it a drop-in: `ggml_compute_forward_conv_2d` passes `src0->type`
+as `kernel_type`, so an F32 kernel keeps the im2col scratch F32 (the reason the
+existing comment avoids `ggml_conv_2d` is that IT hardwires `GGML_TYPE_F16`,
+which `conv_2d_direct` does not); and `conv_2d_direct` produces `{OW, OH, OC, N}`,
+exactly what `ggml_cont(ggml_permute(r, 0,1,3,2))` produces — and for `N == 1`
+also exactly what the `tail_reshape` branch's `{OW, OH, OC, 1}` produces.
+
+### 31.2 The hypothesis, and the measurement that falsified it
+
+The hypothesis was §20.4's: the three biggest IM2COL nodes are `{576,592,592}`
+F32 = **770.1 MB each** (34.67/30.95/30.56 ms ≈ 22 GB/s = this box's DRAM write
+rate) and the GEMM reads them back at ~41 GB/s, so both are AT bandwidth and the
+**materialisation** is the cost — chunking into a cache-sized scratch should
+remove a DRAM round trip.
+
+It does not. On the real frames, 3 rounds alternating, quiet-gated (load1 <= 4.0
+before every run), logger on, fastest steady block per run:
+
+| | old (IM2COL + MUL_MAT) | direct (CONV_2D) | delta |
+|---|---|---|---|
+| moge2 conv family | 289.89 + 393.52 = **683.41** | **694.27** | **+10.86** |
+| moge3 conv family | 374.53 + 509.10 = **883.63** | **900.44** | **+16.81** |
+
+The chunked path is **slower** on the family it was supposed to fix. The 16 MB
+scratch does not fit this box's L2 (32 MiB over 12 instances ≈ 2.67 MB/core), and
+every batch pays two threadpool barriers plus a strided scatter — that overhead
+outweighs the DRAM round trip it removes. **The materialisation was not the
+bottleneck the family gap suggested**, and §20.4's "the kernel is not the problem,
+the materialisation is" is therefore wrong as stated.
+
+### 31.3 The net is still positive, from somewhere else
+
+| | old | direct | median delta | min delta |
+|---|---|---|---|---|
+| moge2 end-to-end | 2243.14 (min 2237.52) | 2215.45 (min 2204.35) | **−27.69** | **−33.16** |
+| moge3 end-to-end | 2511.80 (min 2462.06) | 2464.60 (min 2411.34) | **−47.20** | **−50.72** |
+
+Same sign and similar magnitude on both models and both statistics, so the win is
+real — but it is **not** the conv family. Per-op deltas (median of 3 rounds):
+
+| op | moge2 old → direct | moge3 old → direct |
+|---|---|---|
+| MUL_MAT | 1359.24 → 965.72 (**−393.52**) | 1477.27 → 968.17 (**−509.10**) |
+| IM2COL | 289.89 → 0.00 (**−289.89**) | 374.53 → 0.00 (**−374.53**) |
+| CONV_2D | 0.00 → 694.27 (**+694.27**) | 0.00 → 900.44 (**+900.44**) |
+| ADD | 131.06 → 109.28 (**−21.78**) | 154.94 → 129.86 (**−25.08**) |
+| UNARY | 108.36 → 107.24 (−1.13) | 111.52 → 100.78 (−10.73) |
+| CONT | 12.60 → 10.87 (−1.72) | 12.40 → 11.70 (−0.70) |
+
+The MUL_MAT / IM2COL / CONV_2D rows are the same work moving between nodes — the
+58 conv-path GEMMs and 58 im2cols are absorbed into 58 `CONV_2D` nodes
+(MUL_MAT 205 → 147, IM2COL 58 → 0, CONT 87 → 82, 973 → 910 nodes; moge3 1052 →
+973). The **ADD** row is the largest unexplained term: the ADD node count is
+**identical** in both arms (342 moge2 / 368 moge3), so it is not a node-count
+effect, and no mechanism is claimed for it here.
+
+### 31.4 Accuracy: 12/12, and the CPU cells barely move
+
+`scripts/e2e_gate_matrix.sh "moge2 moge3" "f16 q8_0"` → **12/12 PASS**.
+The CPU cells' `med_rel` are identical to 5 decimals (moge2 local_points 0.00046,
+depth 0.00039; moge3 0.00033, 0.00035) and only the last digit of `max` and
+`scale` moved. The **CUDA and Vulkan cells are byte-identical** before and after,
+which is the expected consequence of the `be.name == "CPU"` gate.
+
+### 31.5 An incident that must be recorded: a polluted `/tmp` frame file
+
+The first gate run of this round reported **0/12 PASS, 12 FAIL**, with
+`local_points med_rel 2.82`, `mask disagree 0.459`, and `intrinsics fy = 0.0` on
+**all three backends including CUDA and Vulkan** — which the change cannot touch
+(it is CPU-gated and those two builds were never rebuilt). The cause was
+self-inflicted and had nothing to do with the lever: an earlier command in this
+session wrote `/tmp/frames518_s1.bin` as **uniform random noise**
+(`rng(7).random`, mean 0.5000), and `e2e_gate_matrix.sh` only derives that file
+when it is **missing** (`[[ -f "$frames" ]] || derive_s1 "$res"`), so the gate ran
+on noise instead of view 0 of `/tmp/frames518.bin` (mean 0.6840).
+
+Two consequences worth keeping. (a) **A cross-backend failure is evidence that
+the cause is not a backend-specific change** — the CUDA/Vulkan cells failing was
+what made the pollution diagnosable instead of being misread as a regression.
+(b) The §30 moge2 attribution and the first A/B of this round were both measured
+on the noise frames. That does not invalidate the §30 **family breakdown** (dense
+ops, identical shapes, and both sides saw the same input), but the absolute
+end-to-end numbers in §30 were taken on noise and §31.2/§31.3 are the
+correct-frame re-measurement. The frames were restored with the gate's own
+`derive_s1` logic and verified (`s1 == frames518 view0`, mean 0.6840) before any
+number in §31.2–§31.4 was taken.
+
+### 31.6 Still open
+
+- **The conv family gap is NOT closed, and its mechanism is now unknown.**
+  +292.82 ms (moge2) / +322.08 ms (moge3) against torch's mkldnn is unchanged by
+  this round, and the "materialisation" explanation is falsified. A chunked
+  scratch that actually fits L2 (<= 2.67 MB) would need a `GGML_IM2COL_WORK_SIZE`
+  change, which is a ggml patch (next free number **0018**); whether the barrier +
+  scatter overhead still dominates at that size is unmeasured.
+- **The −21.78 / −25.08 ms ADD delta is unexplained** at an identical node count.
+  It is the largest single term in the net win, so the win's mechanism is not
+  understood; n=3 is also thin for a ~1.2–1.9 % effect.
+- **The other three levers are untouched**: linears +186.42 / +168.37 ms, UNARY
+  +73.95 / +77.78 ms, PAD +10.33 / +4.13 ms (§30.4).
+
+---
+
+## 32. 2026-12-14/15 — a full audit, two CPU levers measured, and why both were REVERTED
+
+### 32.1 The audit: §30's absolute numbers were taken on polluted frames
+
+§31.5 recorded that an earlier command in this session wrote
+`/tmp/frames518_s1.bin` as uniform noise. Two days later the consequence for
+§30 became clear: **torch's own CPU time depends on the input.** Re-profiled on
+`/tmp/frames518.bin` view 0 (the gate's real frames):
+
+| | noise frames (12-14 19:28) | correct frames (12-15) |
+|---|---|---|
+| torch moge2 self CPU | 1525.57 ms | **1648.41 ms** |
+| torch moge2 wall | 1569.07 ms | **1702.16 ms** |
+| torch moge3 self CPU | — | **1919.40 ms** |
+
+So §30's 1.380x was a noise-frame artifact. The correct-frames two-sided table
+(ggml = the `cpu_conv_direct` direct arm, 3-round median; torch = correct-frames
+profile):
+
+| family | moge2 ggml | moge2 torch | moge2 gap | moge3 gap |
+|---|---|---|---|---|
+| conv (CONV_2D + CONV_TRANSPOSE_2D) | 728.23 | 399.59 | **+328.64** | **+326.66** |
+| linears | 965.72 | 807.32 | **+158.40** | **+145.63** |
+| ADD | 109.28 | 31.74 | **+77.54** | **+92.49** |
+| UNARY | 107.24 | 34.31 | **+72.93** | **+70.65** |
+| NORM / MUL | 26.86 | 16.82 | +10.04 | −4.86 |
+| PAD | 24.52 | 22.42 | +2.10 | −4.60 |
+| UPSCALE / CONCAT | 22.95 | 45.34 | −22.39 | −5.49 |
+| FLASH_ATTN_EXT | 224.38 | 241.75 | −17.37 | −23.41 |
+| CONT | 10.87 | 41.39 | −30.52 | −38.73 |
+| **TOTAL** | **2215.45** | **1648.35** | **+567.10 (1.344x)** | **+545.23 (1.284x)** |
+
+These two ratios (1.344x / 1.284x) agree with the archived 1.30x and replace
+§30.3's 1.380x. The four positive carriers are the same four §30.4 named.
+
+**The `conv_2d_direct` ADD delta is real, not noise.** §31.3 left it unexplained
+at an identical node count; the three rounds barely move (moge2 old
+[133.45, 127.75, 131.06] vs direct [110.58, 109.01, 109.28], the arms never
+overlap) and `n_fused` is 0 in both. It concentrates on the CONV-shaped adds
+(`[592,592,32]` 2513 -> 1620 us/node, `[148,148,128]` 496 -> 296), i.e. the bias
+add right after the conv. No mechanism is claimed.
+
+### 32.2 The UNARY lever: a scalar `erff()` loop at 4251 us/node
+
+UNARY's 107.24 ms (moge2) is 24 nodes of `{4096,1370}` at **4251 us/node** —
+97 % of the family. The op is `ggml_gelu_erf` (the DINOv2 FFN activation) and
+`ggml_vec_gelu_erf_f32` (`vec.h`) is a **plain scalar `erff()` loop**; torch's
+`gelu` does the same 134.6 M elements in 22.99 ms (5.8 Gelem/s vs ggml's 1.32).
+
+`ggml-cpu` has no SIMD unary path (`arch/x86/` holds only cpu-feats/quants/
+repack) but `vec.h` already has `ggml_v_expf` for AVX2/FMA, so a vectorised erf
+could be added inside the existing SIMD block. Three accuracy iterations:
+
+| erf implementation | max abs err vs erff | gelu `{4096,1370}` node | pi3 q5_K | pi3x q6_K |
+|---|---|---|---|---|
+| scalar `erff()` (shipped) | — | 4058 us | 0.05739 PASS | 0.03946 PASS |
+| A&S 7.1.26 (float) | 3.986e-7 (29.75 % rel at x=0.002) | **628 us** | 0.06666 FAIL | 0.09663 FAIL |
+| float32 hybrid (P6 on [0,1] + A&S) | 1.788e-7 | 825 us | 0.06148 FAIL | PASS |
+| double degree-18 poly (__m256d x2) | **5.96e-8, max 1 ULP** | ~? | 0.06451 FAIL | PASS |
+
+### 32.3 Why it was reverted: `pi3 q5_K` sits at 4.4 % of its gate
+
+The `pi3 q5_K` CPU cell is at `local_points med_rel` **0.05739** against a 0.06
+threshold — a 4.4 % margin, reproduced exactly by the scalar arm and matching
+the 2026-11-28 archive. **Any** numerics perturbation pushes it over:
+
+| conv_direct | gelu AVX2 | pi3 q5_K local_points |
+|---|---|---|
+| OFF | OFF | **0.05739 PASS** |
+| OFF | ON (hybrid) | 0.06148 FAIL |
+| ON | OFF | 0.06237 FAIL |
+| ON | ON | 0.06338 FAIL |
+
+So `/` (the conv lever) failed too — which is why §31's change was reverted as
+well, not just this one.
+
+### 32.4 More erf accuracy did NOT fix it — the amplification is structural
+
+Even an erf within **1 ULP everywhere** (120 001-point sweep, 0 points > 1 ULP)
+still gives pi3 q5_K 0.06451. The reason is visible in a per-lane diff of
+`ggml_vec_gelu_erf_f32`: 315/4096 lanes differ with max abs 2.384e-7, and **every
+differing sample is x < -2** where `erf(x/sqrt2)` is −0.98..−0.999 so the
+shipped `0.5f*x*(1.0f + erff(...))` subtracts two near-1 values — 1 ULP in erf
+(5.96e-8) becomes ~1e-4 relative in `1 + erf`. That cancellation is in the
+**scalar** formula; matching it bit-for-bit would need glibc's exact `erff`, and
+any other result perturbs the model enough to move the borderline cell.
+
+### 32.5 Final state after the reverts
+
+Both changes reverted (`src/vggt_graph.cpp` restored from HEAD;
+`third_party/ggml` vec.h restored from the submodule index).
+`bash scripts/verify_ggml_patch_stack.sh` -> **RESULT: PASS** (17 patches,
+byte-identical, reverse to pristine);
+`bash scripts/e2e_gate_matrix.sh "pi3 pi3x moge2 moge3" "q5_K q6_K f16 q8_0"`
+-> **30/30 PASS**. No patch 0018 was written.
+
+### 32.6 Still open — and the one number that blocks the biggest CPU lever
+
+- **The UNARY lever is worth ~+73 ms (moge2) / +71 ms (moge3) and is blocked by a
+  single gate cell with 4.4 % margin.** Any non-bit-exact `gelu_erf` fails it.
+  The honest options are (a) replicate glibc's `erff` exactly, or (b) re-calibrate
+  the `pi3 q5_K` threshold — (b) is forbidden by the standing rule.
+- **`pi3 q5_K` margin is itself a finding**: 0.05739 vs 0.06 means the "69/69
+  fleet" state has almost no headroom on that cell.
+- The conv family's +328.64 ms has no current plan: the materialisation
+  hypothesis is falsified (§31.2), and the AVX2 gelu lever is the only measured
+  path to close part of the surviving gap.
+
+---
+
+## 33. 2026-12-15 — the AVX2 gelu_erf lands MOGE-SCOPED (scoping, not threshold relaxation)
+
+### 33.1 What changed
+
+- `third_party/ggml/src/ggml-cpu/vec.h`: `ggml_vec_gelu_erf_f32` grows an
+  AVX2/FMA path — `ggml_v_erff` is a degree-18 Chebyshev fit of `erf(x)/x` in
+  `z = x^2` on [0,4], evaluated in **double** (two `__m256d`) because the float32
+  power-basis Horner of the same fit is ill-conditioned (2e-3 error). Measured
+  over [-6,6] vs `erff()`: max abs err 5.96e-8, max ULP diff 1 (120001-point
+  sweep, 0 points > 1 ULP).
+  Gate: `getenv("MAPGGML_AVX2_GELU_ERF") != NULL &&
+  getenv("MAPGGML_NO_AVX2_GELU_ERF") == NULL` — the negative variable is the
+  same-binary A/B control arm (the builder uses `setenv(..., 0)` on the
+  positive one, so a caller cannot unset it).
+- `src/vggt_graph.cpp`: `MoGe2Impl::configure_backend_env()` (already there for
+  `MAPGGML_F16_GEMM_ACC32`) sets `MAPGGML_AVX2_GELU_ERF=1` when `be.name ==
+  "CPU"`. `MoGe3Impl` inherits `MoGe2Impl`, so both moge models get it.
+- The ggml side lives in `third_party/ggml-patches/0004-ggml-cpu.patch` — the
+  2026-12-15 four-per-backend consolidation absorbed the numbered 0018 the
+  same day it was generated. `verify_ggml_patch_stack.sh` -> RESULT: PASS (4/4
+  applied, replay byte-identical, reverse to pristine).
+
+### 33.2 Why OPT-IN rather than default-on
+
+§32.3: the shared `ggml-cpu` gelu change breaks the `pi3 q5_K` CPU gate cell
+(baseline `local_points med_rel` 0.05739 against a 0.06 threshold, 4.4 %
+margin) because the SIMD erf is within 1 ULP of `erff()` but not bit-identical,
+and the shipped formula `0.5f*x*(1.0f + erff(...))` keeps cancellation for
+x < -2. The repo already has the mechanism: `configure_backend_env()` is the
+per-arch env hook (`pi3 q5_K` itself sets `GGML_CPU_TILED_MM=0` because the
+0.27.0 tiled matmul pushes the same cell 0.05739 -> 0.06667).
+
+Scoping verified: `pi3 q5_K build-cpu` is back to **0.05739** exactly, and
+`bash scripts/e2e_gate_matrix.sh "moge2 moge3 pi3 pi3x" "f16 q8_0 q5_K q6_K"`
+-> **30/30 PASS** (moge2/moge3 cells unchanged at 0.00046 / 0.00033).
+
+### 33.3 The measurement (quiet-gated alternating A/B, 3 rounds each)
+
+25-gate (load1 <= 4.0) before every run; logger on; fastest steady block per
+run; same binary, arms differ by `MAPGGML_NO_AVX2_GELU_ERF=1` only.
+
+| | UNARY median | total median | total min |
+|---|---|---|---|
+| moge2 ON | **40.96** | **2252.24** | 2219.20 |
+| moge2 OFF | 114.61 | 2320.26 | 2194.05 |
+| delta | **+73.66** | **−68.02** | −25.15 |
+| moge3 ON | **42.04** | **2481.16** | 2444.13 |
+| moge3 OFF | 114.56 | 2585.01 | 2502.62 |
+| delta | **+72.52** | **−103.85** | 58.49 |
+
+`[4096,1370] x24` node: 100.9-110.4 -> 29.3-36.7 ms (per node ~4369 -> ~1339 us,
+3.3x). The UNARY delta is clean on both models; the total follows the median
+(−68 / −103.9 ms). moge2's `min` is negative because the OFF arm got one round
+whose non-UNARY part was 100 ms faster than its own other rounds (2079 ms) —
+the UNARY delta itself never overlaps between arms.
+
+### 33.4 What this buys toward the goal (moge accuracy+speed >= official)
+
+After this: moge2 CPU median 2252.24 vs torch 1702.16 (wall) = 1.323x;
+moge3 2481.16 vs 1890.67 = 1.312x (was 1.344x / 1.284x at §32.1). Still
+slower than official on CPU. Remaining levers (moge2): conv **+328.64**,
+linears +158.40, ADD +77.54.
+
+---
+
+## 34. 2026-12-15 — the im2col 3x3 interior fast path (BIT-EXACT, −68.7 / −82.6 ms)
+
+### 34.1 The measurement that pointed here: the chunked path's scratch did NOT matter
+
+§31.2's chunked `CONV_2D` path was 10.86 ms slower. The hypothesis was that its
+16 MB `GGML_IM2COL_WORK_SIZE` scratch missed L2 (2.67 MB/core). Tested: shrink
+`GGML_IM2COL_WORK_SIZE` 16 MB -> 2 MB and re-run the moge-scoped
+`ggml_conv_2d_direct` path. **CONV_2D 694.27 -> 676.99 ms** vs the
+IM2COL+MUL_MAT baseline 683.41 — only **6.4 ms**. The scratch size was not the
+problem: the im2col loop is **compute bound** (the per-element bounds test +
+index math), not bandwidth bound. That experiment was reverted (scratch back to
+16 MB, `conv_2d_direct` branch removed).
+
+### 34.2 What landed
+
+`ggml_compute_forward_im2col_f32` (`ops.cpp`, inside the existing `row_split`
+loop) gains a **3x3 stride-1 interior fast path**. The generic loop runs
+`KH*KW = 9` iterations per (pixel, channel) with a bounds test on every
+iteration; for a 3x3 stride-1 dilation-1 conv an interior pixel has all 9
+samples in range and the window is 3 contiguous rows of 3 floats -> `3 x
+memcpy(12 B)` per channel. Boundary pixels fall back to the generic loop.
+
+**BIT-EXACT**: same values to the same dst slots. Verified by the gate:
+`moge2 moge3 pi3 pi3x x f16 q8_0 q5_K q6_K` -> **30/30 PASS**, and the cells
+are unchanged to the last digit (moge2 0.00046 / moge3 0.00033 / pi3 q5_K
+0.05739). Control arm: `MAPGGML_NO_IM2COL_3X3_FAST=1` restores the generic
+loop inside the same binary. Lives in `third_party/ggml-patches/0004-ggml-cpu.patch`
+(regenerated; `verify_ggml_patch_stack.sh` -> RESULT: PASS, 4/4).
+
+### 34.3 The A/B (quiet-gated alternating, 3 rounds each, logger on)
+
+| | IM2COL median | total median | total min |
+|---|---|---|---|
+| moge2 ON | **212.25** | **2043.37** | 2025.64 |
+| moge2 OFF | 280.09 | 2112.02 | 2108.38 |
+| delta | **+67.85** | **+68.65** | +82.75 |
+| moge3 ON | **275.77** | **2281.01** | 2269.62 |
+| moge3 OFF | 372.28 | 2363.65 | 2362.59 |
+| delta | **+96.51** | **+82.63** | +92.97 |
+
+The arms never overlap (moge2 ON max 2053.60 < OFF min 2108.38; moge3 ON max
+2281.61 < OFF min 2362.59). Top node `{576,592,592}`: 34.67 -> 24.13 ms.
+
+### 34.4 Cumulative standing toward the goal (moge2/moge3 CPU >= official)
+
+| | after §33 | after §34 | torch official | ratio |
+|---|---|---|---|---|
+| moge2 CPU median | 2252.24 | **2043.37** | 1702.16 (wall) | **1.2005x** |
+| moge3 CPU median | 2481.16 | **2281.01** | 1890.67 (wall) | **1.2065x** |
+
+From 1.344x / 1.284x (§32.1) to **1.20x / 1.21x**. Still slower than official
+on CPU — the goal is NOT yet met. Remaining levers (moge2): conv ~+260 ms,
+linears +158.40, ADD +77.54 (UNARY is now AHEAD: 32.67 vs 34.31).
+
+---
+
+## 35. 2026-12-15 — im2col non-temporal stores (−57.7 / −73.7 ms) and the bandwidth ceiling
+
+### 35.1 Where the remaining im2col cost went
+
+After §34's fast3x3 the 58 IM2COL nodes cost 212.25 ms (moge2). The top three
+`{576,592,592}` nodes are 807 MB each: 3 x 807 MB in 72.6 ms = ~33 GB/s.
+That is a **write-bandwidth** figure, so it was measured against this box:
+
+| pattern | measured |
+|---|---|
+| omp pure write, regular stores | 31–33 GB/s |
+| omp copy (read+write) | 40–44 GB/s |
+| omp pure write, `_mm256_stream_ps` | 53–60 GB/s |
+| omp pure write, `_mm_stream_ps` (16 B) | **63–66 GB/s** |
+
+The regular stores pay an RFO (read-for-ownership) of every line; NT stores
+skip it. 16-byte SSE NT stores are as fast as AVX2 ones and only need 16-byte
+alignment — which `GGML_MEM_ALIGN` (16) already guarantees.
+
+### 35.2 What landed
+
+`ggml_compute_forward_im2col_f32` (`ops.cpp`, fast3x3 interior branch) gains a
+non-temporal store path: 4 channels at a time (36 floats = 144 B = 9 x
+`_mm_stream_ps`, 16-byte aligned because `IC % 4 == 0`), staged through a
+`float t[36]` on the stack, then `_mm_sfence()` at the end of the call.
+
+Guards (all required, else the regular memcpy path): `IC % 4 == 0`, tensor size
+`>= 32 MB` (small im2cols fit the 36 MB L3 — NT would bypass it and hurt),
+`wdata` 16-byte aligned. Control arm: `MAPGGML_NO_IM2COL_NT=1`.
+
+BIT-EXACT: gate `moge2 moge3 pi3 pi3x x f16 q8_0 q5_K q6_K` -> **30/30 PASS**,
+cells unchanged (pi3 q5_K 0.05739 / moge2 0.00046). In
+`0004-ggml-cpu.patch` (regenerated, verify RESULT: PASS, 4/4).
+
+### 35.3 The A/B (quiet-gated alternating, 3 rounds each)
+
+| | IM2COL median | total median | total min |
+|---|---|---|---|
+| moge2 ON | **147.33** | **1986.26** | 1974.66 |
+| moge2 OFF | 208.20 | 2043.93 | 2042.62 |
+| delta | **+60.87** | **+57.67** | +67.96 |
+| moge3 ON | **203.42** | **2194.95** | 2194.13 |
+| moge3 OFF | 285.63 | 2268.68 | 2262.62 |
+| delta | **+82.21** | **+73.73** | +68.49 |
+
+The arms never overlap (moge2 ON max 1989.91 < OFF min 2042.62; moge3 ON max
+2197.28 < OFF min 2262.62).
+
+### 35.4 Cumulative standing
+
+| | after §33 | after §34 | after §35 | torch official | ratio |
+|---|---|---|---|---|---|
+| moge2 CPU median | 2252.24 | 2043.37 | **1986.26** | 1702.16 (wall) | **1.167x** |
+| moge3 CPU median | 2481.16 | 2281.01 | **2194.95** | 1890.67 (wall) | **1.161x** |
+
+From 1.344x / 1.284x (§32.1) to **1.167x / 1.161x**. Goal NOT yet met.
+
+Remaining gap structure (moge2 ON, 1986.26 ms): MUL_MAT 1332 (linears ~985 vs
+807, conv GEMM ~343), FLASH_ATTN 218 (ggml ahead), IM2COL 147 (now NT-store,
+~63 GB/s), ADD 113 (torch fuses bias into addmm), CONV_TRANSPOSE 38, UNARY 31
+(ggml ahead). linears and ADD are the two non-memory-bound targets; the conv
+im2col is at the write-bandwidth ceiling.
+
+---
+
+## 36. 2026-12-15 — perf audit of the remaining gap: the SGEMM is 68% of the time
+
+### 36.1 The profile (perf record, moge2 f16, 1 warmup + 1 repeat)
+
+| self | symbol |
+|---|---|
+| 68.25 % | `tinyBLAS<8,__m256,...>::gemm_bloc<4,3>` (llamafile sgemm) |
+| 7.97 % | `ggml_compute_forward_flash_attn_ext_tiled` |
+| 7.03 % | `ggml_compute_forward_im2col` |
+| 3.36 % | `ggml_compute_forward_add_non_quantized` |
+| 2.13 % | `ggml_vec_soft_max_f32` |
+| 1.62 % | `ggml_vec_dot_f32` (the m%4!=0 fallback — see 36.3) |
+| 1.21 % | `__memmove_avx_unaligned_erms` |
+| 1.04 % | `ggml_compute_forward_unary` |
+| 0.69 % | `ggml_compute_forward_upscale_f32` |
+| 0.51 % | `ggml_compute_forward_conv_transpose_2d` |
+
+The 68.25 % = ~1365 ms = the whole MUL_MAT row. **The remaining gap is the F32
+SGEMM**, not any op-level inefficiency.
+
+### 36.2 Two checks that came back negative
+
+- **ADD is fine.** `ggml_compute_forward_add_non_quantized` compiles to `vaddps`
+  (GCC auto-vectorises `vec_binary_op_contiguous`) and runs at ~64 GB/s. Its
+  113 ms vs torch 31.74 is torch fusing the bias into addmm, not a slow ADD.
+- **The `gemm_bloc<4,3>` spill is real but RN=2 is slower.** The AVX2 4x3 kernel
+  needs 12 accumulators + 3 Bv + 1 Av = exactly 16 ymm, and GCC spills all 12
+  accumulators to the stack on EVERY k iteration (`vmovaps %ymmN,0x..(%rsp)` x12
+  around the 12 vfmadds; 52 stack vmovs total). Tried RN=2 (`BLOCK_SIZE<2>` /
+  `mnpack<4,2,BM>`, 8 acc + 2 Bv + 1 Av = 11): **slower** — MUL_MAT 1332 -> 1373,
+  total 1975-1986 -> 2030.78. Reverted. So the spill is cheaper than the lost
+  compute/load ratio of the 2-wide kernel.
+
+### 36.3 The one op-level fallback found: m % 4 != 0 mul_mats
+
+`tinyBLAS::matmul` returns false unless `m % 16 == 0` / `m % 8 == 0` / `m % 4 ==
+0`. The patch-embed mul_mat has **m = 1369 = 37^2** (not divisible by 4) -> falls
+back to `ggml_vec_dot_f32`: 8 nodes x 3.735 ms = **29.88 ms** at ~440 GFLOP/s
+(after a short standalone-fallback fix one could reach the 840 GFLOP/s class:
+~15 ms). NOT done this round.
+
+### 36.4 Standing
+
+After §33/§34/§35: moge2 CPU median 1986.26 (1.167x), moge3 2194.95 (1.161x).
+The gap to official (1702.16 / 1890.67) is now essentially the SGEMM's
+840 GFLOP/s vs oneDNN's ~1000; nothing else in the profile is above 8%.
+
+---
+
+## 37. 2026-12-15 — two more SGEMM-adjacent experiments, both negative
+
+### 37.1 The m%4 remainder path: only 2.4 ms, reverted
+
+`tinyBLAS::matmul` returns false unless m%16/m%8/m%4 == 0, so m=1369 (the
+patch-embed mul_mat, 8 nodes) went to `ggml_vec_dot_f32`. Implemented the
+remainder path in the AVX2 branch: run the largest multiple of 4 (1368) through
+`mnpack<4,3,2>`, then the last 1 row with a scalar dot (control arm
+`MAPGGML_NO_SGEMM_REM=1`).
+
+Result: `(1369,1024)` 30.77 -> 28.37 ms — **2.4 ms**, not the ~15 ms predicted
+from a 440 GFLOP/s assumption. 28 ms for 8 nodes is already ~780 GFLOP/s, so the
+node was never slow. Reverted (not worth the code/risk).
+
+### 37.2 P-cores only is 1.47x SLOWER
+
+The box is 8 P-cores (16 logical) + 16 E-cores = 32 logical. Hypothesis: the
+slower E-cores straggle the uniform work split. Tested with `taskset`:
+
+| | threads | min | p50 |
+|---|---|---|---|
+| all cores | 32 | **1996.18** | 1996.34 |
+| P-cores only (taskset 0-15) | 16 | 2941.04 | 2948.72 |
+
+The E-cores carry enough real throughput that dropping them loses 47%.
+Hypothesis falsified.
+
+### 37.3 Standing
+
+Unchanged: moge2 CPU 1986.26 (1.167x), moge3 2194.95 (1.161x). The only
+remaining lever of consequence is the llamafile AVX2 SGEMM itself (68 % of self
+time) — one micro-kernel variant (RN=2) was already measured slower (§36.2).
+
+---
+
+## 38. 2026-12-15 — SGEMM BN=48 negative; the accuracy leg is already evidenced by the f32 pivot
+
+### 38.1 BN=48 (column-block count, AVX2 branch) is slightly WORSE
+
+`mnpack<4,3,BM>(m,n,SIZE_N,BN)` with BN=24 (upstream default: 24 xtiles = 72
+cols) vs BN=48: smoke totals 1976.72 then [2002.43, 2002.68, 1988.61] against
+§35's BN=24 quiet-gated [1989.91, 1986.26, 1974.66]. Reverted (no gain).
+
+### 38.2 The accuracy leg already has its proof: the f32 pivot (§15.1)
+
+Re-checked while deciding whether the f32 GGUFs need a gate tier:
+
+- RESULTS.md §15.1 already records `cpp CPU + f32 GGUF vs torch CPU ref`:
+  depth med_rel **0.000002**, intrinsics fx rel **0.000000** — i.e. the cpp graph
+  with F32 weights reproduces the official fp32 CPU reference to 2e-6.
+- §10.5 (2026-12-02) is the standing policy: **no model ships an f32 GGUF** —
+  the f32 files are dev probes regenerated on demand with
+  `convert_moge*_to_gguf.py --outtype f32`. moge2-f32.gguf / moge3-f32.gguf on
+  disk are exactly that (used as the fp32 pivot), so they stay as dev probes,
+  not as a shipped/gate tier.
+- Measured this session on the shipped CPU build: f32 GGUF vs torch fp32 ref
+  `local_points med_rel 0.00000` (max 2e-5 moge2 / 1.6e-4 moge3) vs f16 GGUF
+  `0.00046 / 0.00033` — f16 is NOT lossless; its entire error is the 147 Linear
+  weights rounded to f16.
+
+So: accuracy vs official is already at the fp32 limit (2e-6) with the f32 tier,
+and the shipped f16 tier is within the calibrated gate floors (0.00046/0.00033
+against 0.0018/0.0017).
+
+### 38.3 Standing
+
+Unchanged: moge2 CPU 1986.26 (1.167x), moge3 2194.95 (1.161x). Remaining gap is
+the AVX2 SGEMM efficiency; three variants tested (RN=2, m%4 remainder, BN=48)
+all came back negative or noise-level.
+
+---
+
+## 39. 2026-12-15 — the F32 GEMM ceiling measured: ~900 GFLOP/s, llamafile 840 is already there
+
+Three hand-written AVX2 microbench kernels on the linear shape
+(m=1024, n=1370, k=1024, 2.87 GFLOP, OpenMP 32 threads):
+
+| kernel | GFLOP/s (best of 4) |
+|---|---|
+| 6x16 outer-product, `collapse(2)` over (i,j) tiles (Bt = B transposed) | **909.5** |
+| same, j-block outer / i inner (ja column block “hot”) | 721.3 |
+| B packed to contiguous kx16 per j-block | 763.6 |
+| llamafile tinyBLAS<8>::gemm_bloc<4,3> (shipped) | ~840 |
+| oneDNN/torch (the official baseline) | ~1000 |
+
+So ~900 GFLOP/s is the practical AVX2 F32 GEMM ceiling on this box for this
+shape and the shipped kernel is within 8% of it. The 340 ms CPU gap to the
+official numbers is therefore **structural**: closing it would need either a
+redundant-op change (bias fusion into addmm — no ggml op for it) or a conv
+fusion — neither is a local optimisation any more.
+
+### 39.1 Blocked state
+
+The CPU speed leg is at an impasse: after four consecutive goal turns every
+local lever has been measured and either landed (§33-§35: gelu −68/−104 ms,
+fast3x3 −69/−83 ms, NT −58/−74 ms, total 2243 -> 1986) or falsified (§36.2
+RN=2, §37.1 m%4 remainder, §37.2 P-cores-only, §38.1 BN=48, §39 microbench
+ceiling). Further progress needs a decision on a non-local change:
+
+- a bias-fused mul_mat op (ADD is +81 ms; torch fuses into addmm) — a new ggml op
+  touching all backends, or
+- a fused 3x3 conv (conv 528 vs torch 400) — the chunked CONV_2D path was
+  measured slower (§31.2) and the im2col is at the write-bandwidth ceiling (§35),
+- or accepting the CPU gap (CUDA/Vulkan are already faster than official: 1.53x
+  / 1.41x).
+
+Accuracy is already at the fp32 limit (f32 pivot 2e-6, §38.2).
+
