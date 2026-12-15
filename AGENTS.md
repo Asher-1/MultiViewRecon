@@ -61,23 +61,29 @@
    still carry `// mapggml patch 00NN` comments naming the OLD numbers — do
    NOT renumber them** (that would be a hand-edit of the vendored tree);
    resolve them with the table in `ggml-patches/README.md`. A NEW ggml change
-   is appended as `0005-<cuda|vulkan|cpu|generic>-*.patch` (or folded into its
-   backend via `scripts/merge_patches_by_backend.sh`); never hand-edit a
-   patch file.
+   is made in the live ggml worktree and folded into its backend bucket by
+   `scripts/merge_patches_by_backend.sh <out_dir>` (copy the four resulting
+   files back; the other three buckets stay byte-identical) — the stack stays
+   FOUR patches, one per backend. An optional reviewable delta may first be
+   extracted as `0005-<cuda|vulkan|cpu|generic>-*.patch` (pitfall #17/#27
+   temp-index recipe) and then re-merged. Never hand-edit a patch file.
    Verification:
-   for a SINGLE patch, inside `third_party/ggml`
-   `git apply --check --reverse ../ggml-patches/NNNN-*.patch` passing
-   <=> that patch's diff matches the worktree. Once patches STACK (a
-   later patch edits an earlier patch's lines) the per-patch reverse
-   check FAILS for the earlier one and `--check` over `*.patch` does
-   NOT simulate sequential application — the authoritative check is a
-   temp worktree from HEAD + full-stack `--3way` replay (the canonical
-   applier's mode; plain `git apply` hits context drift) + byte-for-byte
-   `cmp` of every touched file (pitfall #32b) — canned as
-   `bash scripts/verify_ggml_patch_stack.sh`, which additionally requires
-   ZERO patches skipped (a skipped patch's NEW files never appear on a
-   fresh worktree; pitfall #40). The repo's own code
-   (`src/*.cpp`) is committed normally and does not go through patches.
+   the four backend patches are FILE-DISJOINT (no file is edited by two
+   buckets, no hunk-level stacking), so inside `third_party/ggml`
+   `git apply --check --reverse ../ggml-patches/NNNN-*.patch` succeeds for
+   EACH of the four on the live worktree (a re-run of `apply_ggml_patches.sh`
+   reports `already applied (reverse-check ok)` for all four; the
+   "applied-but-superseded" skip branch it carries is LEGACY from the
+   pre-2026-12-15 stacked stack and never fires on the current four). The
+   authoritative check is still the REPLAY in
+   `bash scripts/verify_ggml_patch_stack.sh` — HEAD export + ascending apply
+   of every top-level patch, byte-for-byte `cmp` against the live worktree,
+   then descending reverse back to pristine — anchored by ZERO patches
+   skipped (a skipped patch's NEW files never appear on a fresh worktree;
+   pitfall #40). If a future `0005-...` patch DOES stack on a bucket's lines,
+   the replay check is what catches the resulting reverse-context break
+   (pitfall #32b). The repo's own code (`src/*.cpp`) is committed normally
+   and does not go through patches.
 2. **No gate, no "done".** An integration counts as done only when the
    full five-piece suite passes: the gate matrix (quantizations x backends)
    + the official-protocol bench + (if the paper defines one) the paper
@@ -202,6 +208,17 @@ source of truth).
 
 ## 4. High-frequency builder pitfalls (ordered by how often they bit)
 
+> **Patch-number convention (2026-12-15):** the four ACTIVE ggml patches are
+> the per-backend buckets `0001-ggml-generic.patch`, `0002-ggml-cuda.patch`,
+> `0003-ggml-vulkan.patch`, `0004-ggml-cpu.patch` (iron rule #1). Unless a
+> pitfall explicitly names one of those four files, every `patch NNNN` /
+> `patches NNNN` cited in §4 and §8 below is a PRE-2026-12-15 number — either
+> the old stacked 0001..0018 ids or the older per-lever ids — and resolves to
+> a backend bucket through the mapping table in
+> `third_party/ggml-patches/README.md` (e.g. old "patch 0004" replicate pad =
+> new `0001` generic + `0002` cuda; old "patch 0012" CPU perf logger = new
+> `0004` cpu).
+
 1. **`ggml_view_4d` has no nb0** (the innermost axis is implicitly
    contiguous; signature nb1/nb2/nb3/offset, offset last). Bitten four
    times (dpt_vggt, pi3 linear_pts3d, pi3x rep_pad2, the metric kn/kr read).
@@ -284,14 +301,18 @@ source of truth).
     skips tensors that already have data). Production never hits this
     when indices are re-uploaded every iteration and weights live in the
     model buffer.
-17. **Generating a numbered ggml patch: `git diff` with NO pathspec sweeps
-    in the dirty diffs of all previously applied patches** (the worktree
-    carries 0001+0002+... on top of HEAD). Always
+17. **Generating a ggml patch: `git diff` with NO pathspec sweeps in the
+    dirty diffs of the whole applied stack** (the worktree carries
+    0001..0004 on top of HEAD = 46 touched files). For the per-backend
+    layout the canonical way is `scripts/merge_patches_by_backend.sh
+    <out_dir>` (temp index = HEAD + `git apply --cached` of the stack,
+    asserted equal to the live worktree, then `git diff --cached` per
+    bucket). For a standalone delta patch always
     `git add -N <new files> && git diff -- <only-this-patch's-files>`;
     verify the `diff --git` header list before writing the patch file,
-    then `bash scripts/verify_ggml_patch_stack.sh` (RESULT: PASS). The
-    worktree now carries 0001+0002+0003, so an unscoped `git diff` would
-    sweep all three whole patches into the new one.
+    then `bash scripts/verify_ggml_patch_stack.sh` (RESULT: PASS). An
+    unscoped `git diff` sweeps the whole four-patch stack into the new
+    file.
 18. **Gather kernels have two non-bandwidth bottlenecks** (pi4 patch 0004,
     refiner 253→167 ms): (a) a lossless dtype round trip — ggml_get_rows
     hardwires F32 dst, so f16 activations gathered for an f16 mul_mat go
@@ -389,19 +410,24 @@ source of truth).
     clone; the GnuTLS TLS error is transient, retry) and let the spy's
     offline guard force pretrained=False (the HF checkpoint carries
     every encoder weight; the multi-GB hub download is redundant).
-27. **Numbered-patch generation: `git diff` baselines on the INDEX, and
-    new hunks must stay out of old hunks' context windows**: the ggml
-    submodule index can already be staged to HEAD+previous-patches, so
-    a plain `git diff` sweeps them into the "new" patch (0007 once
-    carried 0006's whole diff). Generate against a TEMP index:
+27. **Patch generation: `git diff` baselines on the INDEX, and a delta
+    patch's new hunks must stay out of the buckets' context windows**:
+    the ggml submodule index can already be staged to
+    HEAD+previous-patches, so a plain `git diff` sweeps them into the
+    "new" patch (old 0007 once carried old 0006's whole diff). Generate
+    against a TEMP index:
     `GIT_INDEX_FILE=/tmp/pX.index git read-tree HEAD && git apply
     --cached <prior patches> && git add -N <new files> && git diff --
-    <only-this-patch's-files>`. And an insertion point inside an earlier
-    patch hunk's 3-line lead/tail context breaks that patch's reverse —
-    pick a site outside every existing hunk window (after the rms_norm
-    series worked for 0006/0008); a supports_op line that is another
-    hunk's context must not be edited even if the edit looks harmless.
-    Always finish with the full-set `git apply --check --reverse`.
+    <only-this-patch's-files>` — exactly what
+    `scripts/merge_patches_by_backend.sh` runs before its per-bucket
+    `git diff --cached` (and it unsets `GIT_INDEX_FILE` afterwards). An
+    optional appended `0005-...` delta must keep its insertion points
+    outside the four buckets' 3-line lead/tail context — a hunk touching
+    a site another patch uses as context breaks that patch's reverse
+    (the old 0006/0008 rms_norm series and the supports_op line were
+    such traps); folding into the bucket has no such constraint, because
+    a bucket is a single HEAD->final diff. Always finish with
+    `bash scripts/verify_ggml_patch_stack.sh` (RESULT: PASS).
 28. **A probe flag in a COMMENT never reaches the binary — verify
     control identity behaviorally**: `strings bin | grep P8-PROBE`
     returned 0 for BOTH ctrl and new (the disable flag was commented
@@ -471,12 +497,14 @@ source of truth).
     serial-sum -> normalize, NO atomics -> run-to-run deterministic;
     3 traversals replace 5, no intermediate half rounding so precision
     IMPROVES). Microbench the shape BEFORE integrating (29x here).
-    (b) stacked patches: 0011 edits 0005's lines -> per-patch
-    `git apply --check --reverse` FAILS for 0005 and multi-file --check
-    does NOT simulate sequential application; verify via a temp
-    worktree from HEAD + full-stack --3way replay + byte cmp, and make
-    the applier skip "reverse-fail AND forward-fail" as superseded
-    (else --3way mis-reapplies). (c) a control ARCHIVE's knob state must
+    (b) stacked patches (OLD ids, pre-2026-12-15: 0011 edits 0005's
+    lines): per-patch `git apply --check --reverse` FAILS for 0005 and
+    multi-file --check does NOT simulate sequential application; verify
+    via a temp worktree from HEAD + full-stack --3way replay + byte cmp,
+    and make the applier skip "reverse-fail AND forward-fail" as
+    superseded (else --3way mis-reapplies); the 2026-12-15 per-backend
+    buckets are file-disjoint, so this can no longer arise — the
+    applier's superseded branch is legacy. (c) a control ARCHIVE's knob state must
     be confirmed before md5 identity: /tmp/p4_ph16_off7 was PH16-OFF
     (lev8), not lev9-default — the new binary needs ALL island knobs
     off (NO_PH16+NO_GNMB+NO_I2C16) to reproduce it 4/4 SAME.
@@ -581,14 +609,17 @@ source of truth).
     pass.
 40. **The ascending `--check --reverse` stack check is order-fragile, and
     the applier's "superseded" skip is LOSSY for new files** (lev14 Gap1
-    S1 patch-stack audit): (a) a later patch that edits lines an earlier
+    S1 patch-stack audit; OLD stacked ids, pre-2026-12-15 — the current
+    per-backend buckets are file-disjoint so (a)/(b) cannot arise on them,
+    but both remain the reason the applier's superseded skip is legacy and
+    the REPLAY is the authority): (a) a later patch that edits lines an earlier
     patch ADDED (or a file it created) breaks the earlier patch's reverse
     context, so the ascending --check reports false failures for patches
-    that are perfectly applied (0005/0006/0012; 0014 once 0016 touched
+    that are perfectly applied (old 0005/0006/0012; 0014 once 0016 touched
     its header) — a failed reverse-check on the live worktree is NOT
-    evidence of a broken stack. (b) The flip side is real: 0003 had been
-    regenerated as a superset of 0010's .h/.cu hunks, so 0010 failed BOTH
-    checks, the applier classified the WHOLE patch as superseded (the
+    evidence of a broken stack. (b) The flip side is real: old 0003 had
+    been regenerated as a superset of 0010's .h/.cu hunks, so 0010 failed
+    BOTH checks, the applier classified the WHOLE patch as superseded (the
     #32b rule) and skipped it — together with 0010's two NEW files
     (submconv_tc.cu/.cuh), which no other patch carries. A fresh worktree
     then never creates them while ggml-cuda.cu already includes the .cuh:
@@ -597,9 +628,11 @@ source of truth).
     check is a REPLAY — `bash scripts/verify_ggml_patch_stack.sh` (archive
     HEAD -> ascending apply with the applier's logic, require N/N applied
     + byte-identical to the worktree -> descending reverse back to
-    pristine); run it after EVERY patch-stack change, before generating
-    the next patch. A patch may be regenerated as a superset of another
-    only if that other is DELETED from the stack. (c) Replay-harness trap:
+    pristine); run it after EVERY patch-stack change. A patch may be
+    regenerated as a superset of another only if that other is DELETED
+    from the stack (only relevant if a separate `0005-...` patch is ever
+    appended again; the four buckets come from one HEAD->final diff per
+    bucket, so they cannot overlap). (c) Replay-harness trap:
     diff the replay against the worktree BEFORE any reverse-apply —
     diffing an already-reversed copy "shows" every file differing (a
     false alarm that cost a round).
@@ -1603,6 +1636,9 @@ source of truth).
     `fatal: unable to read <sha>` (the object lives in the submodule's object
     DB). It looks like a corrupt repo and is not one. Export it inside a
     subshell (`( export ...; ... )`) or `env -u GIT_INDEX_FILE` the next call.
+    `scripts/merge_patches_by_backend.sh` runs the temp-index recipe inside
+    one script, unsets the variable itself and prints
+    `GIT_INDEX_FILE=[<unset>]` as the check.
 
 89. **A node's total device time cannot separate "slow kernel" from "bubble",
     and "do what the fast backend does" is a hypothesis, not a fix** (2026-12-13,

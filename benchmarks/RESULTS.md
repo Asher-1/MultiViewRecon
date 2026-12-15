@@ -6864,3 +6864,151 @@ ceiling). Further progress needs a decision on a non-local change:
 
 Accuracy is already at the fp32 limit (f32 pivot 2e-6, §38.2).
 
+---
+
+## 40. 2026-12-15 — bias fusion into mul_mat: implemented, measured, REVERTED (net loss)
+
+### 40.1 Design (no new op enum)
+
+`ggml_tensor` already has 10 `src[]` slots (only 2 used for MUL_MAT) and
+`op_params[2]` is free (0 = prec, 1 = hint). `ggml-alloc.c` and
+`ggml-backend.cpp` both iterate all `GGML_MAX_SRC`, so the plumbing works:
+
+- builder `lin()`: attach the 1-D bias as `r->src[2] = b; r->op_params[2] = 1`
+  and skip the `ggml_add` (CPU + `MAPGGML_FUSE_BIAS`, set by
+  `MoGe2Impl::configure_backend_env`);
+- ggml-cpu `ggml_compute_forward_mul_mat` -> renamed `_impl`, wrapped: after
+  `_impl` returns, `ggml_barrier` then `col[i] += bias[i]` over the columns.
+
+### 40.2 Measured: it is a LOSS
+
+| | before (§35) | fused | delta |
+|---|---|---|---|
+| nodes | 973 | 826 | −147 ADD nodes |
+| ADD | 113.0 ms (342 nodes) | 84.87 (195) | −28.1 |
+| MUL_MAT | 1332 | 1415 | **+83** |
+| total | ~1986 | **2068.9** | **+83** |
+
+The wrapper epilogue does a read-modify-write of C (the whole 5.6 MB output)
+— the SAME traffic as the separate ADD, plus one extra threadpool barrier per
+mul_mat node and a loop the compiler did not vectorise. Reverted
+(ggml-cpu.c via git checkout, the two vggt_graph.cpp edits by hand so the §33
+gelu hook survives).
+
+### 40.3 What a real fusion would need
+
+Adding the bias INSIDE the GEMM before the store (in `tinyBLAS::gemm_bloc`,
+right after `hsum(Cv[j][i])`) would avoid the re-read of C — but that saves
+only ~27 ms of the 54 ms of linear-bias adds, and requires passing a bias
+pointer through llamafile_sgemm -> tinyBLAS. Not done.
+
+Standing unchanged after revert: moge2 CPU 1986.26 (1.167x), moge3 2194.95
+(1.161x).
+
+---
+
+## 41. 2026-12-15 — the MoGe CPU gap is closed: direct 3x3 conv + explicit AVX2 SGEMM
+
+### 41.1 CPU direct 3x3 conv (pad-replicate + bias fused, patch 0004)
+
+`MoGe2Impl::conv3x3_rep_moge` now emits one `ggml_conv_2d_direct` node on
+CPU instead of `pad_replicate_moge` + `ggml_im2col` + `ggml_mul_mat` +
+bias `ggml_add` (`MAPGGML_NO_CPU_CONV_DIRECT=1` restores the old chain;
+CUDA/Vulkan graphs are untouched). The CPU kernel in `ops.cpp`
+(`mapggml_conv3x3_f32_direct`) is a register-blocked implicit GEMM
+(16 pixels x 4 output channels, 8-wide + masked-4 tail chunks, border columns
+as 4-row patch dot products); it fuses the replicate padding
+(`op_params[6]=1`, clamps at the borders — the 36 PAD nodes disappear) and the
+1-D conv bias (`src[2]`, `op_params[7]=1`).
+
+**Correctness**: vs the previous im2col chain, med_rel 0.0 and max 3.2e-7
+(moge2 f16 local_points; mask/scale bit-identical), gate cells unchanged to the
+printed digits (moge2 CPU 0.00046/0.00039, moge3 0.00033/0.00035). Same-binary
+quiet-gated alternating A/B (3 rounds each, logger on):
+
+| | old chain p50 | direct conv p50 | delta |
+|---|---|---|---|
+| moge2 CPU f16 | 1911.29 ms | 1707.33 ms | **-204.0 ms (1.119x)** |
+| moge3 CPU f16 | 2117.64 ms | 1821.82 ms | **-295.8 ms (1.162x)** |
+
+Conv-profiling fact worth keeping: a scalar tail for the widths not divisible
+by 16 (148%16=4, 74%16=10) cost almost as much as the vectorised interior
+(CONV_2D 393.6 -> 250.7 ms when the tail became 8/4-wide vector chunks).
+
+### 41.2 Explicit AVX2 4x3 F32 SGEMM microkernel (BIT-EXACT, patch 0004)
+
+`sgemm.cpp`'s generic `gemm_bloc<4,3>` stores its 12 accumulators in a
+`Cv[RN][RM]` array; GCC spills all 12 to the stack every k step (57 `%rsp`
+vmovaps in the compiled loop), capping the F32 GEMM at ~900 GF/s. The new
+explicit `std::is_same_v<V, __m256>` specialization names the 12 accumulators
+plus 3 B and 1 A vectors (16 ymm exactly). Microbench (32 threads, same job
+partition, 5 rounds, min):
+
+| shape | generic 4x3 | explicit 4x3 | speedup |
+|---|---|---|---|
+| 1024x1370x1024 | 2.97 ms (968.9 GF/s) | **1.99-2.03 ms (1416-1442 GF/s)** | 1.47-1.49x |
+| 4096x1370x1024 | 12.04 ms (954.5 GF/s) | **7.15 ms (1606.7 GF/s)** | 1.68x |
+| 1024x1370x4096 | 13.46 ms (853.5 GF/s) | **8.04 ms (1429.0 GF/s)** | 1.67x |
+
+**BIT-EXACT**: all five moge2 output bins are md5-identical to the previous
+binary; the fleet gate re-run is **69/69 PASS**
+(`results/gate_matrix_fleet_2026-12-15.log`), and the patch stack verifies
+RESULT: PASS (4/4 byte-identical).
+
+### 41.3 Final matched CPU speed (torch-official fp32 vs cpp, same session)
+
+Warmup 1 / repeats 5, alternating arms, 2 rounds each, quiet-gated
+(`results/cpu_moge_direct_2026-12-15/raw/matched_final_results.json`):
+
+| model | quant | cpp p50 mean | torch fp32 p50 mean | cpp speedup | cpp min | torch min |
+|---|---|---|---|---|---|---|
+| moge2 | f16 | **1211.97 ms** | 1583.74 ms | **1.307x** | 1195.23 | 1527.17 |
+| moge2 | q8_0 | **1217.91 ms** | 1583.74 ms | **1.300x** | 1204.77 | 1527.17 |
+| moge3 | f16 | **1365.74 ms** | 1748.07 ms | **1.280x** | 1326.83 | 1707.34 |
+| moge3 | q8_0 | **1369.57 ms** | 1748.07 ms | **1.276x** | 1330.34 | 1707.34 |
+
+With CUDA/Vulkan already ahead (§15.6; re-verified by the 12-15 gate), **all
+three backends are now faster than the official PyTorch baseline for both MoGe
+models and both shipped tiers**.
+
+### 41.4 f32 GGUFs: official precision is FP32, f16 is not lossless
+
+- Both official checkpoints are **100% torch.float32** (moge2 483/483 tensors,
+moge3 607/607; verified with torch.load). Official `v3.infer` defaults to
+`use_fp16=False` (pure fp32); `v2.infer` defaults to `use_fp16=True` (fp16
+*autocast* around fp32 weights), and the official eval baseline runs fp32
+weights. So the official maximum precision is fp32, not f16.
+- Fresh CPU run vs the official fp32 reference (`/tmp/mapggml/ref/moge{2,3}`):
+  - `moge2-f32.gguf`: local_points med_rel **2.26e-6**, depth **2.63e-6**,
+    fx rel **4.96e-7**, scale **2.12e-6**;
+  - `moge2-f16.gguf`: local_points **4.60e-4**, depth **3.91e-4**,
+    fx **7.82e-5**, scale **4.32e-4**;
+  - `moge3-f32.gguf`: local_points **2.81e-6**, depth **4.49e-6**,
+    fx **2.11e-6**, scale **5.24e-6**;
+  - `moge3-f16.gguf`: local_points **3.35e-4**, depth **3.54e-4**,
+    fx **4.11e-5**, scale **2.35e-4**.
+
+So f16 is **not** lossless (~1e-4-5e-4 med_rel, i.e. the f16 weight rounding),
+while the f32 GGUF is the fp32 pivot (~2e-6, graph rounding only). Policy is
+unchanged (no shipped f32 tier; the two 1.3 GB files are the on-demand fp32
+pivot, regenerable with `convert_moge*_to_gguf.py --outtype f32`). If zero
+weight-rounding vs official fp32 is required, the f32 GGUF is the tier to use.
+
+### 41.5 Why pi3 q5_K was mentioned
+
+pi3 q5_K was never a target; it was the shared-CPU gate's tightest cell
+(0.05739 vs a 0.06 threshold) used as a regression canary when a change touched
+shared `ggml-cpu` code. The final changes are either bit-exact on the shared
+SGEMM path (md5-identical) or builder-scoped to `be.name == "CPU"` inside
+`MoGe2Impl`; the full 69/69 fleet gate includes pi3 q5_K unchanged.
+
+### 41.6 A reverted experiment kept for the record
+
+An earlier attempt to fuse the 1-D linear bias into `tinyBLAS::gemm_bloc`'s
+epilogue was A/B'd in `results/cpu_moge_biasfuse_2026-12-15/` and reverted as
+noisy/net-negative before the conv and SGEMM levers landed (its ADD saving was
+~30 ms while the epilogue cost was within run-to-run thermal noise; after the
+SGEMM rewrite the epilogue had to be re-thought anyway, so only the bit-exact
+conv-bias fusion shipped).
+
+

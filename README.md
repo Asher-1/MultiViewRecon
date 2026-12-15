@@ -62,9 +62,10 @@ sets, seed 777, 2 views, Wx336, 2026-11-27) — full two-sided tables in
   harness instead (`--mg moge2`, 10 benchmarks, 7500 images) — see
   [benchmarks/charts/moge2/moge2_report.md](benchmarks/charts/moge2/moge2_report.md).
   CUDA **31.67 ms f16 / 29.16 ms q8_0** at 518x518 S=1 vs 45.07 ms official
-  torch fp32 (**1.42x / 1.55x**); Vulkan 57.4 / 56.7 ms; CPU 2.64 / 2.69 s vs
-  2.17 s torch (CUDA re-measured 2026-12-08 after the im2col / conv_transpose
-  kernels; Vulkan and CPU are unaffected by those CUDA-only levers).
+  torch fp32 (**1.42x / 1.55x**); Vulkan 57.4 / 56.7 ms; CPU **1.21 s f16 /
+  1.22 s q8_0 vs 1.58 s torch fp32 (1.31x / 1.30x, matched session
+  2026-12-15)** — the CPU gap was closed by the direct-3x3-conv + explicit-AVX2
+  SGEMM levers (RESULTS.md §41).
 - **moge3** — MoGe-2's contract **plus a normal map**, at `refine_steps=0`
   (Stage A: the Sparse3DUNet depth refiner is NOT converted, so the point map
   is the un-refined one — see
@@ -73,8 +74,9 @@ sets, seed 777, 2 views, Wx336, 2026-11-27) — full two-sided tables in
   (`--mg moge3`, `configs/eval/moge3.json`) — see
   [benchmarks/charts/moge3/moge3_report.md](benchmarks/charts/moge3/moge3_report.md).
   Same-session 518x518 S=1: CUDA 38.0 ms f16 / 35.4 ms q8_0 vs 39.95 ms
-  official torch fp32 (**1.05x / 1.13x**); Vulkan 89.5 / 88.2 ms; CPU
-  2.60 / 2.57 s. Those CUDA ratios are LOWER than moge2's because they were
+  official torch fp32 (**1.05x / 1.13x**); Vulkan 89.5 / 88.2 ms; CPU **1.37 s
+  f16 / 1.37 s q8_0 vs 1.75 s torch fp32 (1.28x / 1.28x, matched session
+  2026-12-15)**. Those CUDA ratios are LOWER than moge2's because they were
   measured in the same session as a moge2 control (32.7 / 30.1 ms), where
   moge2 itself comes out at 1.16x / 1.26x — moge2's headline 1.42x / 1.55x is
   from its own session and is not comparable across sessions.

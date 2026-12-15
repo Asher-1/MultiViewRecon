@@ -11318,6 +11318,23 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         // shapes.
         // MAPGGML_KEEP_PAD_CONT is the same-binary A/B control arm (restores
         // the old redundant cont).
+        // CPU direct 3x3 conv (ggml-cpu patch: mapggml_conv3x3_f32_direct):
+        // replaces the pad_replicate + IM2COL materialisation (up to 807 MB
+        // per conv) + GEMM with a register-blocked implicit GEMM. op_params[6]
+        // = 1 selects the fused replicate-pad mode (the kernel clamps at the
+        // borders and the PAD node disappears); the 1-D conv bias rides in
+        // src[2] with op_params[7] = 1. Same-binary A/B control:
+        // MAPGGML_NO_CPU_CONV_DIRECT=1 restores the old chain. CUDA/Vulkan are
+        // untouched (bit-identical graphs).
+        if (be.name == "CPU" &&
+            getenv("MAPGGML_NO_CPU_CONV_DIRECT") == nullptr) {
+            ggml_tensor* r = ggml_conv_2d_direct(
+                ctx, w((p + ".weight").c_str()), x, 1, 1, 1, 1, 1, 1);
+            r->op_params[6] = 1;
+            r->src[2] = w((p + ".bias").c_str());
+            r->op_params[7] = 1;
+            return r;
+        }
         ggml_tensor* xp = pad_replicate_moge(ctx, x);
         if (getenv("MAPGGML_KEEP_PAD_CONT") != nullptr)
             xp = ggml_cont(ctx, xp);

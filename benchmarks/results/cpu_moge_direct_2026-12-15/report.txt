@@ -1,0 +1,38 @@
+MoGe-2 / MoGe-3 CPU closure — 2026-12-15
+
+1. Parent binary / old chain control (same-binary A/B, quiet-gated alternating,
+   3 rounds, logger on; raw/ab_results.json):
+   moge2 CPU f16 p50  1911.29 ms (old) -> 1707.33 ms (direct 3x3 conv)  -204.0 ms 1.119x
+   moge3 CPU f16 p50  2117.64 ms (old) -> 1821.82 ms (direct 3x3 conv)  -295.8 ms 1.162x
+   Accuracy vs old im2col chain: local_points med_rel 0.0, max 3.2e-7;
+   mask/scale bit-identical. Gate 12/12 PASS (moge2/moge3 f16/q8_0 x 3 backends).
+
+2. Explicit AVX2 4x3 F32 SGEMM microkernel (gemm_bench.cpp, 32 threads, min of 5):
+   1024x1370x1024: generic 2.97 ms 968.9 GF/s -> explicit 1.99-2.03 ms 1416-1442 GF/s
+   4096x1370x1024: generic 12.04 ms 954.5 GF/s -> explicit 7.15 ms 1606.7 GF/s
+   1024x1370x4096: generic 13.46 ms 853.5 GF/s -> explicit 8.04 ms 1429.0 GF/s
+   BIT-EXACT: all five moge2 output bins md5-identical to previous binary.
+
+3. Final matched CPU benchmark (torch official fp32 vs cpp, same session,
+   warmup 1 / repeats 5, alternating arms, 2 rounds; raw/matched_final_results.json):
+   model  quant  cpp p50 mean   torch p50 mean   cpp speedup   cpp min    torch min
+   moge2  f16    1211.97 ms     1583.74 ms       1.307x        1195.23    1527.17
+   moge2  q8_0   1217.91 ms     1583.74 ms       1.300x        1204.77    1527.17
+   moge3  f16    1365.74 ms     1748.07 ms       1.280x        1326.83    1707.34
+   moge3  q8_0   1369.57 ms     1748.07 ms       1.276x        1330.34    1707.34
+   CUDA/Vulkan already ahead of official torch (RESULTS.md §15.6), and the
+   2026-12-15 fleet gate is 69/69 PASS (CUDA/Vulkan cells byte-identical to 12-12;
+   only CPU last digits moved via the direct conv path).
+
+4. f32 GGUFs: official checkpoints are 100% torch.float32 (moge2 483/483,
+   moge3 607/607 tensors). Fresh CPU vs official fp32 ref:
+   moge2 f32 lp med_rel 2.26e-6 / depth 2.63e-6 / fx 4.96e-7 / scale 2.12e-6
+   moge2 f16 lp med_rel 4.60e-4 / depth 3.91e-4 / fx 7.82e-5 / scale 4.32e-4
+   moge3 f32 lp med_rel 2.81e-6 / depth 4.49e-6 / fx 2.11e-6 / scale 5.24e-6
+   moge3 f16 lp med_rel 3.35e-4 / depth 3.54e-4 / fx 4.11e-5 / scale 2.35e-4
+   => f16 is not lossless; f32 GGUF is the fp32 pivot (on-demand dev probe,
+      not a shipped tier).
+
+5. pi3 q5_K was only the shared-CPU gate's tightest regression canary
+   (0.05739 vs 0.06); final changes are bit-exact on shared SGEMM or
+   builder-scoped to MoGe CPU; 69/69 fleet gate includes pi3 q5_K unchanged.
