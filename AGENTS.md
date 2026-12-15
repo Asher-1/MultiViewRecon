@@ -18,7 +18,7 @@
    Hand-editing the vendored ggml sources is forbidden. Since 2026-12-12 the
    submodule is pinned at ggml **v0.27.0** (`a05c992`; it was v0.24.0
    `456172e` until then). Since 2026-12-15 the stack is **FOUR patches, one
-   per backend** — the FILE boundary is the bucket boundary (46 touched files,
+   per backend** — the FILE boundary is the bucket boundary (47 touched files,
    no file is edited from two buckets), so no hunk-level split was needed:
    - `0001-ggml-generic.patch` — `include/ggml.h` + `src/ggml.c` only: the
      core-op API (`ggml_get_rows_typed`, `ggml_pad_ext_replicate`, the third
@@ -44,7 +44,10 @@
    - `0004-ggml-cpu.patch` — every CPU lever: im2col row split (BIT-EXACT,
      pitfall #61), `pad_replicate` mode (BIT-EXACT), per-node wall-clock perf
      logger (`MAPGGML_CPU_PERF_LOGGER`, instrumentation), k==s==2 convt-GEMM
-     (NOT bit-exact, pitfall #70), AVX2 gelu-erf.
+     (NOT bit-exact, pitfall #70), AVX2 gelu-erf, 3x3 interior im2col fast
+     path + NT stores, direct 3x3 F32 conv with fused replicate pad + bias
+     (`op_params[6]`/`[7]`), explicit AVX2 4x3 F32 SGEMM microkernel
+     (bit-exact).
    All four are applied for every build; the split is organisational.
    `scripts/merge_patches_by_backend.sh <out_dir>` regenerates them from the
    patch stack via a TEMP index (HEAD + `git apply --cached` of every
@@ -303,7 +306,7 @@ source of truth).
     model buffer.
 17. **Generating a ggml patch: `git diff` with NO pathspec sweeps in the
     dirty diffs of the whole applied stack** (the worktree carries
-    0001..0004 on top of HEAD = 46 touched files). For the per-backend
+    0001..0004 on top of HEAD = 47 touched files). For the per-backend
     layout the canonical way is `scripts/merge_patches_by_backend.sh
     <out_dir>` (temp index = HEAD + `git apply --cached` of the stack,
     asserted equal to the live worktree, then `git diff --cached` per

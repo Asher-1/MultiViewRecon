@@ -12,7 +12,7 @@ the live worktree, reverse must return to pristine HEAD, zero patches skipped).
 The 18 numbered patches that had accumulated on v0.27.0 (the 0.24->0.27 ported
 stack 0001..0015 + the 2026-12-14 hardware merge 0016/0017 + 0018) were
 consolidated into ONE patch per backend. The split is the FILE boundary, not a
-hunk split: all 46 files the stack touches belong to exactly one bucket and no
+hunk split: all 47 files the stack touches belong to exactly one bucket and no
 file is edited from two buckets, so `git diff --cached` per bucket reproduces
 the worktree byte-for-byte. Verified `RESULT: PASS` — 4/4 applied, zero
 skipped, replay byte-identical to the live worktree, reverse back to pristine
@@ -24,7 +24,7 @@ build or gate had to be re-run.
 | `0001-ggml-generic.patch` | `include/ggml.h`, `src/ggml.c` (2) | +59 / -5 | core-op API only: `ggml_get_rows_typed` (explicit result type) and `ggml_pad_ext_replicate` (`GGML_OP_PAD` mode 2, edge clamp) |
 | `0002-ggml-cuda.patch` | `include/ggml-cuda*.h`, `src/ggml-cuda/*` (18) | +2376 / -74 | every CUDA lever: conv_transpose k==s fast path, TF32 env knob, `ggml_get_rows_typed` CUDA impl (+ narrow-row grid-stride), norm/group-norm F16, GN multi-block + im2col F16 src, cuBLAS direct-F16 dst, pi4 submconv (custom op + tensor-core + bias), refiner GPU index build + fused refiner pool, `pad_replicate` mode, f16-GEMM FP32-accum (opt-in), im2col adjacent-iow, k==s==2 convt-GEMM, 0.27.0 repoint hunks, per-node device timestamps (`%globaltimer`) |
 | `0003-ggml-vulkan.patch` | `include/ggml-vulkan.h`, `include/ggml-vk-refiner.h`, `src/ggml-vulkan/*` (23) | +3423 / -70 | every Vulkan lever: norm/group-norm F16, get_rows vec narrow-row, im2col F16 src, pi4 refiner (conv0 device idx, bins, pool chain, fill, fused sync; coopmat2 fused row-gather GEMM; subgroup-per-row NORM), `pad.comp` mode 2, im2col adjacent-ow, 0.27.0 repoint hunks, per-node timestamps + every probe/lever (matmul tile/B-type/split-k probe, occupancy tile, FA probe + opt-in F16 K/V scratch, B-F16 pre-convert, coopmat1 tile probe, conv probe, GEMV probe, rows-per-workgroup knob + launch-bound default) |
-| `0004-ggml-cpu.patch` | `src/ggml-cpu/*` (4) | +1155 / -50 | every CPU lever: im2col row split, `pad_replicate` mode, per-node wall-clock perf logger, k==s==2 convt-GEMM, AVX2 gelu-erf, 3x3 interior im2col fast path + NT stores, direct 3x3 F32 conv with fused replicate pad + bias (`op_params[6]`/`[7]`), explicit AVX2 4x3 F32 SGEMM microkernel (bit-exact) |
+| `0004-ggml-cpu.patch` | `src/ggml-cpu/*` (4) | +1156 / -50 | every CPU lever: im2col row split, `pad_replicate` mode, per-node wall-clock perf logger, k==s==2 convt-GEMM, AVX2 gelu-erf, 3x3 interior im2col fast path + NT stores, direct 3x3 F32 conv with fused replicate pad + bias (`op_params[6]`/`[7]`), explicit AVX2 4x3 F32 SGEMM microkernel (bit-exact) |
 
 All four are applied for every build (all 9 models); the split is
 organisational — a reader can see at a glance which ggml changes a given
