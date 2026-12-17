@@ -32,34 +32,53 @@ the old patch / lever numbers that the reports still cite.
 
 ## Model selection guide
 
-Accuracy below is cpp f16 on the official MapAnything ETH3D protocol (130
-sets, seed 777, 2 views, Wx336, 2026-11-27) — full two-sided tables in
-[models/MODEL_CARDS.md](models/MODEL_CARDS.md):
+Accuracy below is cpp f16 on the **TDX-style ETH3D multi-view** protocol (views
+2/4/8/16, 50 sets = 1 per scene x view count at the official MapAnything
+ETH3DWAI sampler, seed 777, covisibility 0.025, 512x336 patch-16 / 518x336
+patch-14, equal weight per view count, 2026-12-17) — the cross-model ranking
+motivated by the official dense-N-view benchmark's 2..100-view sweep; the
+legacy 130-set 2-view official slice stays landed as the C++<->torch parity
+protocol. Full tables in [models/MODEL_CARDS.md](models/MODEL_CARDS.md);
+per-model 130-set parity + multi-view tables in the per-model reports:
 
-| Model | pointmaps↓ | depth↓ | ATE↓ | rot°↓ | metric scale↓ | speed vs official torch (CUDA P50) |
-|---|---|---|---|---|---|---|
-| **vggt-omega** (default) | **0.0301** | **0.0209** | **0.0066** | **0.66** | 0.762 | q8_0 0.88x (74 ms) |
-| pi4 | 0.0481 | 0.0368 | 0.0118 | 1.35 | 0.208 | q8_0 1.07x (171 ms) |
-| pi3x | 0.0535 | 0.0369 | 0.0163 | 2.16 | 0.251 | q8_0 1.39x (209 ms) |
-| mapanything | 0.0552 | 0.0469 | 0.0124 | 0.92 | **0.162** | q8_0 1.91x (130 ms, 2026-11-28 session) |
-| pi3 | 0.0695 | 0.0507 | 0.0184 | 1.34 | 0.733 | q8_0 2.06x (116 ms) |
-| vggt-1b | 0.0716 | 0.0509 | 0.0234 | 2.24 | 0.788 | q8_0 1.63x (180 ms) |
-| dust3r | 0.1009 | 0.1033 | 0.0510 | 2.75 | 0.898 | q8_0 **1.71x** (78 ms) |
+| Model | pointmaps↓ | depth↓ | ATE↓ | AUC@5↑ | rot°↓ | metric scale↓ | speed vs official torch (CUDA P50) |
+|---|---|---|---|---|---|---|---|
+| **vggt-omega** (default) | **0.0252** | **0.0165** | **0.0075** | **82.7** | **0.62** | 0.769 | q8_0 0.88x (74 ms) |
+| pi4 | 0.0302 | 0.0230 | 0.0102 | 76.6 | 0.78 | 0.202 | q8_0 1.07x (171 ms) |
+| pi3x | 0.0354 | 0.0290 | 0.0152 | 71.3 | 0.72 | 0.257 | q8_0 1.39x (209 ms) |
+| mapanything | 0.0560 | 0.0458 | 0.0235 | 55.4 | 1.27 | **0.163** | q8_0 1.91x (130 ms, 2026-11-28 session) |
+| pi3 | 0.0558 | 0.0448 | 0.0290 | 61.8 | 1.02 | 0.735 | q8_0 2.06x (116 ms) |
+| vggt-1b | 0.0436 | 0.0365 | 0.0196 | 61.0 | 1.29 | 0.786 | q8_0 1.63x (180 ms) |
+| dust3r | — (pair-wise) | — (pair-wise) | — (pair-wise) | — (pair-wise) | — (pair-wise) | — (pair-wise) | q8_0 **1.71x** (78 ms) |
 
-- **vggt-omega (default)** — best accuracy across the board; the
-  256-text variant also emits language-aligned embeddings (`.text_embedding.bin`).
-- **pi4** — metric 4D geometry with point tracking (`--tracking`); the
-  smallest metric-scale GGUF (q8_0 0.89 GB).
-- **mapanything** — pick for metric scale and camera poses (metric_scale
-  0.162 far ahead; also the fastest large model on CUDA).
+Dust3r is pair-wise (S=2 only) and has no multi-view accuracy point; its
+130-set 2-view parity row is in [models/MODEL_CARDS.md](models/MODEL_CARDS.md)
+§1.2. `metric_scale` is a real metric only for pi4 / pi3x / mapanything (real
+metric-scale heads); the other rows are the arbitrary avg-dis norm-factor proxy.
+
+- **vggt-omega (default)** — best accuracy across the board on the multi-view
+  protocol (every metric); the 256-text variant also emits language-aligned
+  embeddings (`.text_embedding.bin`).
+- **pi4** — second on geometry (multi-view pointmaps 0.0302, depth 0.0230,
+  ATE 0.0102, AUC@5 76.6) with metric 4D tracking (`--tracking`); the smallest
+  metric-scale GGUF (q8_0 0.89 GB).
+- **mapanything** — pick for metric scale (0.163, the best real metric-scale
+  head) and rays/masks, plus the fastest large model on CUDA (q8_0 1.91x). Its
+  images-only multi-view geometry is the weakest of the top-4 (AUC@5 55.4,
+  pointmaps 0.0560, ATE 0.0235) — the checkpoint's behaviour, reproduced by
+  official PyTorch, not a harness/ray-embedding bug; optional GT rays lift
+  16-view AUC@5 46.6 -> 59.9 but still trail vggt-omega, and paired
+  nested-prefix walks show dense errors flat from 2 to 16 views
+  ([benchmarks/results/fleet/README.md](benchmarks/results/fleet/README.md)).
 - **dust3r** — pick for resource-constrained devices or maximum throughput
   (pair-wise S=2 only; the family's mildest quantization degradation).
-- **pi3x** — balanced alternative with a pinned paper protocol.
+- **pi3x** — balanced alternative with a pinned paper protocol (multi-view
+  AUC@5 71.3, second only to omega and pi4).
 - **moge2** — the only MONOCULAR model (S=1): metric pointmap + depth +
   validity mask + intrinsics from a single image. It is NOT in the table
-  above because that protocol (MapAnything ETH3D, 130 sets, 2 views) is
-  multi-view by construction; moge2 is evaluated on the OFFICIAL MoGe
-  harness instead (`--mg moge2`, 10 benchmarks, 7500 images) — see
+  above because that protocol is multi-view by construction; moge2 is
+  evaluated on the OFFICIAL MoGe harness instead (`--mg moge2`, 10
+  benchmarks, 7500 images) — see
   [benchmarks/charts/moge2/moge2_report.md](benchmarks/charts/moge2/moge2_report.md).
   CUDA **34.1 ms f16 / 31.5 ms q8_0** at 518x518 S=1 vs 52.3 ms official
   torch fp32 (**1.53x / 1.66x**; 2026-12-12 shipped-binary session); Vulkan
@@ -107,14 +126,24 @@ Fleet charts (all seven under one protocol; reading guide and rank tables in
 
 ![fleet size vs accuracy](benchmarks/charts/fleet/size_vs_accuracy.png)
 
+![multi-view views vs metrics](benchmarks/charts/fleet/multiview_views_vs_metrics.png)
+
 Filled = f16, ring = the shipped K tier, line = one model (a ring around the
-dot = both tiers equally fast, as for pi4). omega leads every
-accuracy panel; omega is also the lowest absolute CUDA latency of the fleet
-(74 ms q8_0), dust3r second; pi4 trades CUDA
+dot = both tiers equally fast, as for pi4). Accuracy panels are the TDX-style
+ETH3D multi-view protocol (2/4/8/16 views, 50 sets; dust3r is pair-wise S=2
+only and has no multi-view point); latency is the established S=2 steady-state
+convention. omega leads every accuracy panel and is the lowest absolute CUDA
+latency of the fleet (74 ms q8_0), dust3r second; pi4 trades CUDA
 latency (171 ms) for metric scale; pi3 is the
 largest speedup over its own baseline at 2.00x; omega is the only model slower
-than its own official baseline (0.82x on q6_K, 0.88x on q8_0). On CPU
-quantization does not speed anything up (q8_0 vs f16 -3.6%..+5.9%), it only shrinks the file.
+than its own official baseline (0.82x on q6_K, 0.88x on q8_0). The per-view
+chart shows MapAnything's low images-only accuracy and its view-count curve;
+the 2-view slice matches the 130-set parity row, PyTorch reproduces the curve,
+and paired nested-prefix controls show most of the 2->16 drop is set
+difficulty (dense errors flat/improving; residual pose-only degradation) — see
+[benchmarks/results/fleet/README.md](benchmarks/results/fleet/README.md). On
+CPU quantization does not speed anything up (q8_0 vs f16 -3.6%..+5.9%), it
+only shrinks the file.
 
 ## Quick start
 
@@ -228,7 +257,10 @@ Since 2026-10-17 F16-stored weights are staged as F32 on every backend, so
 the f16 GGUF is the accuracy tier (the f32 GGUF was retired 2026-11-28 —
 a 2x-size numeric duplicate; it was last gated on 2026-09-30: PASS on all
 three backends). Real-data
-verdict on the official ETH3D 130 sets (2026-11-27): **q6_K matches torch f32
+verdict on the legacy official ETH3D 130-set 2-view parity slice (2026-11-27;
+the multi-view f16/K deltas are in
+[benchmarks/charts/fleet/fleet_summary.md](benchmarks/charts/fleet/fleet_summary.md)):
+**q6_K matches torch f32
 depth AbsRel (0.02084 vs 0.02087) and beats it on ATE (0.00655 vs 0.00657)** —
 the ~1 GB sweet spot; q8_0 stays within 1.5% relative and is the fastest
 tier (74 ms vs f16 111 ms on CUDA). The q8_0 CPU gate cell failed on the

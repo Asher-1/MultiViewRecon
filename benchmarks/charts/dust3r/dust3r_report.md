@@ -7,7 +7,8 @@
 | Dimension | Result |
 |---|---|
 | Gate matrix (3 tiers x CPU/CUDA/Vulkan, teaser parity frames, 2026-11-28) | 9/9 PASS; threshold table in [results/gate_matrix.md](../../results/gate_matrix.md) |
-| Official ETH3D protocol (130 sets, 2 views, 512x336, two-sided) | cpp f16 within 0.07% of torch on pointmaps / z-depth / ATE (0.10088 vs 0.10081, 0.10332 vs 0.10328, 0.05095 vs 0.05094); AUC@5 7.38 vs 7.69. q6_K is the best cpp tier on z-depth, ATE, AUC@5. AUC@5 is near zero for every tier incl. torch: the pairwise model has no pose head, poses come from the closed-form Procrustes alignment of the two heads' pointmaps and two-view poses are far from GT on this split — a torch-matched column, not a cpp defect. metric_scale_abs_rel has no metric-head semantics for dust3r (placeholder column) |
+| Official ETH3D 130-set 2-view protocol (parity, two-sided) | cpp f16 within 0.07% of torch on pointmaps / z-depth / ATE (0.10088 vs 0.10081, 0.10332 vs 0.10328, 0.05095 vs 0.05094); AUC@5 7.38 vs 7.69. q6_K is the best cpp tier on z-depth, ATE, AUC@5. AUC@5 is near zero for every tier incl. torch: the pairwise model has no pose head, poses come from the closed-form Procrustes alignment of the two heads' pointmaps and two-view poses are far from GT on this split — a torch-matched column, not a cpp defect. metric_scale_abs_rel has no metric-head semantics for dust3r (placeholder column) |
+| TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets) | — (pair-wise model, S=2 only: no multi-view point) |
 | Real-scene reconstruction (courtyard, window [5,0]) | cpp f16 within 0.08% of torch on every depth / cloud metric (largest gap on SqRel: 0.01420 vs 0.01419); pose diff of f16 vs torch 0.0000 deg / 0.1 mm. |
 | Speed (512x512x2 steady-state P50) | CUDA q8_0 1.71x vs the official fp32 forward, q6_K 1.67x, f16 1.48x; Vulkan q8_0 1.73x. |
 
@@ -29,7 +30,9 @@ Gate cells (median relative error vs torch f32 on the teaser parity frames, per 
 
 Full matrices: [results/gate_matrix.md](../../results/gate_matrix.md) (2026-11-28 fleet re-gate) and `results/dust3r/gate_matrix_log_2026-11-28.txt`.
 
-## 3. Official ETH3D protocol (130 sets x 2 views, seed 777, 512x336)
+## 3. Official ETH3D 130-set 2-view protocol (parity, seed 777, 512x336)
+
+The cross-model accuracy ranking is the TDX-style multi-view protocol (50 sets, views 2/4/8/16; [fleet_summary.md](../fleet/fleet_summary.md), [results/fleet/README.md](../../results/fleet/README.md)). This 130-set 2-view official MapAnything slice is the C++<->torch parity protocol (and the gate protocol); it is not the cross-model accuracy ranking.
 
 | Metric | torch f32 | cpp f16 | cpp q8_0 | cpp q6_K |
 |---|---|---|---|---|
@@ -57,6 +60,10 @@ Tier ranking over the cpp tiers (best / worst value per metric):
 | metric_scale_abs_rel | f16 | 0.897498 | q6_K | 0.897525 |
 
 Raw tables: `results/dust3r/bench_official_eth3d*.md` (torch + f16 in `bench_official_eth3d_dust3r.md`, each quant tier cpp-only); protocol: official `mapanything` benchmarking split, `ResizedDataset` (seed 777, 10 random walks per scene, 2 views, covisibility >= 0.025) with the official metric functions; lower is better except the AUC / inlier columns.
+
+### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, C++ f16 / shipped tier)
+
+Dust3r is pair-wise (S=2 only) and has no multi-view accuracy point; the 130-set 2-view parity table above is its accuracy evidence.
 
 ## 4. Real-scene reconstruction comparison (courtyard, window [5,0])
 

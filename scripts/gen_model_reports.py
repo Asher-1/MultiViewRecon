@@ -141,6 +141,30 @@ NICE = {'pointmaps_abs_rel': 'pointmaps', 'z_depth_abs_rel': 'z-depth', 'pose_at
 BENAME = {'cpu': 'CPU', 'cuda': 'CUDA', 'vulkan': 'Vulkan'}
 UP = {'pose_auc_5', 'rot_auc_30'}
 BACKENDS = [('cpu', 'CPU'), ('cuda', 'CUDA0'), ('vulkan', 'Vulkan0')]
+MV_DIR = RES / 'fleet' / 'multiview'
+# model -> (multiview JSON stem, shipped sub-f16 tier); dust3r is pair-wise
+MV_INFO = {
+    'vggt-omega': ('vggt_omega', 'q6_K'),
+    'vggt-1b': ('vggt_1b', 'q8_0'),
+    'pi3': ('pi3', 'q5_K'),
+    'pi3x': ('pi3x', 'q6_K'),
+    'mapanything': ('mapanything', 'q5_K'),
+    'dust3r': None,
+}
+MV_VIEWS = (2, 4, 8, 16)
+
+
+def mv_tables(m):
+    """(f16 final, K-tier final, f16 per-view means, K name) or None."""
+    info = MV_INFO.get(m)
+    if not info:
+        return None
+    stem, k = info
+    f16 = json.loads((MV_DIR / f'{stem}_f16.json').read_text())
+    kt = json.loads((MV_DIR / f'{stem}_{k}.json').read_text())
+    per = {nv: f16['per_view'][str(nv)]['mean']
+           for nv in MV_VIEWS if str(nv) in f16['per_view']}
+    return f16['final'], kt['final'], per, k
 
 
 def official(path):
@@ -325,6 +349,25 @@ for M in MODELS:
     off_txt = (f"cpp f16 within {dmax:.2f}% of torch on pointmaps / z-depth / ATE "
                f"({pm[1]:.5f} vs {pm[0]:.5f}, {dp[1]:.5f} vs {dp[0]:.5f}, {ate[1]:.5f} vs {ate[0]:.5f}); "
                f"AUC@5 {auc[1]:.2f} vs {auc[0]:.2f}. {k_txt}.{rk_note}")
+    mv = mv_tables(m)
+    if mv:
+        mf, mk, mper, mk_name = mv
+
+        def mp(v, fmt):
+            return '—' if v is None else format(v, fmt)
+
+        mv_txt = (f"f16 / {mk_name}: AUC@5 {mp(mf.get('pose_auc_5'), '.1f')} / "
+                  f"{mp(mk.get('pose_auc_5'), '.1f')}, pointmaps "
+                  f"{mp(mf.get('pointmaps_abs_rel'), '.4f')} / "
+                  f"{mp(mk.get('pointmaps_abs_rel'), '.4f')}, depth "
+                  f"{mp(mf.get('depth_abs_rel'), '.4f')} / "
+                  f"{mp(mk.get('depth_abs_rel'), '.4f')}, ATE "
+                  f"{mp(mf.get('pose_ate_rmse'), '.4f')} / "
+                  f"{mp(mk.get('pose_ate_rmse'), '.4f')}, rot "
+                  f"{mp(mf.get('rot_err_deg'), '.3f')} / "
+                  f"{mp(mk.get('rot_err_deg'), '.3f')}°")
+    else:
+        mv_txt = '— (pair-wise model, S=2 only: no multi-view point)'
     ncol = 1 + len(Q)   # recon_comparison.md: torch + one column per shipped tier
     rr = [(k, v) for k, v in rres.items() if k not in ('rot_deg', 'trans_m') and len(v) == ncol]
     worst = max(rr, key=lambda kv: rel(kv[1][1], kv[1][0]))
@@ -379,8 +422,9 @@ for M in MODELS:
     A('| Dimension | Result |')
     A('|---|---|')
     A(f"| Gate matrix ({len(Q)} tiers x CPU/CUDA/Vulkan, teaser parity frames, {DAY}) | {gate_txt} |")
-    A(f"| Official ETH3D protocol (130 sets, 2 views, {M['W']}x336, two-sided) | {off_txt}"
+    A(f"| Official ETH3D 130-set 2-view protocol (parity, two-sided) | {off_txt}"
       + (f" {oc[0].upper() + oc[1:].rstrip('.')}" if oc else '') + ' |')
+    A(f"| TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets) | {mv_txt} |")
     A(f"| Real-scene reconstruction (courtyard, window [5,0]) | {rec_txt} |")
     A(f"| Speed ({shape} steady-state P50) | {spd_txt} |")
     A('')
@@ -411,7 +455,13 @@ for M in MODELS:
     A(f"Full matrices: [results/gate_matrix.md](../../results/gate_matrix.md) ({DAY} fleet re-gate) "
       f"and `results/{m}/{GATE_LOG}`.")
     A('')
-    A(f"## 3. Official ETH3D protocol (130 sets x 2 views, seed 777, {M['W']}x336)")
+    A(f"## 3. Official ETH3D 130-set 2-view protocol (parity, seed 777, {M['W']}x336)")
+    A('')
+    A('The cross-model accuracy ranking is the TDX-style multi-view protocol (50 sets, '
+      'views 2/4/8/16; [fleet_summary.md](../fleet/fleet_summary.md), '
+      '[results/fleet/README.md](../../results/fleet/README.md)). This 130-set '
+      '2-view official MapAnything slice is the C++<->torch parity protocol (and the '
+      'gate protocol); it is not the cross-model accuracy ranking.')
     A('')
     names = {'torch': 'torch f32', Q[0]: f'cpp {Q[0]}', Q[1]: f'cpp {Q[1]}'}
     if K:
@@ -433,6 +483,51 @@ for M in MODELS:
       "cpp-only); protocol: official `mapanything` benchmarking split, `ResizedDataset` (seed 777, 10 random "
       "walks per scene, 2 views, covisibility >= 0.025) with the official metric functions; lower is better "
       "except the AUC / inlier columns.")
+    A('')
+    A('### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, C++ f16 / shipped tier)')
+    A('')
+    if mv:
+        mf, mk, mper, mk_name = mv
+        A(f"| Metric | cpp f16 | cpp {mk_name} |")
+        A('|---|---|---|')
+        for met, lab, fmt in (
+                ('pointmaps_abs_rel', 'pointmaps_abs_rel down', '{:.4f}'),
+                ('depth_abs_rel', 'z_depth_abs_rel down', '{:.4f}'),
+                ('pose_ate_rmse', 'pose_ate_rmse down', '{:.4f}'),
+                ('pose_auc_5', 'pose_auc_5 up', '{:.1f}'),
+                ('rot_err_deg', 'rot_err_deg down', '{:.3f}'),
+                ('metric_scale_abs_rel', 'metric_scale_abs_rel down', '{:.4f}')):
+            a, b = mf.get(met), mk.get(met)
+            A(f"| {lab} | {'—' if a is None else fmt.format(a)} | "
+              f"{'—' if b is None else fmt.format(b)} |")
+        A('')
+        curve = ' → '.join(f"{mper[nv]['pose_auc_5']:.1f}" for nv in MV_VIEWS if nv in mper)
+        curve_ate = ' → '.join(f"{mper[nv]['pose_ate_rmse']:.4f}" for nv in MV_VIEWS if nv in mper)
+        mv_stem, mv_k = MV_INFO[m]
+        A(f"f16 per-view curve (2 → 4 → 8 → 16 views): AUC@5 {curve}; ATE RMSE {curve_ate}. "
+          f"Raw JSONs: `results/fleet/multiview/{mv_stem}_{{f16,{mv_k}}}.json`; the same sampler, "
+          "official metric code and equal-weight-per-view-count aggregation as the fleet chart "
+          "(`scripts/bench_multiview_fleet.py`).")
+        if m == 'mapanything':
+            A('')
+            A('Root-cause controls (`results/fleet/mapanything_rootcause.json`, script '
+              '`scripts/diag_mapanything_multiview.py`): the low multi-view numbers are the '
+              'checkpoint\'s images-only behaviour, not a harness/metric bug. The ray/depth/camera '
+              'INPUT encoders are inactive in images-only inference (outputs equal the official '
+              '`images_only` probs=0 config to max |diff| 0.0; the C++ builder drops those encoders). '
+              'Supplying GT ray directions (`calibrated_sfm`) improves the 16-view means: AUC@5 '
+              '46.55 -> 59.85, ATE 0.0390 -> 0.0228, pointmaps 0.0618 -> 0.0532, depth 0.0555 -> '
+              '0.0350, ray error 1.12 -> 0.28 deg. On paired nested-prefix walks (33 walks, same '
+              'frames/order) dense errors are flat/improving from 2 to 16 views (pointmaps 0.0583 -> '
+              '0.0561, depth 0.0490 -> 0.0505) while AUC@5 56.4 -> 51.7 and ATE 0.0160 -> 0.0283: '
+              'most of the independent-walk fleet drop (AUC@5 56.9 -> 46.8, ATE 0.0066 -> 0.0387) is '
+              'set difficulty, with a smaller real pose-degradation component. Multi-view context '
+              'helps (first 2 views of a 16-view forward: AUC@5 63.64, ATE 0.0218, pointmaps 0.0586 '
+              'vs standalone 2-view 54.55 / 0.0287 / 0.0837). Details in '
+              '`results/fleet/README.md`.')
+    else:
+        A('Dust3r is pair-wise (S=2 only) and has no multi-view accuracy point; the 130-set '
+          '2-view parity table above is its accuracy evidence.')
     A('')
     if M['extra']:
         A('Per-backend f16 (cpp-only tables):')

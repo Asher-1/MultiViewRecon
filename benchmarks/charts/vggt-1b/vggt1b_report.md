@@ -7,7 +7,8 @@
 | Dimension | Result |
 |---|---|
 | Gate matrix (2 tiers x CPU/CUDA/Vulkan, teaser parity frames, 2026-11-28) | 6/6 PASS; threshold table in [results/gate_matrix.md](../../results/gate_matrix.md) |
-| Official ETH3D protocol (130 sets, 2 views, 518x336, two-sided) | cpp f16 within 0.67% of torch on pointmaps / z-depth / ATE (0.07160 vs 0.07176, 0.05092 vs 0.05097, 0.02335 vs 0.02351); AUC@5 63.69 vs 62.92. Its K tier q5_K was retired on 2026-11-28 (GGUF removed local + HF; the K tier stops at q8_0): on the 130 sets it was the best cpp tier on pointmaps, ATE and the worst on z-depth, AUC@5, rotation, metric scale (measured table kept as the evidence: `bench_official_eth3d_vggt_q5_K.md`). Evaluated at the fleet protocol 518x336; the 2026-09-20 f16 table was measured at 512x336 (the script default of that date), hence its different torch column — not a regression |
+| Official ETH3D 130-set 2-view protocol (parity, two-sided) | cpp f16 within 0.67% of torch on pointmaps / z-depth / ATE (0.07160 vs 0.07176, 0.05092 vs 0.05097, 0.02335 vs 0.02351); AUC@5 63.69 vs 62.92. Its K tier q5_K was retired on 2026-11-28 (GGUF removed local + HF; the K tier stops at q8_0): on the 130 sets it was the best cpp tier on pointmaps, ATE and the worst on z-depth, AUC@5, rotation, metric scale (measured table kept as the evidence: `bench_official_eth3d_vggt_q5_K.md`). Evaluated at the fleet protocol 518x336; the 2026-09-20 f16 table was measured at 512x336 (the script default of that date), hence its different torch column — not a regression |
+| TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets) | f16 / q8_0: AUC@5 61.0 / 60.4, pointmaps 0.0436 / 0.0440, depth 0.0365 / 0.0370, ATE 0.0196 / 0.0200, rot 1.288 / 1.309° |
 | Real-scene reconstruction (courtyard, window [5,0]) | cpp f16 within 0.46% of torch on every depth / cloud metric (largest gap on SqRel: 0.00108 vs 0.00109); pose diff of f16 vs torch 0.0018 deg / 0.2 mm. |
 | Speed (518x518x2 steady-state P50) | CUDA q8_0 1.64x vs the official fp32 forward, f16 1.24x; Vulkan q8_0 1.46x. |
 
@@ -28,7 +29,9 @@ Gate cells (median relative error vs torch f32 on the teaser parity frames, per 
 
 Full matrices: [results/gate_matrix.md](../../results/gate_matrix.md) (2026-11-28 fleet re-gate) and `results/vggt-1b/gate_matrix_log_2026-11-28.txt`.
 
-## 3. Official ETH3D protocol (130 sets x 2 views, seed 777, 518x336)
+## 3. Official ETH3D 130-set 2-view protocol (parity, seed 777, 518x336)
+
+The cross-model accuracy ranking is the TDX-style multi-view protocol (50 sets, views 2/4/8/16; [fleet_summary.md](../fleet/fleet_summary.md), [results/fleet/README.md](../../results/fleet/README.md)). This 130-set 2-view official MapAnything slice is the C++<->torch parity protocol (and the gate protocol); it is not the cross-model accuracy ranking.
 
 | Metric | torch f32 | cpp f16 | cpp q8_0 |
 |---|---|---|---|
@@ -56,6 +59,19 @@ Tier ranking over the cpp tiers (best / worst value per metric):
 | metric_scale_abs_rel | q8_0 | 0.788388 | f16 | 0.788397 |
 
 Raw tables: `results/vggt-1b/bench_official_eth3d*.md` (torch + f16 in `bench_official_eth3d_vggt.md`, each quant tier cpp-only); protocol: official `mapanything` benchmarking split, `ResizedDataset` (seed 777, 10 random walks per scene, 2 views, covisibility >= 0.025) with the official metric functions; lower is better except the AUC / inlier columns.
+
+### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, C++ f16 / shipped tier)
+
+| Metric | cpp f16 | cpp q8_0 |
+|---|---|---|
+| pointmaps_abs_rel down | 0.0436 | 0.0440 |
+| z_depth_abs_rel down | 0.0365 | 0.0370 |
+| pose_ate_rmse down | 0.0196 | 0.0200 |
+| pose_auc_5 up | 61.0 | 60.4 |
+| rot_err_deg down | 1.288 | 1.309 |
+| metric_scale_abs_rel down | 0.7856 | 0.7858 |
+
+f16 per-view curve (2 → 4 → 8 → 16 views): AUC@5 63.1 → 73.8 → 57.2 → 50.0; ATE RMSE 0.0102 → 0.0155 → 0.0221 → 0.0307. Raw JSONs: `results/fleet/multiview/vggt_1b_{f16,q8_0}.json`; the same sampler, official metric code and equal-weight-per-view-count aggregation as the fleet chart (`scripts/bench_multiview_fleet.py`).
 
 ## 4. Real-scene reconstruction comparison (courtyard, window [5,0])
 

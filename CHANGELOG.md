@@ -2,6 +2,74 @@
 
 All notable changes to MultiViewRecon will be documented in this file.
 
+## [Unreleased] — TDX-style ETH3D multi-view becomes the fleet accuracy protocol; MapAnything multi-view root cause (2026-12-17)
+
+### Added
+- **Cross-model accuracy protocol: TDX-style ETH3D multi-view**
+  (`scripts/bench_multiview_fleet.py`, `benchmarks/results/fleet/multiview/*.json`).
+  Views 2 / 4 / 8 / 16, one set per (scene, count) pair = 50 sets
+  (13/13/13/11), official MapAnything ETH3DWAI random-walk sampler (seed 777,
+  covisibility 0.025), official dense_n_view resolutions (512x336 patch-16,
+  518x336 patch-14), equal weight per view count, C++ f16 + shipped K tier via
+  each model's `--bin-list` CLI, same official metric code as the 130-set
+  bench. Adopted as the fleet accuracy ranking after auditing the
+  loopmap-ggml multi-view finding (same sampler/metrics/aggregation; per-model
+  JSONs verified to carry row-for-row identical per-view sets). The 130-set
+  2-view official slice stays as the C++↔torch parity protocol.
+- **`scripts/bench_multiview_torch.py`**: official PyTorch counterpart used to
+  verify the MapAnything multi-view result (`benchmarks/results/fleet/multiview_torch_mapanything.json`):
+  the official MapAnything forward reproduces all 50 sets like C++ f16
+  (per-view AUC@5 56.92/56.92, 61.54/61.54, 56.54/56.48, 46.55/46.79), so
+  MapAnything's low multi-view metrics are the checkpoint's images-only
+  behaviour on this sampler, not a CLI/evaluator bug.
+- **`scripts/diag_mapanything_multiview.py` + `benchmarks/results/fleet/mapanything_rootcause.json`**:
+  root-cause controls. Findings: the ray/multi-camera INPUT encoders are
+  inactive in images-only mode (outputs equal the official `images_only`
+  config to max |diff| 0.0; C++ drops those encoders); GT rays
+  (`calibrated_sfm`) improve 16-view means AUC@5 46.55 -> 59.85, ATE
+  0.0390 -> 0.0228, pointmaps 0.0618 -> 0.0532, depth 0.0555 -> 0.0350, ray
+  error 1.12 -> 0.28° but still trail vggt-omega (79.0); paired nested-prefix
+  walks (33 walks, same frames/order) keep pointmaps/depth flat or improving
+  from 2 to 16 views (0.0583 -> 0.0561 / 0.0490 -> 0.0505) while AUC@5
+  56.4 -> 51.7 and ATE 0.0160 -> 0.0283 — most of the independent-walk fleet
+  drop (56.9 -> 46.8 AUC@5, 0.0066 -> 0.0387 ATE) is set difficulty.
+- **Fleet inputs landed in-repo**: `benchmarks/results/fleet/fleet_ref_7models.json`
+  (verbatim parent snapshot: latency / torch / GGUF size + 130-set parity) and
+  the 12 multi-view JSONs; `.gitignore` un-ignores `benchmarks/results/fleet/*.json`
+  and `multiview/*.json`; `benchmarks/results/fleet/README.md` records provenance
+  and fairness rules.
+
+### Changed
+- `scripts/plot_fleet_comparison.py` now plots the multi-view accuracy
+  (accuracy-vs-latency, size-vs-accuracy) and adds the
+  `multiview_views_vs_metrics.png` panel; `benchmarks/charts/fleet/fleet_summary.md`
+  + all four PNGs regenerated (multi-view table + per-view sweep + legacy
+  130-set parity table).
+- docs synced to the multi-view headline: `README.md`, `models/MODEL_CARDS.md`
+  (§1 table, §1.2 multi-view ranking + §1.2a parity table, per-model cards),
+  `benchmarks/README.md`, `benchmarks/results/README.md`,
+  `FEATURE_PARITY_AUDIT.md` §6, `run_mapggml.sh` guide, `scripts/gen_model_reports.py`
+  + the six generated reports (§3.1 multi-view table), `benchmarks/RESULTS.md` §42;
+  benchmark-data section and reproduction commands now describe the multi-view
+  data/scripts, while the 130-set 2-view tables are labeled parity everywhere.
+- `scripts/bench_multiview_fleet.py` / `scripts/bench_multiview_torch.py`
+  force `torch.backends.cuda.matmul.allow_tf32 = False` during metric
+  computation: importing MapAnything (via `bench_official_eth3d`) turns TF32
+  on globally, and the `bmm` inside `se3_to_relative_pose_error` then corrupts
+  small rotation errors — a 2-view `rot_err` moved up to 1.3° and one
+  20-point AUC bin flipped vs exact FP32. With TF32 off, re-running
+  `bench_multiview_fleet.py --arch mapanything` and `--arch vggt_omega` (f16)
+  reproduces the landed JSONs bit-for-bit (every metric mean and per-set row,
+  diff 0.0e+00 across 2/4/8/16 views; one arm per prediction-contract branch)
+  and the official-PyTorch MapAnything check agrees with C++
+  to ≤ 0.03° rot / ≤ 0.001 ATE per set (final means: AUC@5 55.39 vs 55.43,
+  ATE 0.02362 vs 0.02352; both reproduce the same independent-walk sweep —
+  root-cause controls in RESULTS §42.5).
+- `scripts/bench_official_eth3d.py`: added the runtime `np.linalg.linalg`
+  shim (upstream `mapanything/utils/metrics.py align()` still spells the
+  private alias; numpy 2.4.6 has no `np.linalg.linalg`; submodule stays
+  pristine) so the 130-set script runs on the current env.
+
 ## [Unreleased] — ggml 0.27.0 + four-patch stack, Vulkan coopmat2 default-off, MoGe CPU closure (2026-12-15)
 
 ### Changed

@@ -176,13 +176,28 @@ src/cli.cpp             arch-agnostic: read inputs -> builder.build -> compute -
 | 4. Builder | a new Impl in `src/vggt_graph.cpp` | the whole graph runs (518x518 S=2 smoke) |
 | 5. Spy reference | `scripts/spy_torch_<model>.py` | hook the official intermediates (leaf modules + counters, see pitfall #8) |
 | 6. Gate | `scripts/e2e_gate_matrix.sh <arch>` | the model's quant set (f16/q8_0 + at most ONE measured K tier: q6_K for omega/pi3x/dust3r, q5_K for pi3/mapanything, none for pi4/vggt-1b; no model ships an f32 GGUF) x CPU/CUDA/Vulkan all PASS; thresholds calibrated to that model's noise floor and written into the cmp_gate_matrix.py comments; on the CPU backend the encoder's quantized weights are staged as F32 via `cpu_dequant_prefixes()` in the builder (pitfall #45 — add the prefix for a new arch and A/B it) |
-| 7. Official bench | `scripts/bench_official_eth3d.py --arch <arch>` | two-sided metric-level parity (130 sets, or 10 first) |
+| 7. Official bench | `scripts/bench_official_eth3d.py --arch <arch>` (130-set 2-view parity) + `scripts/bench_multiview_fleet.py --arch <arch>` (TDX-style ETH3D multi-view, views 2/4/8/16, 50 sets — the fleet accuracy headline for N-view models) | two-sided metric-level parity (130 sets, or 10 first) and the multi-view JSON for the fleet chart (`benchmarks/results/fleet/multiview/<arch>_{f16,K}.json`); `scripts/bench_multiview_torch.py --arch <arch>` is the official PyTorch counterpart for a multi-view parity check |
 | 8. Paper protocol (if any) | `scripts/eval_pi3_paper_eth3d.py --arch` | two-sided delta < 1e-2; pin the paper numbers when possible |
 | 9. Launcher | the `model_info` registry in `run_mapggml.sh` + CKPTS in `scripts/download_pytorch_ckpts.py` | `./run_mapggml.sh demo --models <alias> --dry-run` prints the whole chain; infer/gate/bench pass for the new alias |
 | 10. Report | `charts/<model>/` + `results/<model>/` | 3 recon figures + 4 statistical charts + an illustrated report (reuse `compare_reconstruction_pi3x.py --arch` / `compare_reconstruction_vggt.py` / `plot_charts_model.py --arch`) |
 
 Shared tooling (do not reinvent):
 `bench_latency.py` (CLI steady-state latency),
+`bench_official_eth3d.py --arch <arch>` (130-set 2-view official protocol,
+C++<->torch parity evidence),
+`bench_multiview_fleet.py --arch <arch>` (TDX-style ETH3D multi-view: views
+2/4/8/16, 50 sets = 1 per (scene,count) pair, equal weight per view count,
+same official sampler/metric code; the fleet accuracy ranking),
+`bench_multiview_torch.py --arch <arch>` (official PyTorch counterpart of the
+multi-view protocol — used for the MapAnything root-cause check; both
+multi-view scripts force `allow_tf32 = False` inside the metric code because
+importing `bench_official_eth3d` imports MapAnything whose `model.py` turns
+TF32 on globally — TF32's 10-bit mantissa in `se3_to_relative_pose_error`'s
+bmm moved a 2-view rot_err up to 1.3 deg and flipped one 20-point AUC bin;
+see `benchmarks/results/fleet/README.md`),
+`diag_mapanything_multiview.py` (MapAnything root-cause controls: ray input
+config equivalence, GT rays, order/context/pairwise controls, 33 paired
+nested-prefix walks -> `benchmarks/results/fleet/mapanything_rootcause.json`),
 `bench_torch_pi3x.py --arch {pi3,pi3x,vggt1b,mapanything,dust3r}` (official
 torch baseline, incl. --tf32/--device cpu),
 `cmp_gate_matrix.py <arch> <prefix> <quant> [ref] [S H W]` (gate

@@ -38,6 +38,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
+if not hasattr(np.linalg, "linalg"):
+    # upstream mapanything/utils/metrics.py align() still spells the private
+    # np.linalg.linalg alias, removed on numpy >= 2.3; runtime shim only
+    # (the pinned submodule stays pristine, AGENTS.md iron rule #6).
+    np.linalg.linalg = np.linalg
+
 REPO = Path(__file__).resolve().parent.parent
 CPP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "third_party" / "mapanything-src"))

@@ -41,7 +41,8 @@
 |---|---|
 | Gate matrix (f16/q8_0 x CPU/CUDA/Vulkan; the same log carries three f32 cells of the tier retired that day) | **6/6 shipped cells PASS, re-gated 2026-11-28** (q8_0: pose16 med_rel 0.00750 / local_points 0.00665 / conf 0.00531 / scale 0.00501 on CPU, 0.01042 / 0.00366 / 0.00682 on CUDA, 0.02317 / 0.00616 / 0.02980 on Vulkan; log [results/pi4/gate_matrix_log_2026-11-28.txt](../../results/pi4/gate_matrix_log_2026-11-28.txt); thresholds unchanged since the 2026-11-21 calibration to the measured floors, see §5.2; **K tier stops at q8_0** — q6_K / q5_K fail the gate 0/3 each, §2.2) **+ tracking gate 9/9 in the same log** (tracks/visibility/conf/dynamic_mask/tracks_3d, §4.1) |
 | Weights | **all 1559 official tensors converted AND consumed** (699 geometry + 860 tracking: motion_decoder/tracker/motion_mask, ~135M params); the tracking C++ graphs are complete (§4.1) — the geometry path is bit-exact unchanged with `--tracking` on/off (7/7 outputs) |
-| Official ETH3D 130 sets (MapAnything protocol, two-sided) | cpp f16 vs torch: pointmaps 0.048321/0.048071 (-0.5%), depth 0.037086/0.036774 (-0.8%), ATE 0.011890/0.011814 (-0.6%), AUC@5 63.85/63.69, rotation 1.347/1.350; metric_scale 0.197143/0.207679 (+5.3%, §3) — re-measured 2026-11-27 |
+| Official ETH3D 130-set 2-view parity protocol (two-sided) | cpp f16 vs torch: pointmaps 0.048321/0.048071 (-0.5%), depth 0.037086/0.036774 (-0.8%), ATE 0.011890/0.011814 (-0.6%), AUC@5 63.85/63.69, rotation 1.347/1.350; metric_scale 0.197143/0.207679 (+5.3%, §3) — re-measured 2026-11-27 |
+| TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets) | f16 / q8_0: pointmaps 0.0302 / 0.0301, depth 0.0230 / 0.0228, ATE 0.0102 / 0.0101, AUC@5 76.6 / 76.6, rot 0.782 / 0.783°, metric_scale 0.2024 / 0.2032 (second on geometry and real metric scale of the fleet); per-view f16 AUC@5 76.9 → 74.6 → 75.9 → 79.1 |
 | Layer-by-layer parity | encoder rel 0.54% (bf16-autocast floor); refiner graph B vs torch **1e-3** with identical inputs (REFDIR isolation) |
 | Viewer export | `pi4_scene_v1` **structurally identical** to the official `example.py` scene.json; served viewer renders 299.5k points, 0 console errors; **tracking verified in-browser** (tracks.ply + motion-mask layers, §6) |
 | Speed (512x512 S=2 P50, 2026-11-27; CPU row 2026-11-28) | geometry: **CUDA f16 171.5 ms / q8_0 171.0 ms vs torch 183.7 ms (1.07x)**, Vulkan 189.9 / 187.7 ms, CPU f16 14.6 s; with tracking: **CUDA f16 628.3 ms vs torch 593.1 ms (0.94x)**, Vulkan 667.0 ms. The first port took 2416.7 ms on CUDA (2026-11-21) — 14.1x to date; the largest remaining stage is the refiner (81 ms), now compute-bound (§5.0) |
@@ -85,7 +86,11 @@
 Full gate numbers in [results/pi4/](../../results/pi4/) and
 [gate_matrix.md](../../results/gate_matrix.md).
 
-## 3. Official ETH3D protocol (130 sets, 512x336, two-sided)
+## 3. Official ETH3D 130-set 2-view parity protocol (512x336, two-sided)
+
+The cross-model accuracy ranking is the TDX-style multi-view protocol
+(`models/MODEL_CARDS.md` §1.2, `benchmarks/charts/fleet/fleet_summary.md`);
+this 130-set 2-view table is the C++<->torch parity protocol.
 
 | Metric | torch f32 | cpp f32 (retired) | cpp f16 | cpp q8_0 |
 |---|---|---|---|---|

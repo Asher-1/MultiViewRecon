@@ -208,3 +208,9 @@ benchmarks/results/*/raw*/**/*.dot
 # Rebuild with the nvcc line each repro/ README records next to the reference.
 benchmarks/results/*/repro/sm_clock_probe
 benchmarks/results/*/repro/sm_clock_probe_dbg
+
+# Cross-model fleet inputs (landed evidence the fleet charts are generated
+# from): the verbatim 7-model latency / torch / size / legacy-2-view snapshot
+# and the TDX-style multi-view accuracy JSONs.
+!benchmarks/results/fleet/*.json
+!benchmarks/results/fleet/multiview/*.json

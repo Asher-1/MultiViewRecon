@@ -6,17 +6,22 @@
 #              moge2 (MoGe-2 monocular point map + intrinsics + metric scale),
 #              moge3 (MoGe-3 monocular + normal map; Stage A = refine_steps=0)
 #
-# MODEL SELECTION GUIDE (accuracy measured on the official MapAnything
-# ETH3D protocol, 130 sets, seed 777 — see
-# FEATURE_PARITY_AUDIT.md §6 for the full table):
-#   vggt-omega  DEFAULT (512). Best accuracy across the board: pointmaps
-#               0.0302, z_depth 0.0208, ATE 0.0065, rot 0.56°, AUC5 79.2
-#               (official reference: 79.53). Also the best-quantization
-#               -robust N-view model.
-#   mapanything Pick this when you need METRIC SCALE and the best
-#               camera poses: metric_scale_abs_rel 0.162 (far ahead of the
-#               pack), ATE 0.0124, rot 0.92°, plus the fastest large model
-#               (CUDA q8_0 2.1x vs official torch).
+# MODEL SELECTION GUIDE (accuracy measured on the TDX-style ETH3D multi-view
+# protocol, views 2/4/8/16, 50 sets, seed 777; the 130-set 2-view official
+# slice is the C++<->torch parity protocol — see FEATURE_PARITY_AUDIT.md §6
+# for the full table):
+#   vggt-omega  DEFAULT (512). Best accuracy across the board on the multi-view
+#               protocol: pointmaps 0.0252, z_depth 0.0165, ATE 0.0075,
+#               rot 0.62°, AUC@5 82.7. Also the best-quantization-robust
+#               N-view model.
+#   mapanything Pick this when you need METRIC SCALE: metric_scale_abs_rel
+#               0.163 (best real metric head of the fleet), plus the fastest
+#               large model (CUDA q8_0 1.91x vs official torch); its low
+#               multi-view geometry (AUC@5 55.4, pointmaps 0.0560) is the
+#               checkpoint's images-only behaviour, not a harness/ray-embedding
+#               bug (ray input encoders are inactive; calibration rays lift AUC
+#               to 59.9; paired nested walks show dense errors flat from 2 to 16
+#               views — benchmarks/results/fleet/README.md).
 #   dust3r      Pick this for RESOURCE-CONSTRAINED devices or maximum
 #               THROUGHPUT: pair-wise (S=2) only, but CUDA 1.71-1.75x vs
 #               official torch, smallest quantization degradation of the

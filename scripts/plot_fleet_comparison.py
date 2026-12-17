@@ -1,19 +1,26 @@
-"""Cross-model comparison charts — accuracy (official MapAnything ETH3D
-protocol, 130 sets) vs speed (steady-state P50 latency) for the whole fleet.
+"""Cross-model comparison charts — accuracy (TDX-style ETH3D multi-view:
+2/4/8/16 views, 50 sets) vs speed (steady-state P50 latency at S=2 square
+inputs) vs GGUF size, for the seven-model fleet.
 
   python3 scripts/plot_fleet_comparison.py            # charts/fleet/*
-  python3 scripts/plot_fleet_comparison.py --no-plot # tables only
+  python3 scripts/plot_fleet_comparison.py --no-plot  # tables only
 
 Inputs (all produced by this repo's own scripts, nothing hand-typed):
-  results/<model>/bench_official_eth3d_*.md   official protocol tables
-                                              (primary = torch f32 + cpp f16,
-                                              per-quant = cpp only)
-  results/<model>/latency_<stem>_<H>x<W>x2_<backend>.json   bench_latency.py
-  results/<model>/bench_torch_*_cuda.json | pytorch_baseline_*.json  torch
-  models/gguf/<stem>-<q>.gguf                 file sizes
+  results/fleet/multiview/*.json                 TDX-style ETH3D multi-view
+      accuracy per model x shipped tier from scripts/bench_multiview_fleet.py
+      (official MapAnything ETH3DWAI random-walk sampler, seed 777,
+      covisibility 0.025, views 2/4/8/16, 1 set per (scene,count) pair = 50
+      sets, equal weight per view count; C++ CLI f16 + shipped K tier)
+  results/fleet/fleet_ref_7models.json           verbatim snapshot of the
+      reference 7-model summary produced in the archived parent repo
+      (map-anything-ggml @ 4004b3f, 2026-11-27/28 session): steady-state
+      P50 latency (S=2), torch fp32 CUDA baselines, GGUF sizes, and the
+      legacy 130-set 2-view official-protocol accuracy (parity evidence,
+      not the multi-view ranking)
+  models/gguf/<stem>-<q>.gguf                    file sizes (current files)
 
 Outputs: benchmarks/charts/fleet/{accuracy_vs_latency,speedup_vs_torch,
-size_vs_accuracy}.png + fleet_summary.{md,json}
+size_vs_accuracy,multiview_views_vs_metrics}.png + fleet_summary.{md,json}
 """
 import argparse
 import json
@@ -27,6 +34,9 @@ import numpy as np  # noqa: E402
 
 CPP = Path(__file__).resolve().parent.parent
 RES = CPP / "benchmarks/results"
+FLEET_RES = RES / "fleet"
+MV_DIR = FLEET_RES / "multiview"
+REF_JSON = FLEET_RES / "fleet_ref_7models.json"
 GGUF = CPP / "models/gguf"
 QUANT_ORDER = ["f32", "f16", "q8_0", "q6_K", "q5_K"]
 QCOLOR = {"f32": "#8c564b", "f16": "#ff7f0e", "q8_0": "#2ca02c",
@@ -34,9 +44,9 @@ QCOLOR = {"f32": "#8c564b", "f16": "#ff7f0e", "q8_0": "#2ca02c",
 MCOLOR = {"vggt-omega": "#1f77b4", "pi3x": "#ff7f0e",
           "mapanything": "#2ca02c", "pi3": "#d62728",
           "vggt-1b": "#9467bd", "dust3r": "#8c564b", "pi4": "#17becf"}
-# results-dir | gguf/latency stem | primary md | per-quant mds (SHIPPED
-# tiers only; retired tiers are listed in RETIRED and stay out of every
-# chart/table even though their measured mds/latency rows still exist)
+# results-dir | gguf/latency stem | primary (130-set 2-view) md | per-quant mds
+# (SHIPPED tiers only; retired tiers are listed in RETIRED and stay out of
+# every chart/table even though their measured mds/latency rows still exist)
 # (the primary cpp column is the f16 GGUF for every model)
 FLEET = [
     ("vggt-omega", "vggt-omega-1b-512", "bench_official_eth3d_130set.md",
@@ -59,9 +69,22 @@ FLEET = [
      {"q8_0": "bench_official_eth3d_dust3r_q8_0.md",
       "q6_K": "bench_official_eth3d_dust3r_q6_K.md"}),
 ]
+# model -> {tier: landed multiview JSON}; dust3r is pair-wise (S=2 only)
+# and has NO multi-view accuracy point.
+MV_FILES = {
+    "vggt-omega": {"f16": "vggt_omega_f16.json",
+                   "q6_K": "vggt_omega_q6_K.json"},
+    "pi4": {"f16": "pi4_f16.json", "q8_0": "pi4_q8_0.json"},
+    "pi3x": {"f16": "pi3x_f16.json", "q6_K": "pi3x_q6_K.json"},
+    "mapanything": {"f16": "mapanything_f16.json",
+                    "q5_K": "mapanything_q5_K.json"},
+    "pi3": {"f16": "pi3_f16.json", "q5_K": "pi3_q5_K.json"},
+    "vggt-1b": {"f16": "vggt_1b_f16.json", "q8_0": "vggt_1b_q8_0.json"},
+}
+MV_VIEWS = (2, 4, 8, 16)
 METRICS = ["pointmaps_abs_rel", "z_depth_abs_rel", "pose_ate_rmse",
            "pose_auc_5", "rot_err_deg", "metric_scale_abs_rel"]
-# the sub-f16 tier each model ships (one measured tier, FLEET_QUANT_CONFIRMATION.md)
+# the sub-f16 tier each model ships (one handled tier, FLEET_QUANT_CONFIRMATION.md)
 KTIER = {"vggt-omega": "q6_K", "pi4": "q8_0", "pi3x": "q6_K",
          "mapanything": "q5_K", "pi3": "q5_K", "vggt-1b": "q8_0",
          "dust3r": "q6_K"}
@@ -89,79 +112,71 @@ def load_json(p):
     return json.loads(Path(p).read_text())
 
 
-def parse_md(path):
-    """official-protocol table -> {metric: {column: value}} (nan if absent)."""
-    out = {}
-    cols = []
-    for line in Path(path).read_text().splitlines():
-        if line.startswith("| metric |"):
-            cols = [c.strip() for c in line.strip("|").split("|")][1:]
-        elif line.startswith("|") and cols and not line.startswith("|--"):
-            cells = [c.strip() for c in line.strip("|").split("|")]
-            key = cells[0]
-            if key in METRICS:
-                for c, v in zip(cols, cells[1:]):
-                    try:
-                        out.setdefault(key, {})[c] = float(v)
-                    except ValueError:
-                        out.setdefault(key, {})[c] = np.nan
-    return out
+def load_mv_acc(name):
+    """multi-view accuracy per shipped tier from the landed multiview JSONs."""
+    acc = {}
+    for tier, fn in MV_FILES.get(name, {}).items():
+        p = MV_DIR / fn
+        if not p.exists():
+            raise SystemExit(f"missing multi-view input: {p}")
+        final = load_json(p)["final"]
+        vals = {}
+        for m in METRICS:
+            src = "depth_abs_rel" if m == "z_depth_abs_rel" else m
+            v = final.get(src)
+            vals[m] = float(v) if v is not None else np.nan
+        acc[tier] = vals
+    return acc
+
+
+def load_mv_curves(name):
+    """{tier: {metric: {views: value}}} for the multi-view chart."""
+    curves = {}
+    for tier, fn in MV_FILES.get(name, {}).items():
+        p = MV_DIR / fn
+        if not p.exists():
+            continue
+        d = load_json(p)
+        per = {}
+        for nv in MV_VIEWS:
+            blk = d.get("per_view", {}).get(str(nv))
+            if not blk:
+                continue
+            for k, v in blk.get("mean", {}).items():
+                if v is None:
+                    continue
+                mk = "z_depth_abs_rel" if k == "depth_abs_rel" else k
+                if mk in METRICS:
+                    per.setdefault(mk, {})[nv] = float(v)
+        curves[tier] = per
+    return curves
 
 
 def collect():
+    ref = load_json(REF_JSON)
     fleet = {}
     for name, stem, primary, perq in FLEET:
-        d = RES / name
-        row = {"name": name, "stem": stem, "acc": {}, "lat": {},
-               "size": {}, "torch": {}, "res": None, "date": None}
-        acc = parse_md(d / primary)
-        row["acc"]["torch"] = {m: acc.get(m, {}).get("torch", np.nan)
-                               for m in METRICS}
-        row["acc"]["f16"] = {m: acc.get(m, {}).get("cpp", np.nan)
-                             for m in METRICS}
-        for q, fn in perq.items():
-            if (d / fn).exists():
-                a = parse_md(d / fn)
-                row["acc"][q] = {m: a.get(m, {}).get("cpp", np.nan)
-                                 for m in METRICS}
-        for p in sorted(d.glob(f"latency_{stem}_*.json")):
-            if "_tracking" in p.stem or "_f16act" in p.stem:
-                continue  # pi4 optional tiers are not default latency rows
-            r = load_json(p)
-            if int(r.get("S", 2)) != 2 or r.get("tracking") or r.get("f16_act"):
-                continue  # S-sweep throughput files
-            row["res"] = f"{r['H']}x{r['W']}"
-            for q, e in r["entries"].items():
-                if q in RETIRED.get(name, {}):
-                    continue  # measured 11-27, tier no longer shipped
-                b = {"CUDA0": "CUDA", "Vulkan0": "Vulkan"}.get(
-                    e["samples"][0]["backend"], e["samples"][0]["backend"])
-                row["lat"].setdefault(b, {})[q] = e["inference_ms"]["p50"]
-            mt = time.strftime("%Y-%m-%d", time.localtime(p.stat().st_mtime))
-            if p.stem.endswith("_CPU"):
-                row["cdate"] = max(row.get("cdate") or "", mt)  # CPU re-measure date
-            else:
-                row["date"] = max(row["date"] or "", mt)      # CUDA / Vulkan date
-        for p in sorted(d.glob("bench_torch_*.json")):
-            r = load_json(p)
-            lbl = p.stem.replace("bench_torch_", "")
-            if r.get("infer_ms_p50") and r.get("device") == "cuda" \
-                    and "tf32" not in lbl and "tracking" not in lbl:
-                row["torch"]["cuda"] = r["infer_ms_p50"]  # optional torch
-        for p in sorted(d.glob("pytorch_baseline_*.json")):  # tiers skipped
-            s = load_json(p).get("samples_ms") or []
-            if s:
-                row["torch"]["cuda"] = float(np.median(s))
+        r = ref[name]
+        row = {"name": name, "stem": stem, "acc": load_mv_acc(name),
+               "mv_curves": load_mv_curves(name),
+               "acc_2v": r["acc"], "lat": r["latency_ms"],
+               "size": {}, "torch": {"cuda": r["torch_cuda_ms"]},
+               "res": r["res"], "date": r.get("date"),
+               "cdate": r.get("cpu_date")}
+        # GGUF sizes: current local files (shipped tiers only)
         for q in QUANT_ORDER:
             g = GGUF / f"{stem}-{q}.gguf"
             if g.exists():
                 row["size"][q] = g.stat().st_size / 1e9
+        if not row["size"]:
+            row["size"] = dict(r["gguf_gb"])
         fleet[name] = row
     return fleet
 
 
 # f16-point label offsets (points) where two models land on the same spot
-# in a panel (pi4 / vggt-1b share AUC@5 ~63.7 at 171 / 180 ms)
+# in a panel (pi4 / vggt-1b share AUC@5 ~63.7 at 171 / 180 ms in the legacy
+# 2-view slice; the multi-view panel keeps a small offset for tight pairs)
 LABEL_OFF = {("pi4", "pose_auc_5"): (-34, -14)}
 
 
@@ -189,17 +204,20 @@ def chart_accuracy_vs_latency(fleet, out):
             ax.annotate(name, (l16, a16), textcoords="offset points",
                         xytext=LABEL_OFF.get((name, m), (6, 4)), fontsize=9, color=c)
         ax.set_xlabel("CUDA latency, ms (P50, log)")
-        ax.set_ylabel(f"{m} (lower is better)" if m != "pose_auc_5"
-                      else "pose AUC@5 x100 (higher is better)")
+        ax.set_ylabel(f"{m} (multi-view 2-16, lower is better)"
+                      if m != "pose_auc_5"
+                      else "pose AUC@5 x100 (multi-view 2-16, higher is better)")
         ax.grid(alpha=0.3)
         ax.set_xscale("log")
-    fig.suptitle("Fleet: official ETH3D accuracy (130 sets, cpp) vs CUDA "
-                 "latency (2 views, square inputs, RTX 4090)", fontsize=13)
+    fig.suptitle("Fleet: TDX-style ETH3D multi-view accuracy (2/4/8/16 views, "
+                 "50 sets, C++ f16) vs CUDA latency (S=2 square, RTX 4090)",
+                 fontsize=12.5)
     fig.supxlabel("filled = f16 (accuracy tier)   ring = the model's shipped K tier "
                   "(q8_0 for pi4 / vggt-1b; a ring AROUND the dot = both tiers equally fast)   "
-                  "line joins the two tiers of one model",
-                  fontsize=10)
-    fig.tight_layout(rect=[0, 0.035, 1, 0.97])
+                  "line joins the two tiers of one model\n"
+                  "dust3r is pair-wise (S=2 only) and has no multi-view accuracy point",
+                  fontsize=9.5)
+    fig.tight_layout(rect=[0, 0.04, 1, 0.97])
     fig.savefig(out / "accuracy_vs_latency.png", dpi=130)
     plt.close(fig)
 
@@ -243,8 +261,8 @@ def chart_speedup(fleet, out):
     ax2.set_title("absolute CPU latency (torch CPU is not available for all)")
     ax2.legend(fontsize=8)
     ax2.grid(alpha=0.3, axis="y")
-    fig.suptitle("Fleet speed vs the official PyTorch baseline (RTX 4090, "
-                 "2 views, square inputs)")
+    fig.suptitle("Fleet speed vs the official PyTorch baseline (RTX 4090, S=2 "
+                 "square latency — accuracy panels are TDX-style multi-view)")
     fig.tight_layout()
     fig.savefig(out / "speedup_vs_torch.png", dpi=130)
     plt.close(fig)
@@ -269,6 +287,8 @@ def chart_size_accuracy(fleet, out):
                 if np.isfinite(a) and np.isfinite(s):
                     pts.append((s, a, q))
             pts.sort()
+            if not pts:
+                continue
             ax.plot([p[0] for p in pts], [p[1] for p in pts], "-o", color=c,
                     label=name, ms=5)
             for s, a, q in pts:
@@ -277,48 +297,199 @@ def chart_size_accuracy(fleet, out):
                                 xytext=SIZE_LABEL_OFF.get((name, m), (5, 4)),
                                 fontsize=8, color=c)
         ax.set_xlabel("GGUF size, GB")
-        ax.set_ylabel(f"{m} (cpp, official 130 sets)")
+        ax.set_ylabel(f"{m} (cpp, multi-view 2/4/8/16 views)")
         ax.set_title(m + (" (only pi4 / pi3x / mapanything are metric)"
                           if m == "metric_scale_abs_rel" else ""))
         ax.grid(alpha=0.3)
         ax.legend(fontsize=7)
-    fig.suptitle("Fleet: quantization Pareto per model (shipped tiers: "
-                 "f16/q8_0/K)")
+    fig.suptitle("Fleet: quantization Pareto per model — TDX-style ETH3D "
+                 "multi-view (2/4/8/16 views; dust3r is pair-wise, S=2 only "
+                 "and omitted)")
     fig.tight_layout()
     fig.savefig(out / "size_vs_accuracy.png", dpi=130)
     plt.close(fig)
 
 
+def chart_multiview_curves(fleet, out):
+    """Fleet f16 accuracy across the 2/4/8/16-view multi-view sweep."""
+    fig, axes = plt.subplots(2, 2, figsize=(12.4, 8.2))
+    panels = [
+        ("pose_auc_5", "pose AUC@5 x100 (higher is better)"),
+        ("z_depth_abs_rel", "z-depth AbsRel (lower is better)"),
+        ("pointmaps_abs_rel", "pointmaps AbsRel (lower is better)"),
+        ("pose_ate_rmse", "pose ATE RMSE (lower is better)"),
+    ]
+    for ax, (metric, ylab) in zip(axes.ravel(), panels):
+        for name, r in fleet.items():
+            per = r["mv_curves"].get("f16", {}).get(metric, {})
+            if not per:
+                continue
+            xs = [nv for nv in MV_VIEWS if nv in per]
+            ys = [per[nv] for nv in xs]
+            c = MCOLOR[name]
+            ax.plot(xs, ys, marker="o", ms=5, color=c, label=name,
+                    lw=1.4, zorder=3)
+        ax.set_xticks(list(MV_VIEWS))
+        ax.set_xlabel("views")
+        ax.set_ylabel(ylab)
+        ax.grid(alpha=0.3)
+    axes[0, 0].legend(fontsize=7.5, ncol=2)
+    fig.suptitle("TDX-style ETH3D multi-view: f16 accuracy vs view count\n"
+                 "50 sets (1 per scene x view count; 2/4/8/16 views), equal "
+                 "weight per view count; dust3r is pair-wise (S=2 only)",
+                 fontsize=11)
+    fig.tight_layout()
+    fig.savefig(out / "multiview_views_vs_metrics.png", dpi=130)
+    plt.close(fig)
+
+
 def write_tables(fleet, out):
-    lines = ["# Fleet comparison — official ETH3D accuracy vs speed", "",
-             "Accuracy = official MapAnything ETH3D protocol (130 sets, seed "
-             "777, 2 views, cpp side; torch column = official fp32). Speed = "
-             "steady-state P50 latency (square 2-view inputs, RTX 4090, "
-             "desktop load present). Generated by "
-             "`scripts/plot_fleet_comparison.py`.", "",
-             "## Accuracy (cpp f16 / shipped K tier vs official torch f32)", "",
-              "| Model | pointmaps torch | f16 | K tier | z_depth torch | "
-              "f16 | K tier | ATE torch | f16 | K tier | AUC@5 torch | f16 "
-              "| K tier |",]
-    lines += ["|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines = ["# Fleet comparison — TDX-style ETH3D multi-view accuracy vs speed", "",
+             "Accuracy = **TDX-style ETH3D multi-view** (official MapAnything "
+             "ETH3DWAI random-walk sampler, seed 777, covisibility 0.025): views "
+             "2 / 4 / 8 / 16, one set per (scene, count) pair = **50 sets** "
+             "(13/13/13/11 sets per view count), 512x336 for patch-16 models "
+             "(vggt-omega / pi4) and 518x336 for patch-14 models (pi3x / "
+             "mapanything / pi3 / vggt-1b), equal weight per view count. "
+             "Landed inputs: `results/fleet/multiview/*.json` from "
+             "`scripts/bench_multiview_fleet.py` (C++ f16 and shipped K tier "
+             "through each model's `--bin-list` CLI, same official metric "
+             "code). Speed = steady-state P50 latency (S=2 square inputs, "
+             "RTX 4090, desktop load present), from `benchmarks/bench_latency.py` "
+             "and the per-model `bench_torch_*.py` harnesses. Nothing here is "
+             "hand-typed.", "",
+             "Why multi-view replaces the 130-set 2-view slice as the headline "
+             "accuracy ranking: these are N-view models, and the official "
+             "MapAnything dense-N-view benchmark sweeps view counts 2..100 "
+             "with this exact sampler (`bash_scripts/benchmark/dense_n_view/"
+             "*.sh`); a single 2-view slice cannot show how a model behaves "
+             "as views grow (the per-view table and "
+             "`multiview_views_vs_metrics.png` below show the curves); each view "
+             "count draws its OWN random walk per scene (the official dense_n_view "
+             "protocol is not a nested-prefix sweep), so the curves mix view count "
+             "with set difficulty. The 130-set 2-view protocol stays landed under "
+             "`results/<model>/` as the C++<->torch parity evidence (table further "
+             "down).", "",
+             "## Fairness rules", "",
+             "- **Same sampler/sets for every model**: the ETH3DWAI random-walk "
+             "sampler is deterministic (seed 777 + per-index seed offset); every "
+             "model's JSON was checked to carry the same per-view scene/first-frame "
+             "list (row-for-row identical sets).",
+             "- **Resolution convention**: official dense_n_view configs — "
+             "patch-16 models 512x336 (512_1_52_ar), patch-14 models 518x336 "
+             "(518_1_52_ar). The same convention the per-model 130-set tables "
+             "already use.",
+             "- **View counts & aggregation**: 2/4/8/16 views, 1 set per "
+             "(scene, count) pair (scenes with >= n views; 13/13/13/11 sets; "
+             "16-view drops meadow/pipes), mean inside a view count then equal "
+             "weight per view count (the paper's multi-view aggregation). The "
+             "view-count sets are independent walks, not nested prefixes; a "
+             "paired nested-prefix control for MapAnything (33 walks) is in "
+             "`results/fleet/mapanything_rootcause.json` / "
+             "`results/fleet/README.md`. The panel stops at 16 views "
+             "because the reference CLI has no chunked schedule and the "
+             "un-chunked graph exceeds the 24 GB RTX 4090 at 24/32 views; "
+             "`scripts/bench_multiview_fleet.py --views` accepts larger counts "
+             "on larger cards.",
+             "- **Dust3r**: pair-wise model (CLI rejects S>2), so it has no "
+             "multi-view accuracy point or curve; its latency / size stay in "
+             "the speed table and its legacy 2-view accuracy is kept only in "
+             "the parity table.",
+             "- **metric_scale_abs_rel** is a real metric only for pi4 / pi3x / "
+             "mapanything (real metric-scale heads); the other reference rows "
+             "carry the arbitrary avg-dis norm-factor proxy.", "",
+             "## Accuracy — TDX-style ETH3D multi-view (C++ f16 / shipped K tier)", "",
+             "Each cell is `f16 / K tier` (tier names in the footnote); "
+             "`— (pairwise only)` marks dust3r (S=2 only).", "",
+             "| Model | pointmaps | z_depth | ATE | AUC@5 | rot° | metric_scale |",
+             "|---|---|---|---|---|---|---|"]
     for name, r in fleet.items():
         kq = KTIER[name]
 
         def cell(src, m, fmt):
             v = r["acc"].get(src, {}).get(m, np.nan)
             return f"{v:{fmt}}" if np.isfinite(v) else "—"
+
+        def pair(m, fmt):
+            a = cell("f16", m, fmt)
+            b = cell(kq, m, fmt)
+            if a == "—" and b == "—":
+                return "— (pairwise only)" if name == "dust3r" else "—"
+            return f"{a} / {b}"
+
         row = [name]
         for m, fmt in (("pointmaps_abs_rel", ".4f"), ("z_depth_abs_rel", ".4f"),
+                       ("pose_ate_rmse", ".4f"), ("pose_auc_5", ".1f"),
+                       ("rot_err_deg", ".3f"), ("metric_scale_abs_rel", ".4f")):
+            row.append(pair(m, fmt))
+        lines.append("| " + " | ".join(row) + " |")
+    lines += ["",
+              "Tier names: " + ", ".join(f"{n}={KTIER[n]}" for n in fleet) + ".",
+              "",
+              "### Per-view sweep (f16; 2 → 4 → 8 → 16 views)", "",
+              "| Model | AUC@5 | ATE RMSE | pointmaps AbsRel |", "|---|---|---|---|"]
+    for name, r in fleet.items():
+        c = r["mv_curves"].get("f16", {})
+        if not c:
+            lines.append(f"| {name} | — (pairwise only) | — | — |")
+            continue
+
+        def curve(m, fmt):
+            per = c.get(m, {})
+            return " → ".join(f"{(per[v]):{fmt}}" for v in MV_VIEWS if v in per)
+
+        lines.append(f"| {name} | {curve('pose_auc_5', '.1f')} | "
+                     f"{curve('pose_ate_rmse', '.4f')} | "
+                     f"{curve('pointmaps_abs_rel', '.4f')} |")
+    lines += ["",
+              "MapAnything note: its low multi-view numbers are the checkpoint's "
+              "images-only behaviour, not a harness/CLI/metric bug (C++ f16 and "
+              "official PyTorch agree per set at 2/4/8/16 views; its 2-view slice "
+              "matches the 130-set parity row, AUC@5 56.9 vs 57.5). Ray/multi-camera "
+              "INPUT embeddings are inactive in this images-only protocol: missing "
+              "ray/depth/camera keys force every geometric mask false, and outputs "
+              "equal the official `images_only` config (`probs=0`) to max |diff| "
+              "0.0. Supplying GT ray directions (`calibrated_sfm`) improves the "
+              "16-view means (AUC@5 46.55 -> 59.85, ATE 0.0390 -> 0.0228, pointmaps "
+              "0.0618 -> 0.0532, depth 0.0555 -> 0.0350, ray error 1.12 -> 0.28 deg), "
+              "so the ray path works when fed but does not close the gap to "
+              "vggt-omega (79.0 AUC). On paired nested-prefix walks (33 walks, "
+              "same frames/order) the dense errors are flat/improving from 2 to 16 "
+              "views (pointmaps 0.0583 -> 0.0561, depth 0.0490 -> 0.0505, ray "
+              "1.45 -> 1.03 deg) while AUC@5 56.4 -> 51.7 and ATE 0.0160 -> 0.0283: "
+              "most of the independent-walk 56.9 -> 46.8 / 0.0066 -> 0.0387 drop is "
+              "set difficulty, with a smaller real pose-degradation component. "
+              "Details and controls (multi-view context, pairwise, order, per-view) "
+              "are in `results/fleet/README.md` and "
+              "`results/fleet/mapanything_rootcause.json`.", "",
+              "### Legacy 130-set 2-view protocol (C++<->torch parity; NOT the "
+              "accuracy ranking)", "",
+              "Keep this table as the parity audit of the 130-set 2-view "
+              "official MapAnything slice (`bench_official_eth3d.py`, seed 777, "
+              "2 views, 130 sets = 10 per scene). It is the protocol the gate/"
+              "parity tables use; it is not used for ranking above.", "",
+              "| Model | pointmaps torch | f16 | K tier | z_depth torch | "
+              "f16 | K tier | ATE torch | f16 | K tier | AUC@5 torch | f16 "
+              "| K tier |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for name, r in fleet.items():
+        kq = KTIER[name]
+
+        def cell2(src, m, fmt):
+            v = r["acc_2v"].get(src, {}).get(m, np.nan)
+            return f"{v:{fmt}}" if np.isfinite(v) else "—"
+        row = [name]
+        for m, fmt in (("pointmaps_abs_rel", ".4f"),
+                       ("z_depth_abs_rel", ".4f"),
                        ("pose_ate_rmse", ".4f"), ("pose_auc_5", ".1f")):
-            row += [cell("torch", m, fmt), cell("f16", m, fmt),
-                    cell(kq, m, fmt)]
+            row += [cell2("torch", m, fmt), cell2("f16", m, fmt),
+                    cell2(kq, m, fmt)]
         row[-1] += f" ({kq})"
         lines.append("| " + " | ".join(row) + " |")
     lines += ["", "## Speed (ms, P50; speedup = torch fp32 CUDA / cpp)", "",
               "| Model | shape | torch fp32 CUDA | CUDA f16 | CUDA K tier | "
               "Vulkan f16 | Vulkan K tier | CPU f16 | CPU q8_0 | CUDA f16 "
               "speedup | CUDA K speedup | Vulkan f16 speedup | CUDA/Vulkan latency | CPU latency |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name, r in fleet.items():
         kq = KTIER[name]
         t = r["torch"].get("cuda")
@@ -357,16 +528,21 @@ def write_tables(fleet, out):
               "session than the 2026-11-27 fleet pass — read its speedups within "
               "the model, not against the other rows. Latency JSONs come from "
               "`benchmarks/bench_latency.py`; torch baselines from the "
-              "per-model `bench_torch_*.py` harnesses on their own dates.",
-              "",
+              "per-model `bench_torch_*.py` harnesses on their own dates.", "",
               "![accuracy vs latency](accuracy_vs_latency.png)", "",
               "![speedup vs torch](speedup_vs_torch.png)", "",
-              "![size vs accuracy](size_vs_accuracy.png)"]
+              "![size vs accuracy](size_vs_accuracy.png)", "",
+              "![multi-view views vs metrics](multiview_views_vs_metrics.png)"]
     (out / "fleet_summary.md").write_text("\n".join(lines) + "\n")
-    slim = {n: {"res": r["res"], "date": r["date"], "cpu_date": r.get("cdate"),
-                "torch_cuda_ms": r["torch"].get("cuda"),
-                "latency_ms": r["lat"], "gguf_gb": r["size"], "acc": r["acc"]}
-            for n, r in fleet.items()}
+    slim = {}
+    for n, r in fleet.items():
+        slim[n] = {
+            "res": r["res"], "date": r["date"], "cpu_date": r.get("cdate"),
+            "torch_cuda_ms": r["torch"].get("cuda"),
+            "latency_ms": r["lat"], "gguf_gb": r["size"],
+            "acc": r["acc"],
+            "acc_2v_parity": r["acc_2v"],
+        }
     (out / "fleet_summary.json").write_text(json.dumps(slim, indent=1))
 
 
@@ -378,14 +554,14 @@ def main() -> None:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     fleet = collect()
-    missing = [n for n, r in fleet.items()
-               if not r["lat"] or not r["acc"].get("f16")]
+    missing = [n for n, r in fleet.items() if not r["lat"] or not r["acc_2v"].get("f16")]
     if missing:
         raise SystemExit(f"missing latency/accuracy inputs for: {missing}")
     if not args.no_plot:
         chart_accuracy_vs_latency(fleet, out)
         chart_speedup(fleet, out)
         chart_size_accuracy(fleet, out)
+        chart_multiview_curves(fleet, out)
     write_tables(fleet, out)
     print("wrote", out, "for", len(fleet), "models")
 

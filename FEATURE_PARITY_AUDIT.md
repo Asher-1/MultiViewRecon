@@ -124,38 +124,52 @@ Weight variants: `Ruicheng/moge-3-vitl` in f16 / q8_0 (0.72 / 0.43 GB,
 local f32 dev probe (`moge3-f32.gguf`, not shipped) reproduces the official
 fp32 reference to med_rel ~3e-6 (`RESULTS.md` §41.4).
 
-## 6. Cross-model metric comparison (official MapAnything ETH3D protocol, seed 777, 2 views)
+## 6. Cross-model metric comparison (TDX-style ETH3D multi-view, 2/4/8/16 views, 50 sets; 130-set 2-view parity reference)
 
-Absolute accuracy of the official torch side under the 2026-11-27 protocol
-run (130 sets, Wx336; the cpp<->torch two-sided deltas are < 1% for every
-model — cpp f16 / K-tier / ranking tables are in
-[`models/MODEL_CARDS.md`](models/MODEL_CARDS.md) §1.2-1.3). MoGe-2 / MoGe-3
-are monocular (see §5a/§5b) and are not part of this multi-view table.
+The cross-model accuracy headline is the **TDX-style ETH3D multi-view** protocol
+(official MapAnything ETH3DWAI random-walk sampler, seed 777, covisibility
+0.025, views 2/4/8/16, 50 sets = 1 per (scene, count) pair, 512x336 patch-16 /
+518x336 patch-14, equal weight per view count, C++ f16, 2026-12-17):
 
-| Model | sets | pointmaps_abs_rel | z_depth_abs_rel | ATE RMSE | rot_err_deg | metric_scale_abs_rel |
-|---|---|---|---|---|---|---|
-| **vggt-omega** | **130** | **0.03018** | **0.02087** | **0.00657** | **0.682** | 0.7616 |
-| pi4 | 130 | 0.048321 | 0.037086 | 0.011890 | 1.347 | **0.197143** |
-| pi3x | 130 | 0.05334 | 0.03692 | 0.01623 | 2.108 | 0.2507 |
-| mapanything | 130 | 0.055262 | 0.046921 | 0.012431 | 0.921 | 0.161961 |
-| pi3 | 130 | 0.07215 | 0.05110 | 0.01916 | 2.020 | 0.7332 |
-| vggt-1b | 130 | 0.07176 | 0.05097 | 0.02351 | 2.300 | 0.7884 |
-| dust3r | 130 | 0.10081 | 0.10328 | 0.05094 | 2.775 | 0.8975 |
+| Model | sets | pointmaps_abs_rel | z_depth_abs_rel | ATE RMSE | AUC@5 | rot_err_deg | metric_scale_abs_rel |
+|---|---|---|---|---|---|---|---|
+| **vggt-omega** | **50** | **0.0252** | **0.0165** | **0.0075** | **82.7** | **0.618** | 0.7694 (proxy) |
+| pi4 | 50 | 0.0302 | 0.0230 | 0.0102 | 76.6 | 0.782 | 0.2024 |
+| pi3x | 50 | 0.0354 | 0.0290 | 0.0152 | 71.3 | 0.716 | 0.2567 |
+| mapanything | 50 | 0.0560 | 0.0458 | 0.0235 | 55.4 | 1.267 | **0.1631** |
+| pi3 | 50 | 0.0558 | 0.0448 | 0.0290 | 61.8 | 1.020 | 0.7348 (proxy) |
+| vggt-1b | 50 | 0.0436 | 0.0365 | 0.0196 | 61.0 | 1.288 | 0.7856 (proxy) |
+| dust3r | — | — (pair-wise, S=2 only: no multi-view point) | — | — | — | — | — |
 
 Conclusions (answering "which model has the best metrics"):
-- **Absolute accuracy: vggt-omega is first across the board** (cpp f16 0.0301
-  pointmaps / 0.0209 depth / 0.0066 ATE; the runner-up pi4 is 37% higher on
-  pointmaps and 43% higher on depth; pose_auc_5 78.3 vs the official
-  reference 79.53).
-- **pi4 is second on geometry** (pointmaps 0.0481, depth 0.0368, ATE 0.0118)
-  and second on metric scale (0.208 cpp / 0.197 torch); **mapanything owns
-  metric scale** (0.162) and is second on rotation (0.92 deg).
-- **pi3x** is the balanced non-metric choice (AUC@5 66.5, second-best);
-  **pi3** is the lineage baseline; **vggt-1b** trails pi3x/pi4 on geometry.
-- dust3r ranks last, as expected for the 2024 ancestor (its value is speed:
-  CUDA 1.71x and the family's mildest quantization degradation).
-- Engineering parity (cpp vs torch two-sided deltas) is < 1% everywhere,
-  independent of model choice.
+- **vggt-omega is first across the board** on the multi-view protocol
+  (pointmaps 0.0252, depth 0.0165, ATE 0.0075, AUC@5 82.7, rot 0.62°).
+- **pi4 is second on geometry** (0.0302 / 0.0230 / 0.0102 / AUC@5 76.6) and
+  second on real metric scale (0.202); **pi3x** third (0.0354 / 0.0290 /
+  0.0152 / AUC@5 71.3, scale 0.257).
+- **mapanything owns metric scale** (0.163, the best real metric-scale head)
+  and rays/masks, but its images-only geometry sits at the bottom of the
+  N-view models (pointmaps 0.0560, depth 0.0458, ATE 0.0235, AUC@5 55.4).
+  This is the checkpoint's images-only behaviour, not a CLI/evaluator or
+  ray-embedding bug: the 2-view slice matches the 130-set parity row (AUC@5
+  56.9 vs 57.5), official PyTorch reproduces all 50 sets, the ray/multi-camera
+  INPUT encoders are inactive in images-only mode (max |diff| 0.0 vs official
+  `images_only` config; C++ drops those encoders), and GT rays lift the
+  16-view means only to AUC@5 59.85 / ATE 0.0228. Paired nested-prefix walks
+  (33 walks, same frames/order) keep pointmaps/depth flat or improving from 2
+  to 16 views while AUC@5 56.4 -> 51.7 and ATE 0.0160 -> 0.0283: most of the
+  independent-walk fleet drop (AUC@5 56.9 -> 46.8, ATE 0.0066 -> 0.0387) is
+  set difficulty (`benchmarks/results/fleet/README.md`,
+  `benchmarks/results/fleet/mapanything_rootcause.json`).
+- **vggt-1b** fourth on geometry (AUC@5 61.0); **pi3** ties mapanything on
+  dense geometry but has the worst ATE (0.0290) of the N-view models; **dust3r**
+  is pair-wise (S=2 only) and excluded from the multi-view ranking.
+- The **130-set 2-view official protocol** (2026-11-27, 130 sets, Wx336) is
+  kept as the C++↔torch parity evidence: cpp f16 is within 1% of torch on
+  pointmaps / depth / ATE for six models and 3.9% for pi3 (cpp better side);
+  the two-sided tables live under `benchmarks/results/<model>/` and
+  `benchmarks/charts/fleet/fleet_summary.md`. MoGe-2 / MoGe-3 are monocular
+  (see §5a/§5b) and are not part of either table.
 
 ## 7. Fixes and verifications triggered by this audit
 

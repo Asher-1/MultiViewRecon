@@ -7,7 +7,8 @@
 | Dimension | Result |
 |---|---|
 | Gate matrix (3 tiers x CPU/CUDA/Vulkan, teaser parity frames, 2026-11-28) | 9/9 PASS; threshold table in [results/gate_matrix.md](../../results/gate_matrix.md). the q5_K cells are a separate same-day 3/3 run appended to the log after the 57-cell fleet pass (raw log: gate_matrix_log_mapanything_q5_K_2026-11-28.txt) |
-| Official ETH3D protocol (130 sets, 2 views, 518x336, two-sided) | cpp f16 within 0.19% of torch on pointmaps / z-depth / ATE (0.05524 vs 0.05526, 0.04693 vs 0.04692, 0.01241 vs 0.01243); AUC@5 57.54 vs 57.38. q5_K is not the best cpp tier on any of the six headline metrics. The earlier K tier q6_K was retired on 2026-11-28 (no headline best on the 2026-11-27 table; measured table kept: `bench_official_eth3d_mapanything_q6_K.md`). The torch column reproduced the 2026-10-06 run bit-exactly; q5_K is a size tier (0.90 GB = 68% of q8_0), not a headline winner |
+| Official ETH3D 130-set 2-view protocol (parity, two-sided) | cpp f16 within 0.19% of torch on pointmaps / z-depth / ATE (0.05524 vs 0.05526, 0.04693 vs 0.04692, 0.01241 vs 0.01243); AUC@5 57.54 vs 57.38. q5_K is not the best cpp tier on any of the six headline metrics. The earlier K tier q6_K was retired on 2026-11-28 (no headline best on the 2026-11-27 table; measured table kept: `bench_official_eth3d_mapanything_q6_K.md`). The torch column reproduced the 2026-10-06 run bit-exactly; q5_K is a size tier (0.90 GB = 68% of q8_0), not a headline winner |
+| TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets) | f16 / q5_K: AUC@5 55.4 / 53.7, pointmaps 0.0560 / 0.0571, depth 0.0458 / 0.0470, ATE 0.0235 / 0.0243, rot 1.267 / 1.314° |
 | Real-scene reconstruction (courtyard, window [5,0]) | cpp f16 within 0.11% of torch on every depth / cloud metric (largest gap on SqRel: 0.00699 vs 0.00698); pose diff of f16 vs torch 0.0087 deg / 1.5 mm. |
 | Speed (518x518x2 steady-state P50) | CUDA q8_0 1.91x vs the official fp32 forward, q5_K 1.85x, f16 1.20x; Vulkan q8_0 1.30x. |
 
@@ -29,7 +30,9 @@ Gate cells (median relative error vs torch f32 on the teaser parity frames, per 
 
 Full matrices: [results/gate_matrix.md](../../results/gate_matrix.md) (2026-11-28 fleet re-gate) and `results/mapanything/gate_matrix_log_2026-11-28.txt`.
 
-## 3. Official ETH3D protocol (130 sets x 2 views, seed 777, 518x336)
+## 3. Official ETH3D 130-set 2-view protocol (parity, seed 777, 518x336)
+
+The cross-model accuracy ranking is the TDX-style multi-view protocol (50 sets, views 2/4/8/16; [fleet_summary.md](../fleet/fleet_summary.md), [results/fleet/README.md](../../results/fleet/README.md)). This 130-set 2-view official MapAnything slice is the C++<->torch parity protocol (and the gate protocol); it is not the cross-model accuracy ranking.
 
 | Metric | torch f32 | cpp f16 | cpp q8_0 | cpp q5_K |
 |---|---|---|---|---|
@@ -57,6 +60,21 @@ Tier ranking over the cpp tiers (best / worst value per metric):
 | metric_scale_abs_rel | q8_0 | 0.161538 | q5_K | 0.162103 |
 
 Raw tables: `results/mapanything/bench_official_eth3d*.md` (torch + f16 in `bench_official_eth3d_mapanything.md`, each quant tier cpp-only); protocol: official `mapanything` benchmarking split, `ResizedDataset` (seed 777, 10 random walks per scene, 2 views, covisibility >= 0.025) with the official metric functions; lower is better except the AUC / inlier columns.
+
+### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, C++ f16 / shipped tier)
+
+| Metric | cpp f16 | cpp q5_K |
+|---|---|---|
+| pointmaps_abs_rel down | 0.0560 | 0.0571 |
+| z_depth_abs_rel down | 0.0458 | 0.0470 |
+| pose_ate_rmse down | 0.0235 | 0.0243 |
+| pose_auc_5 up | 55.4 | 53.7 |
+| rot_err_deg down | 1.267 | 1.314 |
+| metric_scale_abs_rel down | 0.1631 | 0.1629 |
+
+f16 per-view curve (2 → 4 → 8 → 16 views): AUC@5 56.9 → 61.5 → 56.5 → 46.8; ATE RMSE 0.0066 → 0.0199 → 0.0288 → 0.0387. Raw JSONs: `results/fleet/multiview/mapanything_{f16,q5_K}.json`; the same sampler, official metric code and equal-weight-per-view-count aggregation as the fleet chart (`scripts/bench_multiview_fleet.py`).
+
+Root-cause controls (`results/fleet/mapanything_rootcause.json`, script `scripts/diag_mapanything_multiview.py`): the low multi-view numbers are the checkpoint's images-only behaviour, not a harness/metric bug. The ray/depth/camera INPUT encoders are inactive in images-only inference (outputs equal the official `images_only` probs=0 config to max |diff| 0.0; the C++ builder drops those encoders). Supplying GT ray directions (`calibrated_sfm`) improves the 16-view means: AUC@5 46.55 -> 59.85, ATE 0.0390 -> 0.0228, pointmaps 0.0618 -> 0.0532, depth 0.0555 -> 0.0350, ray error 1.12 -> 0.28 deg. On paired nested-prefix walks (33 walks, same frames/order) dense errors are flat/improving from 2 to 16 views (pointmaps 0.0583 -> 0.0561, depth 0.0490 -> 0.0505) while AUC@5 56.4 -> 51.7 and ATE 0.0160 -> 0.0283: most of the independent-walk fleet drop (AUC@5 56.9 -> 46.8, ATE 0.0066 -> 0.0387) is set difficulty, with a smaller real pose-degradation component. Multi-view context helps (first 2 views of a 16-view forward: AUC@5 63.64, ATE 0.0218, pointmaps 0.0586 vs standalone 2-view 54.55 / 0.0287 / 0.0837). Details in `results/fleet/README.md`.
 
 ## 4. Real-scene reconstruction comparison (courtyard, window [5,0])
 

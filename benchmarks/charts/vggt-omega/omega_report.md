@@ -7,7 +7,8 @@
 | Dimension | Result |
 |---|---|
 | Gate matrix (3 tiers x CPU/CUDA/Vulkan, teaser parity frames, 2026-11-28) | 9/9 PASS; threshold table in [results/gate_matrix.md](../../results/gate_matrix.md). omega ships no f32 GGUF (retired 2026-11-28: f16 weights are staged as F32 at load) |
-| Official ETH3D protocol (130 sets, 2 views, 512x336, two-sided) | cpp f16 within 0.49% of torch on pointmaps / z-depth / ATE (0.03014 vs 0.03018, 0.02088 vs 0.02087, 0.00661 vs 0.00657); AUC@5 78.31 vs 78.15. q6_K is the best cpp tier on z-depth, ATE, metric scale. |
+| Official ETH3D 130-set 2-view protocol (parity, two-sided) | cpp f16 within 0.49% of torch on pointmaps / z-depth / ATE (0.03014 vs 0.03018, 0.02088 vs 0.02087, 0.00661 vs 0.00657); AUC@5 78.31 vs 78.15. q6_K is the best cpp tier on z-depth, ATE, metric scale. |
+| TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets) | f16 / q6_K: AUC@5 82.7 / 78.1, pointmaps 0.0252 / 0.0267, depth 0.0165 / 0.0166, ATE 0.0075 / 0.0088, rot 0.618 / 0.832° |
 | Real-scene reconstruction (courtyard, window [5,0]) | cpp f16 within 2.21% of torch on every depth / cloud metric (largest gap on AbsRel: 0.00917 vs 0.00937). |
 | Speed (512x512x2 steady-state P50) | CUDA q8_0 0.88x vs the official fp32 forward, q6_K 0.82x, f16 0.58x; Vulkan q8_0 0.71x. The only fleet model where the official fp32 forward is still faster than every cpp tier (64.9 ms vs 74.1 ms for the fastest tier): a 24-block backbone with 1029 tokens/frame is a strong baseline; optimization history in RESULTS.md §2.1/§4.5. |
 
@@ -29,7 +30,9 @@ Gate cells (median relative error vs torch f32 on the teaser parity frames, per 
 
 Full matrices: [results/gate_matrix.md](../../results/gate_matrix.md) (2026-11-28 fleet re-gate) and `results/vggt-omega/gate_matrix_log_2026-11-28.txt`.
 
-## 3. Official ETH3D protocol (130 sets x 2 views, seed 777, 512x336)
+## 3. Official ETH3D 130-set 2-view protocol (parity, seed 777, 512x336)
+
+The cross-model accuracy ranking is the TDX-style multi-view protocol (50 sets, views 2/4/8/16; [fleet_summary.md](../fleet/fleet_summary.md), [results/fleet/README.md](../../results/fleet/README.md)). This 130-set 2-view official MapAnything slice is the C++<->torch parity protocol (and the gate protocol); it is not the cross-model accuracy ranking.
 
 | Metric | torch f32 | cpp f16 | cpp q8_0 | cpp q6_K |
 |---|---|---|---|---|
@@ -57,6 +60,19 @@ Tier ranking over the cpp tiers (best / worst value per metric):
 | metric_scale_abs_rel | q6_K | 0.761323 | q8_0 | 0.761771 |
 
 Raw tables: `results/vggt-omega/bench_official_eth3d*.md` (torch + f16 in `bench_official_eth3d_130set.md`, each quant tier cpp-only); protocol: official `mapanything` benchmarking split, `ResizedDataset` (seed 777, 10 random walks per scene, 2 views, covisibility >= 0.025) with the official metric functions; lower is better except the AUC / inlier columns.
+
+### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, C++ f16 / shipped tier)
+
+| Metric | cpp f16 | cpp q6_K |
+|---|---|---|
+| pointmaps_abs_rel down | 0.0252 | 0.0267 |
+| z_depth_abs_rel down | 0.0165 | 0.0166 |
+| pose_ate_rmse down | 0.0075 | 0.0088 |
+| pose_auc_5 up | 82.7 | 78.1 |
+| rot_err_deg down | 0.618 | 0.832 |
+| metric_scale_abs_rel down | 0.7694 | 0.7686 |
+
+f16 per-view curve (2 → 4 → 8 → 16 views): AUC@5 83.1 → 88.2 → 80.3 → 79.0; ATE RMSE 0.0048 → 0.0065 → 0.0099 → 0.0087. Raw JSONs: `results/fleet/multiview/vggt_omega_{f16,q6_K}.json`; the same sampler, official metric code and equal-weight-per-view-count aggregation as the fleet chart (`scripts/bench_multiview_fleet.py`).
 
 Per-backend f16 (cpp-only tables):
 
