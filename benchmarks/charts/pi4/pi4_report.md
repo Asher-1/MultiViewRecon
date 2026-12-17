@@ -4,7 +4,8 @@
 > forward) vs cpp `pi4-{f16,q8_0}.gguf` · RTX 4090 · every number measured
 > by this repo's own scripts, no hand-copied figures.
 >
-> **Current state: 2026-11-28** (ggml patch stack 0001-0003). §1, §2.2, §3, §4
+> **Base state: 2026-11-28** (then-active ggml patch stack 0001-0003; see the
+> 2026-12-15 update below). §1, §2.2, §3, §4
 > and §5.0 were re-measured on the current binary; the gate matrix and the CPU
 > latency row were re-run on 2026-11-28 after the CPU quant path was fixed at
 > the root (see §5.0); the f32 GGUF was retired the same day (local + HF) —
@@ -15,6 +16,18 @@
 > archived under [results/pi4/](../../results/pi4/) — one directory per lever
 > with the raw A/B jsons, the gate log and a README stating the verdict — and
 > listed in §5.0.
+>
+> **Update 2026-12-15**: ggml is now v0.27.0 (`a05c992`) with four
+> per-backend patches (`0001-ggml-generic`, `0002-ggml-cuda`,
+> `0003-ggml-vulkan`, `0004-ggml-cpu`); the `0001-0003` ids used in this
+> report's per-lever sections are pre-2026-12-15 numbers (resolve them through
+> `third_party/ggml-patches/README.md`). The 2026-12-08 CUDA ALLBUT staging
+> re-gate (`results/pi4/gate_matrix_pi4_cuda_prefix_2026-12-08.txt`; q8_0
+> CUDA scale 0.00682 -> 0.00468) predates the 0.27.0 upgrade. The current
+> fleet gate is 2026-12-15, 69/69 PASS on the shipped 0.27.0 binaries
+> (`results/gate_matrix_fleet_2026-12-15.log`), whose pi4 cells read q8_0
+> pose16 / local_points / scale: CPU 0.00818 / 0.00698 / 0.00373, CUDA
+> 0.00215 / 0.01153 / 0.00808, Vulkan 0.00378 / 0.01465 / 0.01738.
 >
 > pi4 = π⁴ (yyfz233/Pi4): 4D scene geometry with METRIC scale recovery —
 > custom ViT encoder (18 blocks, periodic 2D rotary, dual-scale projection)
@@ -55,8 +68,10 @@
   CUDA / Vulkan: q6_K pose16 med 0.123 / 0.133 / 0.124, local_points 0.069 / 0.069 / 0.083
   (thr 0.047), scale rel 0.080 / 0.085 / 0.065 (thr 0.045), tracks_2d mean 24.7 / 25.4 / 25.2 (thr 3.6);
   q5_K pose16 0.038 / 0.065 / 0.058, local_points 0.126 / 0.153 / 0.140,
-  tracks_2d mean 17.7 / 19.4 / 19.2, tracks_3d mean 0.345 / 0.411 / 0.402 (thr 0.15) — raw log
-  [results/pi4/gate_matrix_pi4_k_tiers_2026-11-28.log](../../results/pi4/gate_matrix_pi4_k_tiers_2026-11-28.log).
+  tracks_2d mean 17.7 / 19.4 / 19.2, tracks_3d mean 0.345 / 0.411 / 0.402 (thr 0.15) — the
+  raw log `results/pi4/gate_matrix_pi4_k_tiers_2026-11-28.log` was never
+  tracked and is no longer on disk; the cells above and
+  `benchmarks/results/README.md` keep the record.
   Not monotonic in bit width (q5_K: better pose / scale / tracking, 2x
   worse local_points), both far outside the gate. Size is no argument
   either: q6_K 0.89 GB (+0.3% vs q8_0), q5_K 0.85 GB (-4.9%): 122.2M of pi4's 498.9M parameters are non-Linear tensors (conv / refiner / norm) that stay F32 in every quant tier, and 29.5M Linear parameters in 98 tensors have a row width that is not a multiple of 256, so the 256-block K-quants reach 347.2M parameters where q8_0's 32-block reaches all 376.7M. 130-set table in §3.

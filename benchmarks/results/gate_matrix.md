@@ -1,5 +1,16 @@
 # (arch x quant x backend) parity gate matrix — 2026-09-21
 
+> **Scope of this file**: chronological record through **2026-11-28**
+> (57/57 PASS + 3/3 mapanything q5_K). Later runs are kept separately: the
+> 2026-12-08 (+moge2, 63/63), 2026-12-09 (+moge3, 69/69) and the current
+> **2026-12-15 fleet gate (69/69 PASS on the shipped ggml 0.27.0 binaries)**
+> live in `benchmarks/results/gate_matrix_fleet_2026-12-15.log` (gitignored)
+> and the tracked per-arch logs `moge2/gate_matrix_moge2_2026-12-15.txt`,
+> `moge3/gate_matrix_moge3_2026-12-15.txt` (12-12 archive:
+> `ggml_upgrade_0270/gate_shipped_fleet_0270.log`). moge2/moge3 thresholds
+> were recalibrated 2026-12-10 after Vulkan NV_coopmat2 became off-by-default
+> (RESULTS §14.8); see `models/MODEL_CARDS.md` §3.10-3.11 and §4.
+
 Fixed torch-f32 references, 518x518 S=2 (frames518.bin):
 pi3 <- spy_torch_pi3.py, mapanything <- spy_torch_mapanything.py,
 vggt <- dump_torch_vggt.py. Gate thresholds scale with quantization
@@ -184,15 +195,16 @@ gate 3.6, tracks_3d mean 0.06-0.09 vs 0.15, tracks_3d NaN agreement
 kart 3/3 + teaser 3/3 = **6/6 PASS**. **K tier stops at q8_0** (q6_K metric
 scale rel 0.12 on the teaser frames, removed 2026-11-21; q6_K and q5_K were
 re-measured on the kart frames 2026-11-28 and both fail 0/3 — last section). Logs:
-[results/pi4/lev24_pool_fuse/gate_lev24.log](pi4/lev24_pool_fuse/gate_lev24.log),
+`results/pi4/lev24_pool_fuse/gate_lev24.log` (not retained — never tracked;
+use `results/pi4/gate_matrix_log_2026-11-28.txt`),
 `results/pi4/gate_matrix_pi4_f16act.log`.
 
 ## 2026-11-27 — full-fleet re-gate: 51/54 PASS, 3 FAIL
 
 Command: `scripts/e2e_gate_matrix.sh "vggt_omega pi3 pi3x mapanything vggt
 dust3r" "f16 f32 q8_0 q6_K q5_K"` on the current binary. Raw log:
-[gate_matrix_fleet_2026-11-27.log](gate_matrix_fleet_2026-11-27.log)
-(per-model splits: `results/<model>/gate_matrix_log_2026-11-27.txt`).
+`gate_matrix_fleet_2026-11-27.log` (gitignored, not retained; per-model
+splits are tracked: `results/<model>/gate_matrix_log_2026-11-27.txt`).
 
 **The gate frames changed since the 09-30/10-01 tables above.** Those tables
 were measured on random LCG frames; /tmp was wiped by the 2026-11-05 reboot
@@ -262,9 +274,10 @@ parity frames; `scripts/e2e_gate_matrix.sh` does not regenerate them (run
 Command: `scripts/e2e_gate_matrix.sh` (all seven archs, shipped tiers) on
 `build-{cpu,cuda,vulkan}` rebuilt 2026-11-28 13:24 after the CPU encoder
 dequant-staging fix. Raw log:
-[gate_matrix_fleet_2026-11-28.log](gate_matrix_fleet_2026-11-28.log)
-(per-model splits: `results/<model>/gate_matrix_log_2026-11-28.txt`, pi4
-included). Same frames and torch refs as 2026-11-27; **thresholds unchanged**
+`gate_matrix_fleet_2026-11-28.log` (gitignored, not retained) +
+`gate_matrix_merge_2026-11-28.txt`; per-model splits:
+`results/<model>/gate_matrix_log_2026-11-28.txt`, pi4 included.
+Same frames and torch refs as 2026-11-27; **thresholds unchanged**
 (`cmp_gate_matrix.py`).
 
 **Root cause of the three 2026-11-27 FAILs** (all CPU cells): ggml-cpu's

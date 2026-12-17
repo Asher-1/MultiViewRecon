@@ -1,6 +1,6 @@
 # Fleet-wide q6_K confirmation — official ETH3D 130 sets, cpp-only, 2026-10-01
 
-Same protocol as the two-sided benches (seed 777, 10 random walks per scene); gates 15/15 (gate_matrix_q6k_fleet.log).
+Same protocol as the two-sided benches (seed 777, 10 random walks per scene); gates 15/15 (`gate_matrix_q6k_fleet.log`, gitignored, not retained). The 2026-11-27 re-check and 2026-11-28 decisions are appended below. MoGe-2 / MoGe-3 (monocular, added 2026-12-08/09) ship f16 + q8_0 only — no K tier — and are not part of this K-tier decision record (`models/MODEL_CARDS.md` §3.10-3.11). Current fleet gate: 2026-12-15, 69/69 PASS on the shipped ggml 0.27.0 binaries.
 
 Note (later 2026-10-01): each model now ships exactly ONE measured K
 tier. q6_K kept for omega/pi3x/mapanything/dust3r; q5_K kept for pi3

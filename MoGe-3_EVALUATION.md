@@ -1,5 +1,10 @@
 # MoGe-3 integration — evaluation (no code written)
 
+> Patch numbers cited below are pre-2026-12-15 ids; they resolve through
+> `third_party/ggml-patches/README.md`. Current state (2026-12-15): fleet gate
+> 69/69 PASS on the shipped ggml 0.27.0 binaries; see `models/MODEL_CARDS.md`
+> §3.11 for the current gate / speed / reconstruction numbers.
+
 > **STATUS UPDATE (2026-12-08, later the same day): Stage A is DONE and
 > shipped.** `convert_moge3_to_gguf.py` + `MoGe3Impl` + the normal head +
 > `.normal.bin` are in, the GGUFs are on HuggingFace, and the gate is **6/6
@@ -28,6 +33,9 @@
 > - The normal head costs cpp **+5.3 ms** vs torch's **+1.92 ms** on CUDA, so
 >   moge3's CUDA speedup (1.05x) trails moge2's (1.16x). That head is the
 >   obvious next optimization, and it is a Stage-A concern, not a Stage-B one.
+>   **(SUPERSEDED 2026-12-12: the shipped-0.27.0 same-session run reads moge3
+>   CUDA 1.41x / 1.49x vs moge2 1.53x / 1.66x; the CPU gap was closed on
+>   2026-12-15 at 1.28x / 1.28x vs official torch — RESULTS §41.3.)**
 > - Still open for a COMPLETE integration by the repo's five-piece standard:
 >   the official MoGe harness and the real-scene reconstruction comparison have
 >   not been run for moge3, and there are no charts under

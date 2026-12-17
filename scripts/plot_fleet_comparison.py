@@ -342,7 +342,9 @@ def write_tables(fleet, out):
               "pi3/mapanything; FLEET_QUANT_CONFIRMATION.md). pi4 and vggt-1b "
               "ship no K tier, so their K-tier column carries the shipped q8_0. "
               "The f32 GGUF of every model was retired on 2026-11-28 (f16 is "
-              "the accuracy tier).", "",
+              "the accuracy tier). MoGe-2 / MoGe-3 (monocular, S=1, official "
+              "MoGe harness) are outside this seven-model multi-view "
+              "comparison — see models/MODEL_CARDS.md §3.10-3.11.", "",
               "Retired or never-shipped tiers (GGUF removed local + HF, or never "
               "uploaded; the measured tables stay under results/<m>/ as the "
               "evidence and no chart plots them):", ""]

@@ -6,11 +6,15 @@ gate / ETH3D artifacts) MoGe-2 is monocular: no pose heatmap, no ETH3D
 protocol. This generator reads exactly what the moge2 pipeline produces:
 
   benchmarks/results/moge2/compare_<tag>.json   official-eval torch vs cpp
-  benchmarks/results/moge2/gate_matrix_moge2_2026-12-08g.txt  gate matrix
-  benchmarks/results/moge2/fov_diag.json        per-sample fov_x probe
+  benchmarks/results/moge2/gate_matrix_moge2_*.txt  gate matrix (newest wins)
+  benchmarks/results/moge2/fov_diag.json        per-sample fov_x probe (if present)
   benchmarks/results/moge2/latency_*.json         bench_latency / bench_torch
   benchmarks/charts/moge2/recon_comparison*.md   reconstruction table(s)
-  benchmarks/results/moge2/ab/*.json             the F16-im2col A/B arms
+  benchmarks/results/moge2/cuda_attn_teaser_q8_cpu.json  teaser q8_0 arm probe
+  benchmarks/results/cpu_moge_direct_2026-12-15/raw/matched_final_results.json
+                                                matched CPU session (2026-12-15)
+  benchmarks/results/moge2/ab/*.json            F16-im2col A/B arms (optional;
+                                                not present in this checkout)
 """
 import json
 import re
@@ -212,14 +216,15 @@ def teaser_section():
          "inside/outside med_rel agree to 4 decimals, the near-white and "
          "non-white regions agree to 3, and `|z - depth|` is exactly 0, so "
          "`force_projection` and the host-side intrinsics are bit-consistent.", "",
-         "**Why CPU beats CUDA by 8x.** `MoGe2Impl` does NOT override "
+         "**Why CPU reads better on q8_0.** `MoGe2Impl` does NOT override "
          "`cpu_dequant_prefixes()`, so it inherits the base `{\"bb.\"}` "
          "(src/vggt_graph.cpp:1102): on the CPU backend the q8_0 ENCODER weights "
-         "are staged as F32, while CUDA runs the real int8 GEMM. The gate "
-         "matrix shows the same 8x on its own frame (q8_0 `scale` rel: CPU "
-         "0.00177 vs CUDA 0.01409), and re-running this probe against "
-         "`build-cpu/bin/vggt-cli` reproduces it on teaser (CPU scale rel "
-         "0.04622 vs the CUDA 0.06370 above).", "",
+         "are staged as F32, while CUDA runs the real int8 GEMM. On the gate "
+         "frame the q8_0 `scale` rel reads 0.001772 (CPU) vs 0.005113 (CUDA), "
+         "and the arm probe `cuda_attn_teaser_q8_cpu.json` reproduces the split "
+         "on teaser (CPU 0.04622 vs the CUDA value in the table above). The "
+         "2026-12-08 gate table read 0.00177 vs 0.01409 — an 8x gap before "
+         "the 2026-12-10/12 binary changes; the mechanism is unchanged.", "",
          "**Why teaser specifically.** `assets/teaser.png` is 2938x1128 "
          f"(aspect 2.6) BICUBIC-squashed to 518x518 with "
          f"{d['near_white_frac'] * 100:.1f}% near-white and "
@@ -415,6 +420,35 @@ def main():
                     L.append(f"| {b} | {r[1]} | {r[4] / ref:.2f}x |")
         L.append("")
 
+    # ---- 2026-12-15 matched CPU session (direct 3x3 conv + AVX2 SGEMM) ----
+    mf = (CPP / "benchmarks" / "results" / "cpu_moge_direct_2026-12-15"
+          / "raw" / "matched_final_results.json")
+    if mf.exists():
+        md = json.loads(mf.read_text())
+
+        def pm(prefix):
+            ks = [k for k in md if k.startswith(prefix)]
+            return statistics.fmean(md[k]["p50"] for k in ks)
+
+        if any(k.startswith("final_moge2_") for k in md):
+            t = pm("final_moge2_torch_")
+            fc = pm("final_moge2_cpp_f16_")
+            qc = pm("final_moge2_cpp_q8_0_")
+            L += ["", "**CPU closure (2026-12-15, matched session).** The CPU "
+                  "rows above predate two CPU levers in `0004-ggml-cpu.patch` "
+                  "— a direct 3x3 F32 conv with fused replicate pad + bias "
+                  "(`ggml_conv_2d_direct`, -204.0 ms on moge2 f16) and an "
+                  "explicit AVX2 4x3 F32 SGEMM microkernel (**bit-exact**) — "
+                  "which close the CPU gap (RESULTS.md §41; raw "
+                  "`benchmarks/results/cpu_moge_direct_2026-12-15/raw/"
+                  "matched_final_results.json`, warmup 1 / repeats 5, "
+                  "alternating arms, 2 rounds):", "",
+                  "| cpp CPU vs torch fp32 CPU (p50 mean of the 2 rounds) | ms | speedup |",
+                  "| --- | --- | --- |",
+                  f"| torch fp32 | {t:.2f} | — |",
+                  f"| cpp f16 | {fc:.2f} | {t / fc:.2f}x |",
+                  f"| cpp q8_0 | {qc:.2f} | {t / qc:.2f}x |", ""]
+
     # ---------------- F16-im2col A/B ----------------
     # The two arms live under ab/ so the latency glob above does not mix them
     # into the headline table; MAPGGML_NO_F16CONV is the same-binary control.
@@ -446,7 +480,9 @@ def main():
               "Gate cost: f16 CUDA depth 0.00051 -> 0.00170 (gate 0.0032), "
               "q8_0 CUDA depth 0.01977 -> 0.02040 (gate 0.03); the `scale` "
               "column does not move (the scale head is a CLS-token MLP, not a "
-              "conv). CPU/Vulkan are bit-for-bit unchanged (CUDA-only hook).",
+              "conv). CPU/Vulkan are bit-for-bit unchanged (CUDA-only hook). "
+              "(Gate values quoted here are the 2026-12-08 thresholds; the "
+              "current recalibrated thresholds are in the gate table above.)",
               ""]
 
     # ---------------- replicate-pad A/B (ggml patch 0004) ----------------
@@ -455,7 +491,8 @@ def main():
     if pad_on.exists() and pad_off.exists():
         pon = json.loads(pad_on.read_text())["entries"]
         poff = json.loads(pad_off.read_text())["entries"]
-        L += ["## Replicate pad (CUDA, ggml patch 0004) — same-binary A/B", "",
+        L += ["## Replicate pad (CUDA, old patch 0004 — now `0001` generic + "
+              "`0002` cuda) — same-binary A/B", "",
               "Re-profiling the F16-im2col build put `concat_cont` at 4.83 ms "
               "(10.0%, 146 instances). The first report blamed the neck's uv "
               "concat — that was wrong: `vggt-cli --dot` shows 144 of those 146 "
@@ -464,7 +501,7 @@ def main():
               "only `[37,37,1026]` and `[1024,1370]` are real concats). A ring "
               "at level 4 is 90 MB, so the chain moved ~720 MB where one kernel "
               "moves 180 MB. `GGML_OP_PAD` already carried a mode in "
-              "`op_params[8]` (0 zero / 1 circular), so patch 0004 adds a third "
+              "`op_params[8]` (0 zero / 1 circular), so old patch 0004 adds a third "
               "one (edge clamp) plus `ggml_pad_ext_replicate()` — no new op enum, "
               "no new .cu. CUDA-only: the CPU op is a zero/circular template pair "
               "and the Vulkan shader reads `op_params[8]` as a boolean, so the "
@@ -492,8 +529,8 @@ def main():
     if fn_on.exists() and fn_off.exists():
         fon = json.loads(fn_on.read_text())["entries"]
         foff = json.loads(fn_off.read_text())["entries"]
-        L += ["## F16-native linears + FP32 accumulate (CUDA, ggml patch 0005) "
-              "— same-binary A/B", "",
+        L += ["## F16-native linears + FP32 accumulate (CUDA, old patch 0005 — "
+              "now `0002` cuda) — same-binary A/B", "",
               "The f16 tier still trailed torch after the two levers above, and "
               "both tiers share the same conv island — so the gap had to be in "
               "the linears. `nsys` on the f16 tier: `cutlass s1688gemm` "
@@ -545,7 +582,7 @@ def main():
     # ---------------- reconstruction ----------------
     # ---------------- im2col tiling + conv_transpose GEMM (0006 + 0007) --
     L += ["## im2col adjacent-iow tiling + k==s conv_transpose GEMM "
-          "(CUDA, ggml patches 0006 + 0007)", "",
+          "(CUDA, old patches 0006 + 0007 — now in `0002-ggml-cuda.patch`)", "",
           "The `im2col<float,__half>` 34.7% share had been read as \"already at "
           "the bandwidth bound, the store is F16\". It is not: the `--dot` "
           "traffic (4330.5 MB over 53 instances) divided by the measured "
@@ -579,7 +616,9 @@ def main():
           "**This one is NOT bit-exact** — the GEMM rounds `X` to F16 (the ks "
           "kernel kept it F32). The moge2 f16 CUDA cell moves lp 0.00016 -> "
           "0.00028, depth 0.00012 -> 0.00062, fx 0.00027 -> **0.00079** against "
-          "a 0.001 floor (headroom 74% -> 21%); scale is unchanged. Keeping `X` "
+          "the 12-08 0.001 floor (headroom 74% -> 21%); under the recalibrated "
+          "2026-12-10 thresholds the shipped fx cell reads 0.000387 against a "
+          "0.0006 floor (35% headroom); scale is unchanged. Keeping `X` "
           "F32 through a TF32 GEMM would be worse, not better (10 vs 11 mantissa "
           "bits).", "",
           "Deliberately left alone: `k_bin_bcast op_add` (3.54 ms, 342 "

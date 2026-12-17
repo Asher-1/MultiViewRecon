@@ -2,6 +2,51 @@
 
 All notable changes to MultiViewRecon will be documented in this file.
 
+## [Unreleased] — ggml 0.27.0 + four-patch stack, Vulkan coopmat2 default-off, MoGe CPU closure (2026-12-15)
+
+### Changed
+- **ggml upgraded 0.24.0 -> v0.27.0** (`a05c992`, 2026-12-12): the 13-patch
+  stack conflict-ported (37/183 hunks rejected) into 15 patches; measured
+  parity (same-session 5-arm A/B: CUDA +1.0-1.8%, Vulkan +-0.3%), fleet gate
+  69/69 PASS (`benchmarks/results/ggml_upgrade_0270/`, RESULTS §22).
+- **Patch stack consolidated to FOUR per-backend patches (2026-12-15)**:
+  `0001-ggml-generic`, `0002-ggml-cuda`, `0003-ggml-vulkan`, `0004-ggml-cpu`
+  (file-disjoint buckets; old 0001..0018 and per-lever ids map through
+  `third_party/ggml-patches/README.md`). `verify_ggml_patch_stack.sh` PASS.
+- **Vulkan NV_coopmat2 is off by default since 2026-12-10**
+  (`BackendOptions::vk_coopmat2`; `--vk-coopmat2` re-enables it for control
+  arms): the coopmat2 shaders round operands to fp16 regardless of weight
+  dtype. On moge3 f16 the same cell moves local_points 0.00683 -> 0.00044
+  (below CUDA's 0.00113) and runs faster (69.45 -> 63.35 ms); moge2/moge3 gate
+  thresholds were recalibrated 2026-12-10 (RESULTS §14.8). This falsified the
+  2026-12-08 "Vulkan floor is a checkpoint property" reading.
+- **Vulkan attribution/lever sessions 2026-12-13/14** (patches folded into
+  `0003-ggml-vulkan`): matmul occupancy tile, B-type F16 pre-convert, GEMV
+  rows-per-workgroup (shape-gated), per-node GPU timestamps + probes;
+  FLASH_ATTN K/V F16 scratch measured negative (RESULTS §23-§28).
+- **mapanything local delta removed**: `third_party/mapanything-patches/`
+  and `scripts/apply_mapanything_patches.sh` deleted; the submodule is pinned
+  pristine upstream (the `np.linalg.linalg.svd` alias still resolves on
+  numpy 1.26/2.2).
+- **MoGe CPU gap closed (2026-12-15)**: a direct 3x3 F32 conv with fused
+  replicate pad + bias and an explicit AVX2 4x3 F32 SGEMM microkernel
+  (bit-exact), both in `0004-ggml-cpu.patch`: moge2 CPU 1.21 s f16 / 1.22 s
+  q8_0 vs torch 1.58 s (1.31x / 1.30x), moge3 1.37 s / 1.37 s vs 1.75 s
+  (1.28x / 1.28x). All three backends are now ahead of official torch
+  (RESULTS §41). Fleet gate 69/69 PASS on the shipped 0.27.0 binaries
+  (`benchmarks/results/gate_matrix_fleet_2026-12-15.log`; tracked per-arch
+  moge logs `gate_matrix_moge{2,3}_2026-12-15.txt`).
+
+### Docs
+- Synced `models/MODEL_CARDS.md`, `README.md`, `benchmarks/README.md`,
+  `benchmarks/results/README.md`, `benchmarks/results/gate_matrix.md`,
+  `AGENTS.md` §8, `FEATURE_PARITY_AUDIT.md`, `MoGe-3_EVALUATION.md` and the
+  HuggingFace model-card README (`Asher-1/multi_view_recon`) to the
+  2026-12-15 state; `scripts/gen_moge2_report.py` /
+  `scripts/gen_moge3_report.py` updated and both reports regenerated; the
+  completed MoGe-2 execution ledger `TODO.md` removed (its content lives in
+  CHANGELOG / RESULTS §12 / MODEL_CARDS §3.10).
+
 ## [Unreleased] — MoGe-3 completes the five-piece suite; a chart-provenance guard (2026-12-09)
 
 ### Added
@@ -123,6 +168,8 @@ All notable changes to MultiViewRecon will be documented in this file.
   gives the same numbers), an f32 moge3 GGUF shows the same floor while an f32
   moge2 GGUF does not, CPU/CUDA sit at moge2's level, and q8_0 is *more*
   accurate than f16 on Vulkan. moge3 therefore has its own thresholds.
+  **SUPERSEDED 2026-12-10 (see the top entry): the floor was NV_coopmat2, not
+  the checkpoint.**
 - **The normal head costs cpp more than it costs torch** (+5.3 ms vs +1.92 ms on
   CUDA), so moge3's CUDA speedup (1.05x) trails moge2's (1.16x). The cpp
   ConvStack head is the obvious next optimization.
@@ -150,7 +197,8 @@ All notable changes to MultiViewRecon will be documented in this file.
   `np.linalg.linalg.svd` -> `np.linalg.svd` typo fix in
   `mapanything/utils/metrics.py:align()` — the upstream spelling raises
   `AttributeError` on the first call — and the `--output_dir` default
-  `<repo-root>/data/map-anything-benchmarking`.
+  `<repo-root>/data/map-anything-benchmarking`. (Removed 2026-12-15 — see the
+  top entry: the submodule is pinned pristine and no patch applier ships.)
 - **Path contract in the scripts.** `REPO` and `CPP` now both resolve to this
   root (they used to differ by the `cpp_ggml/` level); every `import mapanything`
   goes through `third_party/mapanything-src`; `REPO/assets`, `REPO/benchmarking`

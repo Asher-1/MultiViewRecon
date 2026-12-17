@@ -61,11 +61,11 @@ sets, seed 777, 2 views, Wx336, 2026-11-27) — full two-sided tables in
   multi-view by construction; moge2 is evaluated on the OFFICIAL MoGe
   harness instead (`--mg moge2`, 10 benchmarks, 7500 images) — see
   [benchmarks/charts/moge2/moge2_report.md](benchmarks/charts/moge2/moge2_report.md).
-  CUDA **31.67 ms f16 / 29.16 ms q8_0** at 518x518 S=1 vs 45.07 ms official
-  torch fp32 (**1.42x / 1.55x**); Vulkan 57.4 / 56.7 ms; CPU **1.21 s f16 /
-  1.22 s q8_0 vs 1.58 s torch fp32 (1.31x / 1.30x, matched session
-  2026-12-15)** — the CPU gap was closed by the direct-3x3-conv + explicit-AVX2
-  SGEMM levers (RESULTS.md §41).
+  CUDA **34.1 ms f16 / 31.5 ms q8_0** at 518x518 S=1 vs 52.3 ms official
+  torch fp32 (**1.53x / 1.66x**; 2026-12-12 shipped-binary session); Vulkan
+  41.3 / 40.2 ms; CPU **1.21 s f16 / 1.22 s q8_0 vs 1.58 s torch fp32 (1.31x /
+  1.30x, matched session 2026-12-15)** — CPU was closed by the direct-3x3-conv
+  + explicit-AVX2 SGEMM levers (RESULTS.md §41).
 - **moge3** — MoGe-2's contract **plus a normal map**, at `refine_steps=0`
   (Stage A: the Sparse3DUNet depth refiner is NOT converted, so the point map
   is the un-refined one — see
@@ -73,30 +73,29 @@ sets, seed 777, 2 views, Wx336, 2026-11-27) — full two-sided tables in
   Evaluated on the official harness with the **moge3** suite
   (`--mg moge3`, `configs/eval/moge3.json`) — see
   [benchmarks/charts/moge3/moge3_report.md](benchmarks/charts/moge3/moge3_report.md).
-  Same-session 518x518 S=1: CUDA 38.0 ms f16 / 35.4 ms q8_0 vs 39.95 ms
-  official torch fp32 (**1.05x / 1.13x**); Vulkan 89.5 / 88.2 ms; CPU **1.37 s
-  f16 / 1.37 s q8_0 vs 1.75 s torch fp32 (1.28x / 1.28x, matched session
-  2026-12-15)**. Those CUDA ratios are LOWER than moge2's because they were
-  measured in the same session as a moge2 control (32.7 / 30.1 ms), where
-  moge2 itself comes out at 1.16x / 1.26x — moge2's headline 1.42x / 1.55x is
-  from its own session and is not comparable across sessions.
+  Same-session 518x518 S=1 (2026-12-12 shipped-binary session): CUDA 39.3 ms
+  f16 / 37.2 ms q8_0 vs 55.34 ms official torch fp32 (**1.41x / 1.49x**);
+  Vulkan 47.2 / 46.1 ms; CPU **1.37 s f16 / 1.37 s q8_0 vs 1.75 s torch fp32
+  (1.28x / 1.28x, matched session 2026-12-15)**. The normal head still costs
+  the cpp side more than torch (the cpp ConvStack head is ~2.8x the torch
+  head's cost, 12-08 reading) — CUDA ratios trail moge2's 1.53x / 1.66x.
 
 Every model's f16, q8_0 and K tier passes the quantization x backend gate
-matrix on CPU/CUDA/Vulkan — **57/57 on 2026-11-28** (+ 3/3 for the
-mapanything q5_K tier added later that day) after the CPU encoder
-dequant-staging fix in `src/vggt_graph.cpp` (the three CPU cells that failed
-on 2026-11-27 — omega q8_0 depth, pi3 q5_K and pi3x q6_K local_points — now
-pass with the thresholds unchanged; root cause and the 11-27 -> 11-28 table in
-[benchmarks/results/gate_matrix.md](benchmarks/results/gate_matrix.md)).
-The 2026-12-08 re-run with moge2 added is **63/63 PASS**, and the 2026-12-09
-re-run with moge3 added is **69/69 PASS** (the fleet log is a `.log`, which
-`.gitignore` excludes; the tracked per-arch copies are
-[benchmarks/results/moge2/gate_matrix_moge2_2026-12-08g.txt](benchmarks/results/moge2/gate_matrix_moge2_2026-12-08g.txt)
+matrix on CPU/CUDA/Vulkan — **69/69 PASS on 2026-12-15** on the shipped
+ggml 0.27.0 binaries (2026-11-28 was 57/57 + 3/3 for mapanything q5_K after
+the CPU encoder dequant-staging fix in `src/vggt_graph.cpp`; 63/63 on
+2026-12-08 with moge2; 69/69 on 2026-12-09 with moge3). The 2026-12-15 fleet
+log `benchmarks/results/gate_matrix_fleet_2026-12-15.log` is a `.log`
+(`.gitignore` excludes it); the tracked per-arch copies for the two monocular
+models are
+[benchmarks/results/moge2/gate_matrix_moge2_2026-12-15.txt](benchmarks/results/moge2/gate_matrix_moge2_2026-12-15.txt)
 and
-[benchmarks/results/moge3/gate_matrix_moge3_2026-12-08.txt](benchmarks/results/moge3/gate_matrix_moge3_2026-12-08.txt)).
+[benchmarks/results/moge3/gate_matrix_moge3_2026-12-15.txt](benchmarks/results/moge3/gate_matrix_moge3_2026-12-15.txt)
+(11-28/12-08 history in [benchmarks/results/gate_matrix.md](benchmarks/results/gate_matrix.md)).
 Each model ships ONE measured K tier (q6_K for omega/pi3x/dust3r, q5_K for
-pi3/mapanything; none below q8_0 for pi4/vggt-1b). No f32 GGUF is shipped by
-any model (all retired 2026-11-28).
+pi3/mapanything; none below q8_0 for pi4/vggt-1b/moge2/moge3). No f32 GGUF is
+shipped by any model (all retired 2026-11-28; `moge2-f32.gguf` / `moge3-f32.gguf`
+are local dev probes only).
 Charts and per-model numbers: [benchmarks/README.md](benchmarks/README.md).
 
 Fleet charts (all seven under one protocol; reading guide and rank tables in
@@ -295,7 +294,7 @@ identical final outputs, proving this is not a quantization issue.
   list (vggt-1b TrackHead is the next milestone candidate);
 - [benchmarks/README.md](benchmarks/README.md) — per-model charts, tables
   and the horizontal comparison;
-- [models/MODEL_CARDS.md](models/MODEL_CARDS.md) — all seven models in one
+- [models/MODEL_CARDS.md](models/MODEL_CARDS.md) — all nine models in one
   document: ckpt, GGUF tiers and sizes, official-protocol accuracy, latency,
   gate status and figures (mirrored as the HuggingFace model-card README);
 - [AGENTS.md](AGENTS.md) — extension guide for adding new models
@@ -310,7 +309,7 @@ mirrors the AICore plugin contract (see ACloudViewer's
 `.agents/skills/acloudviewer-aicore-plugin/SKILL.md`) — opaque contexts,
 explicit options handles, typed results with release functions,
 thread-local `last_error`, borrowed stride-aware image views, and no
-environment variables. One context serves all six architectures (the GGUF
+environment variables. One context serves all nine architectures (the GGUF
 `general.architecture` key dispatches internally).
 
 ```c

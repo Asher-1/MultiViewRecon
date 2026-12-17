@@ -6,7 +6,7 @@ files. From lev12 on, every lever keeps its raw files inside its own
 `results/pi4/lev*/` directory instead; these earlier ones predate that
 convention. Nothing here is referenced by a current table — the verdicts and
 numbers are recorded in
-[`charts/pi4/pi4_report.md`](../../charts/pi4/pi4_report.md) §5.4-§5.10
+[`charts/pi4/pi4_report.md`](../../../charts/pi4/pi4_report.md) §5.4-§5.10
 and in the per-lever READMEs (`lev4_upload_ab/`, `lev5_conv16_ab/`,
 `lev7_tc/`, `lev8_dec16/`, `lev9_ph16_ab/`, `lev10_gnmb_i2c16_ab/`,
 `lev11_enc16_ab/`, `p0007_negative/`, `p0008_ab/`).
@@ -18,13 +18,14 @@ and in the per-lever READMEs (`lev4_upload_ab/`, `lev5_conv16_ab/`,
 | vk16 | `loaded_day_*_{CUDA0,Vulkan0}_vk16_r*_*.json`, `gate_matrix_pi4_vk16act*.log` | Vulkan refiner im2col-f16 (+ `act` variants), 3 ctrl/new rounds |
 | f16act ab | `loaded_day_*_f16act_ab_r*_*.json`, `gate_matrix_pi4_f16act_default.log` | encoder island opt-in A/B |
 | tracking A/B | `loaded_day_*_tracking_*_{ctrl,new,def,act}.json` | tracking latency before/after rounds |
-| lev4-lev11 gates | `gate_matrix_pi4_lev{4..11}_*.log`, `gate_matrix_pi4_p0007*.log`, `gate_matrix_pi4_p0008*.log`, `gate_matrix_pi4_teaser.log` | per-lever gate runs on the kart/teaser frame sets with/without the island (old patch ids p0007/p0008 = now consolidated into `third_party/ggml-patches/0001`/`0002`) |
+| lev4-lev11 gates | `gate_matrix_pi4_lev{4..11}_*.log`, `gate_matrix_pi4_p0007*.log`, `gate_matrix_pi4_p0008*.log`, `gate_matrix_pi4_teaser.log` | per-lever gate runs on the kart/teaser frame sets with/without the island (old per-lever / patch ids resolve through `third_party/ggml-patches/README.md`) |
 | lev6 A/B | `lev6_ab_*_r*.json` | GPU-side refiner index build (lev6), gpu/host split |
 
-The gate logs that `pi4_report.md` still cites by name
-(`gate_matrix_pi4_{fused,hostup2,v8,vk16,vk16_teaser,vk16_f16act,zserial,
-deadrow,f16act,lev8*,p0005}.log`, `norm_f16_microbench_p0005.log`,
-`loaded_day_*_CUDA0_v8.json`, `zdom_shrink.patch`) stay at the root next to
-the canonical `gate_matrix_pi4.log` (2026-11-21 gate) and
-`lev24_pool_fuse/gate_lev24.log` (current binary, f32/f16/q8_0 x 3 backends,
-9/9 PASS).
+Of the gate logs that `pi4_report.md` cites by name, the ones still present
+at the `results/pi4/` root are `gate_matrix_pi4_f16act.log`,
+`gate_matrix_pi4_lev8{,_f16act,_pref32guard}.log`, `gate_matrix_pi4_p0005.log`,
+`gate_matrix_pi4_vk16{,_f16act,_teaser}.log`, `norm_f16_microbench_p0005.log`,
+`zdom_shrink.patch` and `gate_matrix_pi4_cuda_prefix_2026-12-08.txt`; the
+remaining per-lever logs and `lev24_pool_fuse/gate_lev24.log` were never
+tracked and are no longer on disk (the measured cells stay in the report and
+in `gate_matrix_log_2026-11-28.txt`).

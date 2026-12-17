@@ -26,7 +26,7 @@ Accuracy = official MapAnything ETH3D protocol (130 sets, seed 777, 2 views, cpp
 | vggt-1b | 518x518 | 293.6 | 235.9 | 179.6 | 207.1 | 200.5 | 12726.4 | 13341.3 | 1.24x | 1.64x | 1.42x | 2026-11-27 | 2026-11-28 |
 | dust3r | 512x512 | 132.9 | 89.7 | 79.5 | 78.5 | 81.1 | 4185.6 | 4117.4 | 1.48x | 1.67x | 1.69x | 2026-11-27 | 2026-11-28 |
 
-Notes: each model ships f16 + q8_0 plus at most ONE measured K tier (q6_K for omega/pi3x/dust3r, q5_K for pi3/mapanything; FLEET_QUANT_CONFIRMATION.md). pi4 and vggt-1b ship no K tier, so their K-tier column carries the shipped q8_0. The f32 GGUF of every model was retired on 2026-11-28 (f16 is the accuracy tier).
+Notes: each model ships f16 + q8_0 plus at most ONE measured K tier (q6_K for omega/pi3x/dust3r, q5_K for pi3/mapanything; FLEET_QUANT_CONFIRMATION.md). pi4 and vggt-1b ship no K tier, so their K-tier column carries the shipped q8_0. The f32 GGUF of every model was retired on 2026-11-28 (f16 is the accuracy tier). MoGe-2 / MoGe-3 (monocular, S=1, official MoGe harness) are outside this seven-model multi-view comparison — see models/MODEL_CARDS.md §3.10-3.11.
 
 Retired or never-shipped tiers (GGUF removed local + HF, or never uploaded; the measured tables stay under results/<m>/ as the evidence and no chart plots them):
 

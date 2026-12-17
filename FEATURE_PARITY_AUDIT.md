@@ -1,6 +1,6 @@
 # Feature Parity Audit — MultiViewRecon integrated models vs the official repos, end to end
 
-> 2026-09-24. Model-by-model comparison of every inference-side feature
+> 2026-09-24 (updated through 2026-12-15). Model-by-model comparison of every inference-side feature
 > module in the official source repos (third_party/*-src + the mapanything
 > main repo) against the current C++ (src/) implementation. Every row cites
 > file-level evidence from the official side.
@@ -22,7 +22,8 @@
 | autocast / amp | model side | N/A (C++ backends have their own precision semantics, calibrated by the f16/f32 gates) |
 
 Weight variants: 512 / 416-reproduce / 256-text are all converted, each in
-f32 / f16 / q8_0 / q6_K (q5_K removed 2026-09-30, dominated by q6_K).
+f16 / q8_0 / q6_K (q5_K removed 2026-09-30, dominated by q6_K; f32 retired
+2026-11-28 — f16 weights are staged as F32 at load).
 
 ## 2. vggt-1b (facebook/vggt, third_party/vggt-src)
 
@@ -106,30 +107,53 @@ recovery. Output contract family #4 (`.local_points` / `.depth` / `.mask` /
 Weight variants: `Ruicheng/moge-2-vitl` converted in f16 / q8_0 (0.70 / 0.41 GB,
 576 tensors: 147 quantized Linear + 429 float conv/GN/LN/embeddings).
 
+## 5b. moge3 (Ruicheng/moge-3-vitl) — Stage A (`refine_steps=0`)
+
+Monocular family, added 2026-12-08. `MoGe3Impl : MoGe2Impl` inherits the whole
+MoGe-2 graph and adds:
+
+| Official feature | Official location | C++ status |
+|---|---|---|
+| `MoGeModel(MoGeModelV2)` override of `forward` (the refine loop) | `moge/model/v3.py` | ⚠️ `refine_steps = 0` only (Stage A): all 86 `refiner.*` tensors are dropped by `convert_moge3_to_gguf.py`; the builder REFUSES a refiner-capable GGUF instead of silently running the un-refined graph. Stage B/C not implemented — see `MoGe-3_EVALUATION.md` §8 |
+| normal head (third ConvStack over the same neck outputs) | `moge/model/v3.py` | ✅ built when `moge3.has_normal_head` is set; `.normal.bin` = `F.normalize(dim=-1)` zeroed outside the mask; gate normal med_rel 0.00004-0.00134, cosine >= 0.99997 |
+| `points[...,2] > 0` folded into the mask | `v3.py` | ✅ `strict_mask_gate()` (moge2's shipped tier keeps it off — its archives are calibrated to that) |
+| interpreter / eval shim (`flex_gemm` is imported at module scope even at `refine_steps=0`) | — | ✅ `scripts/moge_env.py` + `scripts/moge_flexgemm_shim.py`; official harness run with `--arch moge3` |
+
+Weight variants: `Ruicheng/moge-3-vitl` in f16 / q8_0 (0.72 / 0.43 GB,
+614 tensors: 147 quantized Linear + 467 float conv/GN/LN/embeddings). A
+local f32 dev probe (`moge3-f32.gguf`, not shipped) reproduces the official
+fp32 reference to med_rel ~3e-6 (`RESULTS.md` §41.4).
+
 ## 6. Cross-model metric comparison (official MapAnything ETH3D protocol, seed 777, 2 views)
 
-Absolute accuracy on the official torch side under the same protocol (the
-cpp<->torch two-sided deltas are < 1% for every model; torch values shown):
+Absolute accuracy of the official torch side under the 2026-11-27 protocol
+run (130 sets, Wx336; the cpp<->torch two-sided deltas are < 1% for every
+model — cpp f16 / K-tier / ranking tables are in
+[`models/MODEL_CARDS.md`](models/MODEL_CARDS.md) §1.2-1.3). MoGe-2 / MoGe-3
+are monocular (see §5a/§5b) and are not part of this multi-view table.
 
 | Model | sets | pointmaps_abs_rel | z_depth_abs_rel | ATE RMSE | rot_err_deg | metric_scale_abs_rel |
 |---|---|---|---|---|---|---|
-| **vggt-omega** | **130** | **0.0302** | **0.0208** | **0.0065** | **0.56** | 0.762 |
-| pi4 | 130 | 0.0484 | 0.0369 | 0.0119 | 1.30 | 0.203 |
-| pi3x | 130 | 0.0533 | 0.0369 | 0.0162 | 2.11 | 0.251 |
-| mapanything | 130 | 0.0553 | 0.0469 | 0.0124 | 0.92 | **0.162** |
-| pi3 | 130 | 0.0650 | 0.0485 | 0.0172 | 1.82 | 0.733 |
-| vggt-1b | 130 | 0.0674 | 0.0541 | 0.0208 | 2.28 | 0.788 |
-| dust3r | 130 | 0.1008 | 0.1033 | 0.0509 | 2.77 | 0.897 |
+| **vggt-omega** | **130** | **0.03018** | **0.02087** | **0.00657** | **0.682** | 0.7616 |
+| pi4 | 130 | 0.048321 | 0.037086 | 0.011890 | 1.347 | **0.197143** |
+| pi3x | 130 | 0.05334 | 0.03692 | 0.01623 | 2.108 | 0.2507 |
+| mapanything | 130 | 0.055262 | 0.046921 | 0.012431 | 0.921 | 0.161961 |
+| pi3 | 130 | 0.07215 | 0.05110 | 0.01916 | 2.020 | 0.7332 |
+| vggt-1b | 130 | 0.07176 | 0.05097 | 0.02351 | 2.300 | 0.7884 |
+| dust3r | 130 | 0.10081 | 0.10328 | 0.05094 | 2.775 | 0.8975 |
 
 Conclusions (answering "which model has the best metrics"):
-- **Absolute accuracy: vggt-omega is first across the board** (after the
-  full 130-set run: pointmaps 43% better than the runner-up, depth 44%,
-  ATE 47%, rot 63%; pose_auc_5 79.2 vs the official reference 79.53).
-- Within the fully-130-set evaluations: pi3x leads geometry (pointmaps/
-  depth); mapanything leads pose/metric scale (ATE 0.0124, rot 0.92 deg,
-  metric scale 0.162).
-- dust3r ranks last, as expected for the 2024 ancestor (its value is
-  speed: CUDA 1.75x and the family's mildest quantization degradation).
+- **Absolute accuracy: vggt-omega is first across the board** (cpp f16 0.0301
+  pointmaps / 0.0209 depth / 0.0066 ATE; the runner-up pi4 is 37% higher on
+  pointmaps and 43% higher on depth; pose_auc_5 78.3 vs the official
+  reference 79.53).
+- **pi4 is second on geometry** (pointmaps 0.0481, depth 0.0368, ATE 0.0118)
+  and second on metric scale (0.208 cpp / 0.197 torch); **mapanything owns
+  metric scale** (0.162) and is second on rotation (0.92 deg).
+- **pi3x** is the balanced non-metric choice (AUC@5 66.5, second-best);
+  **pi3** is the lineage baseline; **vggt-1b** trails pi3x/pi4 on geometry.
+- dust3r ranks last, as expected for the 2024 ancestor (its value is speed:
+  CUDA 1.71x and the family's mildest quantization degradation).
 - Engineering parity (cpp vs torch two-sided deltas) is < 1% everywhere,
   independent of model choice.
 
@@ -167,6 +191,15 @@ Conclusions (answering "which model has the best metrics"):
    pi4) is 57/57 PASS with the thresholds unchanged (+ 3/3 for the
    mapanything q5_K tier added later that day) —
    `benchmarks/results/gate_matrix.md` (2026-11-28 section).
+10. **Monocular family + two more models (2026-12-08/09, current 2026-12-15)**:
+   MoGe-2 (§5a) and MoGe-3 Stage A (§5b) add the fourth output contract
+   (`.local_points/.depth/.mask/.intrinsics/.scale`, plus moge3 `.normal`).
+   The fleet gate is **69/69 PASS on 2026-12-15** on the shipped ggml 0.27.0
+   binaries (9 archs; 63/63 on 12-08, 69/69 on 12-09); Vulkan NV_coopmat2 is
+   off by default since 2026-12-10 (RESULTS §14.8); the MoGe CPU gap was
+   closed on 2026-12-15 by a direct 3x3 F32 conv + explicit AVX2 SGEMM
+   (RESULTS §41); the patch stack is four per-backend patches
+   (`0001`-`0004`, `third_party/ggml-patches/README.md`).
 
 ## 8. Known unimplemented list (by priority)
 
@@ -175,3 +208,4 @@ Conclusions (answering "which model has the best metrics"):
 | TrackHead + CLI query-point interface | vggt-1b | 2-3 person-days | One of the official four heads (the point-tracking demo's core selling point) |
 | >2-view global alignment optimizer | dust3r | 3-5 person-days | Low (see §5 for the reasoning) |
 | MASt3R model as a whole | new model, M6 | same scale as M5 | matching/dense-correspondence capability |
+| MoGe-3 Stage B/C: Sparse3DUNet depth refiner (86 `refiner.*` tensors) | moge3 | open — five gating items in `MoGe-3_EVALUATION.md` §8 | the fine-detail gain that motivates MoGe-3 (Stage A ships the un-refined point map) |

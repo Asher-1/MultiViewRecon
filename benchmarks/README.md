@@ -10,17 +10,21 @@ Every model ships the full five-piece verification suite (see
 quantization x backend gate matrix, the official-protocol ETH3D bench
 (two-sided), the real-scene reconstruction comparison, latency benchmarks,
 and an illustrated report. This README is the visual index. The gate matrix
-is **57/57 PASS on 2026-11-28** (every shipped tier x CPU/CUDA/Vulkan, + 3/3
-for the mapanything q5_K tier added later that day; the
-three CPU cells that failed on 2026-11-27 were fixed at the root — the CPU
-backend stages the encoder's quantized weights as F32 — with the thresholds
-unchanged: [results/gate_matrix.md](results/gate_matrix.md)).
+is **69/69 PASS on 2026-12-15** on the shipped ggml 0.27.0 binaries (9 archs:
+the seven multi-view models of 2026-11-28 — 57/57 + 3/3 mapanything q5_K —
+plus moge2 2026-12-08 and moge3 2026-12-09; history in
+[results/gate_matrix.md](results/gate_matrix.md) and
+[../models/MODEL_CARDS.md](../models/MODEL_CARDS.md) §4).
 
-**Measurement date of the tables below: 2026-11-27** (accuracy tables and
-latency matrices re-measured on the current binary; torch baselines re-run in
-the same session; exceptions: mapanything's q5_K accuracy column and its
-three latency rows are 2026-11-28). Latency was measured on a shared desktop RTX 4090 (not an
-exclusive GPU) at S=2, steady-state P50.
+**Measurement date of the multi-view cross-model tables below: 2026-11-27**
+(accuracy tables and latency matrices re-measured on the current binary; torch
+baselines re-run in the same session; exceptions: mapanything's q5_K accuracy
+column and its three latency rows are 2026-11-28). Latency was measured on a shared desktop RTX 4090 (not an
+exclusive GPU) at S=2, steady-state P50. **MoGe-2 / MoGe-3 are monocular**
+(S=1, evaluated on the official MoGe harness 2026-12-08/09; latency from the
+2026-12-12 shipped sessions + a 2026-12-15 matched CPU session) — their
+numbers are in [../models/MODEL_CARDS.md](../models/MODEL_CARDS.md)
+§3.10-3.11 and their per-model charts below.
 
 ## Cross-model comparison (official MapAnything ETH3D protocol, 130 sets, seed 777, 2 views)
 
@@ -128,6 +132,10 @@ and reproduction commands.
 results/<model>/   raw artifacts: gate logs, official-protocol benches,
                    latency JSONs (CPU/CUDA/Vulkan), torch baselines, recon tables
                    (results/pi4/lev*/ = one archive per optimization lever)
+results/ggml_upgrade_0270/         2026-12-12 ggml 0.27.0 upgrade evidence
+results/cpu_*_2026-12-1*/          2026-12-12..15 CPU attribution / MoGe CPU levers
+results/vk_*_2026-12-13/14/        Vulkan attribution + lever archives (RESULTS §23-28)
+results/<family>_ab_*_2026-12-12/  MoGe 0.27.0 acceptance sessions
 charts/<model>/    rendered figures + <model>_report.md + gate_summary.json
 charts/fleet/      cross-model charts + fleet_summary.{md,json}
 results/gate_matrix.md           the full (model x quant x backend) gate matrix
@@ -140,10 +148,13 @@ refresh_latency_charts.sh        re-measure + redraw everything (exclusive GPU!)
 
 ## Benchmark data (official protocol source)
 
-All seven models are evaluated on the **MapAnything Benchmarking Dataset**
+All seven multi-view models are evaluated on the **MapAnything Benchmarking Dataset**
 (`facebook/map-anything-benchmarking` on HuggingFace, WAI format): the ETH3D
 13 test scenes expanded to the official 130 sets via `ResizedDataset` (seed
 777, 10 random walks per scene, 2 views, covisibility >= 0.025).
+MoGe-2 / MoGe-3 are monocular and use the official MoGe harness
+(`--mg moge2` / `--mg moge3`) instead — see
+[../models/MODEL_CARDS.md](../models/MODEL_CARDS.md) §3.10-3.11.
 
 Local cache — every committed result in this repo was produced from it. The
 repo keeps only the archives and the metadata (`data/map-anything-benchmarking/`,

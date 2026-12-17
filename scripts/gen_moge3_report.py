@@ -23,10 +23,13 @@ decomposition (`diag_moge2_teaser.py`), and the scale-head quantization probe
 (`diag_moge2_shead.py`). None of them was re-run for moge3, so a shared
 generator would either print moge2's numbers under a moge3 heading or need
 conditionals around every paragraph. moge3's own story is the normal head, the
-`refine_steps=0` staging, and the Vulkan noise floor (AGENTS.md pitfall #51).
+`refine_steps=0` staging, and the Vulkan NV_coopmat2 accuracy story (the
+2026-12-08 "checkpoint property" reading was falsified on 2026-12-10;
+RESULTS.md 14.8 — AGENTS.md pitfall #51 is superseded).
 """
 import json
 import re
+import statistics
 from pathlib import Path
 
 CPP = Path(__file__).resolve().parent.parent
@@ -271,6 +274,34 @@ def latency_section(L):
                 " (no persisted torch arm for that model+backend)."]
         L.append("")
 
+    # ---- 2026-12-15 matched CPU session (direct 3x3 conv + AVX2 SGEMM) ----
+    mf = (CPP / "benchmarks" / "results" / "cpu_moge_direct_2026-12-15"
+          / "raw" / "matched_final_results.json")
+    if mf.exists():
+        md = json.loads(mf.read_text())
+
+        def pm(prefix):
+            ks = [k for k in md if k.startswith(prefix)]
+            return statistics.fmean(md[k]["p50"] for k in ks)
+
+        if any(k.startswith("final_moge3_") for k in md):
+            t = pm("final_moge3_torch_")
+            fc = pm("final_moge3_cpp_f16_")
+            qc = pm("final_moge3_cpp_q8_0_")
+            L += ["", "**CPU closure (2026-12-15, matched session).** The CPU "
+                  "rows above predate two CPU levers in `0004-ggml-cpu.patch` "
+                  "— a direct 3x3 F32 conv with fused replicate pad + bias "
+                  "(-296 ms on moge3 f16) and an explicit AVX2 4x3 F32 SGEMM "
+                  "microkernel (**bit-exact**) — which close the CPU gap "
+                  "(RESULTS.md §41; raw `benchmarks/results/"
+                  "cpu_moge_direct_2026-12-15/raw/matched_final_results.json`, "
+                  "warmup 1 / repeats 5, alternating arms, 2 rounds):", "",
+                  "| cpp CPU vs torch fp32 CPU (p50 mean of the 2 rounds) | ms | speedup |",
+                  "| --- | --- | --- |",
+                  f"| torch fp32 | {t:.2f} | — |",
+                  f"| cpp f16 | {fc:.2f} | {t / fc:.2f}x |",
+                  f"| cpp q8_0 | {qc:.2f} | {t / qc:.2f}x |", ""]
+
 
 def recon_section(L):
     mds = sorted(CHARTS.glob("recon_comparison*.md"))
@@ -313,21 +344,25 @@ def main():
               "the other 8 (5462 images). This is a data gap, not a protocol "
               "difference — both sides see exactly the same 8 sets.", ""]
 
-    L += ["## The Vulkan noise floor is a checkpoint property, not a bug", "",
-          "moge3's Vulkan f16 gate floor is 3.6x moge2's (local_points med_rel "
-          "0.00683 vs 0.00190) on the same build, same frames, same graph "
-          "shape. Three controls settled it (AGENTS.md pitfall #51):", "",
-          "1. **The new branch is not the cause.** Binary-patching the GGUF's "
-          "`has_normal_head` bool to false — one byte, every tensor kept — "
-          "reproduced local_points / depth / scale bit-identically.",
-          "2. **It is not an f16 problem.** An f32 GGUF of BOTH checkpoints "
-          "gives moge3 0.00678 and moge2 0.00180, so the backend's f32 shaders "
-          "are fine and the floor is in the weights.",
-          "3. **The quantized tier is MORE accurate than f16 on Vulkan** "
-          "(q8_0 0.00263 vs f16 0.00683), which is a shader-path difference, "
-          "not a precision loss.", "",
-          "Hence moge3 has its own threshold table rather than inheriting "
-          "moge2's.", ""]
+    L += ["## Vulkan accuracy: NV_coopmat2 was the floor (2026-12-10)", "",
+          "The 2026-12-08 report concluded that moge3's Vulkan f16 floor was "
+          "a checkpoint property (3.6x moge2's, local_points 0.00683 vs "
+          "0.00190). **That conclusion was FALSIFIED on 2026-12-10** "
+          "(RESULTS.md §14.8): `NV_coopmat2` rounds its operands to fp16 "
+          "regardless of the weight dtype — the f32-GGUF control hit the same "
+          "shader and did not discriminate. NV_coopmat2 is off by default "
+          "since 2026-12-10 (`BackendOptions::vk_coopmat2` / `--vk-coopmat2` "
+          "opts back in): the same Vulkan f16 cell moves 0.00683 -> 0.00044 "
+          "(15x, below CUDA's 0.00113) and the run is FASTER too (69.45 -> "
+          "63.35 ms in the §14.8 probe).", "",
+          "The gate thresholds were recalibrated on 2026-12-10 to the worst "
+          "cell x1.5 (f16 0.0017 / 0.0021 / 0.00017 / 0.0005 / 0.0019, normal "
+          "0.00032; q8_0 0.0096 / 0.0112 / 0.0009 / 0.0066 / 0.0067, normal "
+          "0.0020). They now have power over the shader path: a "
+          "`--vk-coopmat2` control arm fails the f16 rows by 4-20x (lp 0.00683 "
+          "vs 0.0017, depth 0.00613 vs 0.0021, scale 0.006113 vs 0.0019), "
+          "while the shipped default passes with >= 1.5x margin. moge3 keeps "
+          "its own threshold table rather than inheriting moge2's.", ""]
 
     L += ["## Not done", "",
           "- **Stage B/C (the Sparse3DUNet refiner).** Not started; the five "
