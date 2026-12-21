@@ -85,12 +85,16 @@ def run_torch_pi3x(imgs_f, arch="pi3x"):
             res = m(views)
         S = imgs_f.shape[0]
         hw = imgs_f.shape[2:4]                     # imgs_f = (S,3,H,W) CHW
-        depth = np.stack([                          # batch/shape tail dims;
-            res[v]["depth_along_ray"].float().cpu().numpy().reshape(hw)
-            for v in range(S)])                     # reshape to the known
-        pts = np.stack([                            # input geometry instead
-            res[v]["pts3d"].float().cpu().numpy().reshape(hw + (3,))
+        # official z-depth convention (same as pi3/pi3x and the C++
+        # .depth.bin = local_points[...,2]): pts3d_cam metric z, not the
+        # dense head's depth_along_ray
+        depth = np.stack([
+            res[v]["pts3d_cam"].float().cpu().numpy().reshape(hw + (3,))[..., 2]
             for v in range(S)])
+        pts = np.stack([                            # batch/shape tail dims;
+            res[v]["pts3d"].float().cpu().numpy().reshape(hw + (3,))
+            for v in range(S)])                     # reshape to the known
+                                                    # input geometry instead
         pose = np.stack([
             np.vstack([np.concatenate([
                 _quat_xyzw_to_mat(
@@ -250,10 +254,11 @@ def run_cpp_pi3x(cli, gguf, imgs_f, H, W):
                          ).reshape(len(imgs_f), H, W, 3)
         pts = np.fromfile(f"{prefix}.points.bin", dtype=np.float32
                           ).reshape(len(imgs_f), H, W, 3)
-        # depth: mapanything's official "depth" is the dense head's
-        # depth-along-ray (.depth.bin), NOT the local-point z (pi3/pi3x have
-        # no depth head, so their .depth.bin IS the local z — same file, per-
-        # family semantics, both emitted by the CLI)
+        # depth: pi3-family contract = camera-frame z of local_points (the
+        # C++ .depth.bin for pi3/pi3x and now mapanything too; mapanything
+        # additionally emits .depth_along_ray.bin for the official dense
+        # head output, which is NOT the z-depth this GT depthmap compares
+        # against).
         db = Path(f"{prefix}.depth.bin")
         if db.exists() and db.stat().st_size == len(imgs_f) * H * W * 4:
             depth = np.fromfile(db, dtype=np.float32).reshape(len(imgs_f), H, W)

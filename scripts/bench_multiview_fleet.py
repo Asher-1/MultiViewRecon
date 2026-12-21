@@ -38,6 +38,13 @@ Usage:
   python3 scripts/bench_multiview_fleet.py --arch mapanything \
       --cli build-cuda/bin/vggt-cli --gguf models/gguf/mapanything-f16.gguf \
       --resolution 518x336 --views 2,4,8,16 --out <result.json>
+
+`--prior auto` (default) feeds ALL available official ETH3D GT priors to the
+two multimodal models (mapanything: rays + depth_along_ray + camera pose
+quats/trans + metric scale; pi3x: pixel intrinsics + z-depth + poses) through
+the C++ native prior branches; other fleet models have no prior input path
+and stay images-only.  `--prior none` is the images-only ablation; `all` or a
+comma list of intrinsics/rays/depth/poses runs a modality ablation.
 """
 
 from __future__ import annotations
@@ -178,17 +185,36 @@ def _pi_family_preds(arch: str, prefix: str, S: int, H: int, W: int):
     cam_quats = mat_to_quat(ext[..., :3, :3])
     conf = _read(prefix, "conf.bin", (S, H, W, 1)).unsqueeze(0).cuda()
     if arch == "mapanything":
-        rays = (
-            _read(prefix, "local_points.bin", (S, H, W, 3)).unsqueeze(0).cuda()
-        )
-        dal = (
-            _read(prefix, "depth.bin", (S, H, W))
+        # Official mapanything multimodal output contract: local_points is
+        # the metric camera-frame pts3d_cam (= ray * depth_along_ray); the
+        # unit ray_directions / depth_along_ray are explicit files (fallback
+        # to deriving them from pts3d_cam for older outputs).
+        pts3d_cam = (
+            _read(prefix, "local_points.bin", (S, H, W, 3))
             .unsqueeze(0)
-            .unsqueeze(-1)
             .cuda()
         )
         pts = _read(prefix, "points.bin", (S, H, W, 3)).unsqueeze(0).cuda()
-        pts3d_cam = rays * dal
+        ray_path = Path(f"{prefix}.ray_directions.bin")
+        dal_path = Path(f"{prefix}.depth_along_ray.bin")
+        if ray_path.exists():
+            rays = (
+                _read(prefix, "ray_directions.bin", (S, H, W, 3))
+                .unsqueeze(0)
+                .cuda()
+            )
+        else:
+            dal0 = torch.norm(pts3d_cam, dim=-1, keepdim=True)
+            rays = pts3d_cam / dal0.clamp_min(1e-12)
+        if dal_path.exists():
+            dal = (
+                _read(prefix, "depth_along_ray.bin", (S, H, W))
+                .unsqueeze(0)
+                .unsqueeze(-1)
+                .cuda()
+            )
+        else:
+            dal = torch.norm(pts3d_cam, dim=-1, keepdim=True)
         scale = float(_read(prefix, "scale.bin", (1,))[0])
         msf = torch.full((1,), scale, dtype=torch.float32, device="cuda")
         return [
@@ -207,7 +233,17 @@ def _pi_family_preds(arch: str, prefix: str, S: int, H: int, W: int):
     lp = _read(prefix, "local_points.bin", (S, H, W, 3)).unsqueeze(0).cuda()
     pts = _read(prefix, "points.bin", (S, H, W, 3)).unsqueeze(0).cuda()
     dal = torch.norm(lp, dim=-1, keepdim=True)
-    rays = lp / dal.clamp_min(1e-12)
+    ray_path = Path(f"{prefix}.ray_directions.bin")
+    if arch == "pi3x" and ray_path.exists():
+        # official pi3x output contract: rays is the model's ray head
+        # (`preds["rays"]`), emitted explicitly by the CLI
+        rays = (
+            _read(prefix, "ray_directions.bin", (S, H, W, 3))
+            .unsqueeze(0)
+            .cuda()
+        )
+    else:
+        rays = lp / dal.clamp_min(1e-12)
     scale_path = Path(f"{prefix}.scale.bin")
     scale = (
         float(_read(prefix, "scale.bin", (1,))[0])
@@ -334,6 +370,44 @@ def metric_row(batch, preds, n_views: int) -> dict:
     return out
 
 
+def resolve_prior_modes(arch: str, spec: str) -> set[str]:
+    """Resolve --prior into canonical modality names for this arch.
+
+    auto: prior-capable models (mapanything and pi3x) default to all available
+    official dataset priors (mapanything: rays + depth_along_ray + camera pose
+    quats/trans + metric scale; pi3x: intrinsics + z-depth + poses), as they
+    officially accept multimodal conditions; every other fleet model stays
+    images-only (no prior input path).
+    """
+    if spec in (None, "", "auto"):
+        spec = "all" if arch in ("mapanything", "pi3x") else "none"
+    if spec == "none":
+        return set()
+    if arch not in ("mapanything", "pi3x"):
+        raise SystemExit(
+            f"--prior {spec} is only supported for mapanything and pi3x "
+            "(the other fleet architectures have no geometric-input path)"
+        )
+    if spec == "all":
+        return ({"rays", "depth", "poses"} if arch == "mapanything"
+                else {"intrinsics", "depth", "poses"})
+    modes = {x.strip() for x in spec.split(",") if x.strip()}
+    allowed = {"intrinsics", "rays", "depth", "poses"}
+    bad = modes - allowed
+    if bad:
+        raise SystemExit(f"unknown --prior modality(s): {sorted(bad)}")
+    if "intrinsics" in modes and "rays" in modes:
+        raise SystemExit("--prior: intrinsics and rays are mutually exclusive")
+    if arch == "pi3x" and "poses" in modes and not (
+        "intrinsics" in modes or "rays" in modes
+    ):
+        raise SystemExit(
+            "--prior: pi3x poses require rays or intrinsics (official "
+            "forward asserts rays is not None with poses)"
+        )
+    return modes
+
+
 def cli_bin_list(args, list_path: Path, S: int, H: int, W: int):
     cmd = [
         args.cli,
@@ -381,6 +455,13 @@ def main() -> None:
     ap.add_argument("--views", default="2,4,8,16")
     ap.add_argument("--sets-per-pair", type=int, default=1)
     ap.add_argument("--max-sets", type=int, default=0)
+    ap.add_argument(
+        "--prior",
+        default="auto",
+        help="geometric prior mode: auto (mapanything/pi3x=all available "
+             "priors, other models=none), none, all, or a comma list of "
+             "intrinsics/rays/depth/poses (mapanything/pi3x only)",
+    )
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     if args.resolution is None:
@@ -389,6 +470,19 @@ def main() -> None:
     torch.manual_seed(777)
     np.random.seed(777)
     W, H = (int(x) for x in args.resolution.split("x"))
+    prior_modes = resolve_prior_modes(args.arch, args.prior)
+    prior_note = None
+    if prior_modes:
+        if args.arch == "mapanything":
+            prior_note = (
+                "official MapAnything forward geometric priors -> "
+                + ", ".join(sorted(prior_modes))
+            )
+        else:
+            prior_note = (
+                "official Pi3X multimodal forward conditions -> "
+                + ", ".join(sorted(prior_modes))
+            )
     data_root = Path(args.data_root)
     counts = scene_frame_counts(data_root)
     all_scenes = sorted(counts)
@@ -416,7 +510,59 @@ def main() -> None:
                 bin_path = Path(td) / f"set{it}.bin"
                 frames.tofile(bin_path)
                 prefix = str(Path(td) / f"out{it}")
-                lines.append(f"{bin_path} {prefix}\n")
+                toks = []
+                if prior_modes:
+                    def _stack01(key):
+                        return torch.stack(
+                            [v[key] for v in batch], dim=1
+                        )[0].contiguous().numpy()
+
+                    if "rays" in prior_modes:
+                        p = Path(td) / f"set{it}_rays.bin"
+                        _stack01("ray_directions_cam").astype(
+                            np.float32
+                        ).tofile(p)
+                        toks.append(f"rays={p}")
+                    if "intrinsics" in prior_modes:
+                        p = Path(td) / f"set{it}_intrinsics.bin"
+                        _stack01("camera_intrinsics").astype(
+                            np.float32
+                        ).tofile(p)
+                        toks.append(f"intrinsics={p}")
+                    if "depth" in prior_modes:
+                        p = Path(td) / f"set{it}_depth.bin"
+                        # mapanything consumes depth_along_ray (official
+                        # forward key); pi3x `depths` are z-depth maps like
+                        # the dataset `depthmap` (depthmap = dal * ray_z).
+                        key = ("depthmap" if args.arch == "pi3x"
+                               else "depth_along_ray")
+                        dep = _stack01(key)
+                        if dep.ndim == 4 and dep.shape[-1] == 1:
+                            dep = dep[..., 0]
+                        dep.astype(np.float32).tofile(p)
+                        toks.append(f"depth={p}")
+                    if "poses" in prior_modes:
+                        if args.arch == "mapanything":
+                            pq = Path(td) / f"set{it}_quats.bin"
+                            pt = Path(td) / f"set{it}_trans.bin"
+                            _stack01("camera_pose_quats").astype(
+                                np.float32
+                            ).tofile(pq)
+                            _stack01("camera_pose_trans").astype(
+                                np.float32
+                            ).tofile(pt)
+                            toks.extend(
+                                [f"pose_quats={pq}", f"pose_trans={pt}"]
+                            )
+                        else:
+                            pp = Path(td) / f"set{it}_poses.bin"
+                            _stack01("camera_pose").astype(
+                                np.float32
+                            ).tofile(pp)
+                            toks.append(f"poses={pp}")
+                    toks.append("metric=1")
+                suffix = (" " + " ".join(toks)) if toks else ""
+                lines.append(f"{bin_path} {prefix}{suffix}\n")
                 batches.append((it, batch, prefix))
             list_path.write_text("".join(lines))
             dt = cli_bin_list(args, list_path, nv, H, W)
@@ -472,6 +618,8 @@ def main() -> None:
         "views": views,
         "sets_per_pair": args.sets_per_pair,
         "max_sets": args.max_sets,
+        "prior": sorted(prior_modes),
+        "prior_note": prior_note,
         "final": final,
         "per_view": per_view,
         "kstop": None,

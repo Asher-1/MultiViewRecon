@@ -23,7 +23,7 @@ import numpy as np
 
 
 def run_cli(cli, model_path, frames, H, W, S, warmup, repeats, tracking=False,
-            f16_act=False):
+            f16_act=False, extra_args=None):
     cmd = [str(cli), "--model", str(model_path), "--bin", str(frames),
            "--H", str(H), "--W", str(W), "--S", str(S),
            "--out-prefix", "/tmp/mapggml_bench", "--timing",
@@ -32,6 +32,8 @@ def run_cli(cli, model_path, frames, H, W, S, warmup, repeats, tracking=False,
         cmd.append("--tracking")
     if f16_act:
         cmd.append("--f16-act")
+    if extra_args:
+        cmd.extend(str(a) for a in extra_args)
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"CLI failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
@@ -60,6 +62,11 @@ def main() -> None:
     ap.add_argument("--f16-act", action="store_true",
                     help="pi4 CUDA/Vulkan: encoder F16-activation island "
                          "(output json gets a _f16act suffix)")
+    ap.add_argument("--extra-arg", action="append", default=[],
+                    help="extra CLI flag passed verbatim (e.g. prior files); "
+                         "repeat for each token")
+    ap.add_argument("--tag", default="",
+                    help="suffix tag for the output JSON filename")
     args = ap.parse_args()
 
     out_dir = Path(args.out)
@@ -93,7 +100,8 @@ def main() -> None:
         # single process: warmup iterations engage CUDA graph replay, the
         # timed repeats report steady-state per-iteration latency
         t = run_cli(args.cli, gguf, frames_path, args.H, args.W, args.S,
-                    args.warmup, args.repeats, args.tracking, args.f16_act)
+                    args.warmup, args.repeats, args.tracking, args.f16_act,
+                    args.extra_arg)
         timings.append(t)
         tm = t["timing_ms"]
         # the CLI only emits inference_p50/p95/mean when repeats > 1; a
@@ -124,6 +132,7 @@ def main() -> None:
     out_file = out_dir / (f"latency_{args.model}_{args.H}x{args.W}x{args.S}" +
                           ("_tracking" if args.tracking else "") +
                           ("_f16act" if args.f16_act else "") +
+                          (f"_{args.tag}" if args.tag else "") +
                           (f"_{results['entries'][next(iter(results['entries']))]['backend']}"
                            if results['entries'] else "") + ".json")
     out_file.write_text(json.dumps(results, indent=2))

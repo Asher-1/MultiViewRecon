@@ -61,7 +61,7 @@ Tier ranking over the cpp tiers (best / worst value per metric):
 
 Raw tables: `results/pi3/bench_official_eth3d*.md` (torch + f16 in `bench_official_eth3d_pi3.md`, each quant tier cpp-only); protocol: official `mapanything` benchmarking split, `ResizedDataset` (seed 777, 10 random walks per scene, 2 views, covisibility >= 0.025) with the official metric functions; lower is better except the AUC / inlier columns.
 
-### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, C++ f16 / shipped tier)
+### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, default arm)
 
 | Metric | cpp f16 | cpp q5_K |
 |---|---|---|
@@ -98,7 +98,7 @@ depth = local_points[..., 2] (camera z, metric), scale-aligned to the GT avg_dis
 
 ![reconstruction metrics](recon_metrics_comparison.png)
 
-### 4.1 pi3 paper protocol (13 scenes, stride 5, width 518, Umeyama+ICP; measured 2026-09-24)
+### 4.1 pi3 paper protocol (13 scenes, stride 5, width 518, Umeyama+ICP; measured 2026-12-08)
 
 | metric | torch | cpp | paper |
 |---|---|---|---|

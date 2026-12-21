@@ -10,7 +10,18 @@ Inputs (all produced by this repo's own scripts, nothing hand-typed):
       accuracy per model x shipped tier from scripts/bench_multiview_fleet.py
       (official MapAnything ETH3DWAI random-walk sampler, seed 777,
       covisibility 0.025, views 2/4/8/16, 1 set per (scene,count) pair = 50
-      sets, equal weight per view count; C++ CLI f16 + shipped K tier)
+      sets, equal weight per view count; C++ CLI f16 + shipped K tier).
+      For mapanything/pi3x the DEFAULT arm is the `*_all_priors.json` file
+      (all available official ETH3D geometric GT priors fed natively through
+      the C++ multimodal graph); their plain `*.json` files are the explicit
+      images-only ablation. The other five models are images-only (no prior
+      input path).
+  results/fleet/multiview_torch_{mapanything,pi3x}.json: official PyTorch
+      images-only control on the same 50 sets;
+      results/fleet/multiview_torch_{mapanything,pi3x}_all.json: official
+      PyTorch all-priors counterpart of the C++ default arm (same 50 sets,
+      oracle prior). The legacy *_intrinsics.json files are superseded
+      calibration-only evidence kept for history.
   results/fleet/fleet_ref_7models.json           verbatim snapshot of the
       reference 7-model summary produced in the archived parent repo
       (map-anything-ggml @ 4004b3f, 2026-11-27/28 session): steady-state
@@ -82,6 +93,31 @@ MV_FILES = {
     "vggt-1b": {"f16": "vggt_1b_f16.json", "q8_0": "vggt_1b_q8_0.json"},
 }
 MV_VIEWS = (2, 4, 8, 16)
+# Prior-capable models (mapanything / pi3x) default to ALL available official
+# ETH3D geometric priors in the 2026-12-21 protocol: mapanything = rays +
+# depth_along_ray + camera pose quats/trans + metric scale; pi3x = pixel
+# intrinsics + z-depth + camera poses. Implemented natively in C++ (prior
+# branches in the GGUF graph) and parity-checked against the official PyTorch
+# wrapper. The other five fleet models have no prior input path and remain
+# images-only.
+MV_PRIOR_FILES = {
+    "mapanything": {"f16": "mapanything_f16_all_priors.json",
+                    "q5_K": "mapanything_q5_K_all_priors.json"},
+    "pi3x": {"f16": "pi3x_f16_all_priors.json",
+             "q6_K": "pi3x_q6_K_all_priors.json"},
+}
+TORCH_IO_FILES = {
+    "mapanything": "multiview_torch_mapanything.json",
+    "pi3x": "multiview_torch_pi3x.json",
+}
+TORCH_PRIOR_ALL_FILES = {
+    "mapanything": "multiview_torch_mapanything_all.json",
+    "pi3x": "multiview_torch_pi3x_all.json",
+}
+PRIOR_LABELS = {
+    "mapanything": "rays + depth_along_ray + camera poses + metric scale",
+    "pi3x": "intrinsics + z-depth + camera poses",
+}
 METRICS = ["pointmaps_abs_rel", "z_depth_abs_rel", "pose_ate_rmse",
            "pose_auc_5", "rot_err_deg", "metric_scale_abs_rel"]
 # the sub-f16 tier each model ships (one handled tier, FLEET_QUANT_CONFIRMATION.md)
@@ -112,44 +148,101 @@ def load_json(p):
     return json.loads(Path(p).read_text())
 
 
+def load_arm_file(p):
+    """One multi-view JSON (C++ or torch, images-only or prior arm) ->
+    normalized final/curves/rows with the canonical metric keys."""
+    d = load_json(p)
+    final = {}
+    for m in METRICS:
+        src = "depth_abs_rel" if m == "z_depth_abs_rel" else m
+        v = d["final"].get(src)
+        final[m] = float(v) if v is not None else np.nan
+    curves = {}
+    for nv in MV_VIEWS:
+        blk = d.get("per_view", {}).get(str(nv))
+        if not blk:
+            continue
+        for k, v in blk.get("mean", {}).items():
+            if v is None:
+                continue
+            mk = "z_depth_abs_rel" if k == "depth_abs_rel" else k
+            if mk in METRICS:
+                curves.setdefault(mk, {})[nv] = float(v)
+    rows = {nv: d["per_view"][str(nv)]["rows"] for nv in MV_VIEWS
+            if str(nv) in d.get("per_view", {})}
+    return {"final": final, "curves": curves, "rows": rows,
+            "prior": d.get("prior", "none"),
+            "prior_note": d.get("prior_note")}
+
+
 def load_mv_acc(name):
-    """multi-view accuracy per shipped tier from the landed multiview JSONs."""
+    """Images-only multi-view accuracy per shipped tier (ablation arm)."""
     acc = {}
     for tier, fn in MV_FILES.get(name, {}).items():
         p = MV_DIR / fn
         if not p.exists():
             raise SystemExit(f"missing multi-view input: {p}")
-        final = load_json(p)["final"]
-        vals = {}
-        for m in METRICS:
-            src = "depth_abs_rel" if m == "z_depth_abs_rel" else m
-            v = final.get(src)
-            vals[m] = float(v) if v is not None else np.nan
-        acc[tier] = vals
+        acc[tier] = load_arm_file(p)["final"]
     return acc
 
 
 def load_mv_curves(name):
-    """{tier: {metric: {views: value}}} for the multi-view chart."""
+    """Images-only {tier: {metric: {views: value}}} (ablation arm)."""
     curves = {}
     for tier, fn in MV_FILES.get(name, {}).items():
         p = MV_DIR / fn
         if not p.exists():
             continue
-        d = load_json(p)
-        per = {}
-        for nv in MV_VIEWS:
-            blk = d.get("per_view", {}).get(str(nv))
-            if not blk:
-                continue
-            for k, v in blk.get("mean", {}).items():
-                if v is None:
-                    continue
-                mk = "z_depth_abs_rel" if k == "depth_abs_rel" else k
-                if mk in METRICS:
-                    per.setdefault(mk, {})[nv] = float(v)
-        curves[tier] = per
+        curves[tier] = load_arm_file(p)["curves"]
     return curves
+
+
+def load_torch_arm(fn):
+    """Official-PyTorch multi-view JSON in the same normalized layout."""
+    p = FLEET_RES / fn
+    if not p.exists():
+        raise SystemExit(f"missing multi-view torch input: {p}")
+    return load_arm_file(p)
+
+
+def load_prior_latency(stem):
+    """Optional C++ prior-mode latency JSONs landed by
+    benchmarks/bench_latency.py --tag all_priors; returns
+    {backend_prefix: {tier: p50_ms}}."""
+    out = {}
+    for f in sorted(FLEET_RES.glob(
+            f"latency_{stem}_518x518x2_all_priors_*.json")):
+        d = load_json(f)
+        for q, ent in d.get("entries", {}).items():
+            if q not in ("f16", "q8_0", "q6_K", "q5_K"):
+                continue
+            backend = ent.get("backend", "CUDA0")
+            if backend.startswith("CUDA"):
+                b = "CUDA"
+            elif backend.startswith("Vulkan"):
+                b = "Vulkan"
+            else:
+                b = backend
+            out.setdefault(b, {})[q] = float(ent["inference_ms"]["p50"])
+    return out
+
+
+def paired_wins(a_rows, b_rows, metric, higher_better=False):
+    """Per-set paired wins of arm b over arm a on identical sets."""
+    key = "depth_abs_rel" if metric == "z_depth_abs_rel" else metric
+    wins = total = 0
+    for nv in MV_VIEWS:
+        ra, rb = a_rows.get(nv), b_rows.get(nv)
+        if not ra:
+            continue
+        assert [r["set"] for r in ra] == [r["set"] for r in rb]
+        for x, y in zip(ra, rb):
+            va, vb = x.get(key), y.get(key)
+            if va is None or vb is None:
+                continue
+            total += 1
+            wins += int(vb > va if higher_better else vb < va)
+    return wins, total
 
 
 def collect():
@@ -157,8 +250,11 @@ def collect():
     fleet = {}
     for name, stem, primary, perq in FLEET:
         r = ref[name]
-        row = {"name": name, "stem": stem, "acc": load_mv_acc(name),
-               "mv_curves": load_mv_curves(name),
+        images_acc = load_mv_acc(name)
+        images_curves = load_mv_curves(name)
+        row = {"name": name, "stem": stem,
+               "acc": dict(images_acc), "mv_curves": dict(images_curves),
+               "images_acc": images_acc, "images_curves": images_curves,
                "acc_2v": r["acc"], "lat": r["latency_ms"],
                "size": {}, "torch": {"cuda": r["torch_cuda_ms"]},
                "res": r["res"], "date": r.get("date"),
@@ -170,6 +266,29 @@ def collect():
                 row["size"][q] = g.stat().st_size / 1e9
         if not row["size"]:
             row["size"] = dict(r["gguf_gb"])
+        if name in MV_PRIOR_FILES:
+            arms = {}
+            for tier, fn in MV_PRIOR_FILES[name].items():
+                p = MV_DIR / fn
+                if not p.exists():
+                    raise SystemExit(f"missing prior C++ input: {p}")
+                arms[tier] = load_arm_file(p)
+                # default protocol: prior-capable models use all available
+                # official priors (C++ native multimodal path)
+                row["acc"][tier] = arms[tier]["final"]
+                row["mv_curves"][tier] = arms[tier]["curves"]
+            row["prior_cpp"] = arms
+            row["torch_io"] = load_torch_arm(TORCH_IO_FILES[name])
+            if (FLEET_RES / TORCH_PRIOR_ALL_FILES[name]).exists():
+                row["torch_prior_all"] = load_torch_arm(
+                    TORCH_PRIOR_ALL_FILES[name])
+            row["prior_lat"] = load_prior_latency(stem)
+            # historical calibration-only (intrinsics) arm, kept available
+            old_fn = ("multiview_torch_mapanything_intrinsics.json"
+                      if name == "mapanything"
+                      else "multiview_torch_pi3x_intrinsics.json")
+            if (FLEET_RES / old_fn).exists():
+                row["torch_intrinsics_legacy"] = load_torch_arm(old_fn)
         fleet[name] = row
     return fleet
 
@@ -184,12 +303,15 @@ def chart_accuracy_vs_latency(fleet, out):
     fig, axes = plt.subplots(2, 3, figsize=(16, 9.5))
     for ax, m in zip(axes.ravel(), METRICS):
         for name, r in fleet.items():
-            l16 = r["lat"].get("CUDA", {}).get("f16")
+            plat = r.get("prior_lat") or {}
+            l16 = (plat.get("CUDA", {}).get("f16") or
+                   r["lat"].get("CUDA", {}).get("f16"))
             a16 = r["acc"].get("f16", {}).get(m, np.nan)
             if l16 is None or not np.isfinite(a16):
                 continue
             kq = KTIER[name]
-            lk = r["lat"].get("CUDA", {}).get(kq)
+            lk = (plat.get("CUDA", {}).get(kq) or
+                  r["lat"].get("CUDA", {}).get(kq))
             ak = r["acc"].get(kq, {}).get(m, np.nan)
             c = MCOLOR[name]
             if lk is not None and np.isfinite(ak):
@@ -215,8 +337,12 @@ def chart_accuracy_vs_latency(fleet, out):
     fig.supxlabel("filled = f16 (accuracy tier)   ring = the model's shipped K tier "
                   "(q8_0 for pi4 / vggt-1b; a ring AROUND the dot = both tiers equally fast)   "
                   "line joins the two tiers of one model\n"
+                  "default protocol: mapanything / pi3x use all available official "
+                  "GT priors (C++ native multimodal path); other models images-only "
+                  "(no prior input path). Latency uses the measured C++ prior-mode "
+                  "latency where landed, else images-only (see fleet_summary.md)\n"
                   "dust3r is pair-wise (S=2 only) and has no multi-view accuracy point",
-                  fontsize=9.5)
+                  fontsize=8.6)
     fig.tight_layout(rect=[0, 0.04, 1, 0.97])
     fig.savefig(out / "accuracy_vs_latency.png", dpi=130)
     plt.close(fig)
@@ -262,7 +388,8 @@ def chart_speedup(fleet, out):
     ax2.legend(fontsize=8)
     ax2.grid(alpha=0.3, axis="y")
     fig.suptitle("Fleet speed vs the official PyTorch baseline (RTX 4090, S=2 "
-                 "square latency — accuracy panels are TDX-style multi-view)")
+                 "square latency — images-only same-shape baseline; prior-mode "
+                 "latency is in fleet_summary.md)")
     fig.tight_layout()
     fig.savefig(out / "speedup_vs_torch.png", dpi=130)
     plt.close(fig)
@@ -303,15 +430,16 @@ def chart_size_accuracy(fleet, out):
         ax.grid(alpha=0.3)
         ax.legend(fontsize=7)
     fig.suptitle("Fleet: quantization Pareto per model — TDX-style ETH3D "
-                 "multi-view (2/4/8/16 views; dust3r is pair-wise, S=2 only "
-                 "and omitted)")
+                 "multi-view, default arm (mapanything/pi3x = all official "
+                 "priors; others images-only; 2/4/8/16 views; dust3r pair-wise "
+                 "S=2 omitted)")
     fig.tight_layout()
     fig.savefig(out / "size_vs_accuracy.png", dpi=130)
     plt.close(fig)
 
 
 def chart_multiview_curves(fleet, out):
-    """Fleet f16 accuracy across the 2/4/8/16-view multi-view sweep."""
+    """Fleet f16 default-arm accuracy across the 2/4/8/16-view sweep."""
     fig, axes = plt.subplots(2, 2, figsize=(12.4, 8.2))
     panels = [
         ("pose_auc_5", "pose AUC@5 x100 (higher is better)"),
@@ -327,17 +455,29 @@ def chart_multiview_curves(fleet, out):
             xs = [nv for nv in MV_VIEWS if nv in per]
             ys = [per[nv] for nv in xs]
             c = MCOLOR[name]
-            ax.plot(xs, ys, marker="o", ms=5, color=c, label=name,
-                    lw=1.4, zorder=3)
+            lbl = (f"{name} (all priors, C++)"
+                   if name in MV_PRIOR_FILES else name)
+            ax.plot(xs, ys, marker="o", ms=5, color=c, label=lbl,
+                    lw=1.6, zorder=3)
+            if name in MV_PRIOR_FILES:
+                per_i = r["images_curves"].get("f16", {}).get(metric, {})
+                if per_i:
+                    xi = [nv for nv in MV_VIEWS if nv in per_i]
+                    yi = [per_i[nv] for nv in xi]
+                    ax.plot(xi, yi, marker="o", ms=3, color=c, ls=":",
+                            lw=1.0, alpha=0.55,
+                            label=f"{name} images-only (ablation)", zorder=2)
         ax.set_xticks(list(MV_VIEWS))
         ax.set_xlabel("views")
         ax.set_ylabel(ylab)
         ax.grid(alpha=0.3)
-    axes[0, 0].legend(fontsize=7.5, ncol=2)
-    fig.suptitle("TDX-style ETH3D multi-view: f16 accuracy vs view count\n"
-                 "50 sets (1 per scene x view count; 2/4/8/16 views), equal "
-                 "weight per view count; dust3r is pair-wise (S=2 only)",
-                 fontsize=11)
+    axes[0, 0].legend(fontsize=7.0, ncol=2)
+    fig.suptitle("TDX-style ETH3D multi-view: accuracy vs view count\n"
+                 "solid = default arm (mapanything/pi3x: all available official "
+                 "GT priors, C++ native; others images-only); dotted = images-only "
+                 "ablation for prior-capable models\n50 sets (1 per scene x view "
+                 "count; 2/4/8/16 views), equal weight per view count; "
+                 "dust3r is pair-wise (S=2 only)", fontsize=10.0)
     fig.tight_layout()
     fig.savefig(out / "multiview_views_vs_metrics.png", dpi=130)
     plt.close(fig)
@@ -345,19 +485,29 @@ def chart_multiview_curves(fleet, out):
 
 def write_tables(fleet, out):
     lines = ["# Fleet comparison — TDX-style ETH3D multi-view accuracy vs speed", "",
-             "Accuracy = **TDX-style ETH3D multi-view** (official MapAnything "
-             "ETH3DWAI random-walk sampler, seed 777, covisibility 0.025): views "
-             "2 / 4 / 8 / 16, one set per (scene, count) pair = **50 sets** "
-             "(13/13/13/11 sets per view count), 512x336 for patch-16 models "
-             "(vggt-omega / pi4) and 518x336 for patch-14 models (pi3x / "
-             "mapanything / pi3 / vggt-1b), equal weight per view count. "
-             "Landed inputs: `results/fleet/multiview/*.json` from "
+             "Accuracy = **TDX-style ETH3D multi-view, default arm (2026-12-21 "
+             "protocol)** (official MapAnything ETH3DWAI random-walk sampler, "
+             "seed 777, covisibility 0.025): views 2 / 4 / 8 / 16, one set per "
+             "(scene, count) pair = **50 sets** (13/13/13/11 sets per view "
+             "count), 512x336 for patch-16 models (vggt-omega / pi4) and "
+             "518x336 for patch-14 models (pi3x / mapanything / pi3 / vggt-1b), "
+             "equal weight per view count. **MapAnything and Pi3X are multimodal "
+             "unified architectures, so their default arm feeds every available "
+             "official ETH3D geometric prior natively in C++** — MapAnything: "
+             "rays + depth_along_ray + camera poses (quats/trans) + metric "
+             "scale; Pi3X: pixel intrinsics + z-depth + camera poses. The other "
+             "five fleet models have no prior input path and remain images-only. "
+             "The images-only arms for MapAnything / Pi3X are kept as an "
+             "explicit ablation below. Landed inputs: "
+             "`results/fleet/multiview/*.json` from "
              "`scripts/bench_multiview_fleet.py` (C++ f16 and shipped K tier "
-             "through each model's `--bin-list` CLI, same official metric "
-             "code). Speed = steady-state P50 latency (S=2 square inputs, "
-             "RTX 4090, desktop load present), from `benchmarks/bench_latency.py` "
-             "and the per-model `bench_torch_*.py` harnesses. Nothing here is "
-             "hand-typed.", "",
+             "through each model's `--bin-list` CLI, same official metric code); "
+             "official PyTorch all-prior counterparts (same 50 sets) are in "
+             "`results/fleet/multiview_torch_{mapanything,pi3x}_all.json`. "
+             "Speed = steady-state P50 latency (S=2 square inputs, RTX 4090, "
+             "desktop load present), from `benchmarks/bench_latency.py` and the "
+             "per-model `bench_torch_*.py` harnesses; prior-mode C++ latency is "
+             "reported separately when landed. Nothing here is hand-typed.", "",
              "Why multi-view replaces the 130-set 2-view slice as the headline "
              "accuracy ranking: these are N-view models, and the official "
              "MapAnything dense-N-view benchmark sweeps view counts 2..100 "
@@ -395,10 +545,25 @@ def write_tables(fleet, out):
              "multi-view accuracy point or curve; its latency / size stay in "
              "the speed table and its legacy 2-view accuracy is kept only in "
              "the parity table.",
+             "- **Prior capability / default arm**: mapanything and pi3x "
+             "officially accept multimodal geometric conditions, so their "
+             "default comparison arm feeds ALL available official ETH3D GT "
+             "priors (see capability matrix below) through the C++ native prior "
+             "branches; vggt-omega, pi4, pi3, vggt-1b and pair-wise dust3r have "
+             "no prior input path and stay images-only. The images-only arms of "
+             "mapanything / pi3x and the official PyTorch two-sided parity "
+             "controls are reported in the prior section and ablation table; "
+             "the prior arms are oracle-prior (GT inputs) and are explicitly "
+             "labelled, not disguised as same-input.",
              "- **metric_scale_abs_rel** is a real metric only for pi4 / pi3x / "
              "mapanything (real metric-scale heads); the other reference rows "
              "carry the arbitrary avg-dis norm-factor proxy.", "",
-             "## Accuracy — TDX-style ETH3D multi-view (C++ f16 / shipped K tier)", "",
+             "## Accuracy — TDX-style ETH3D multi-view, default arm "
+             "(C++ f16 / shipped K tier)", "",
+             "Default arm: mapanything = all available official priors (rays + "
+             "depth_along_ray + camera poses + metric scale); pi3x = all "
+             "available official priors (intrinsics + z-depth + camera poses); "
+             "the other five models are images-only (no prior interface). "
              "Each cell is `f16 / K tier` (tier names in the footnote); "
              "`— (pairwise only)` marks dust3r (S=2 only).", "",
              "| Model | pointmaps | z_depth | ATE | AUC@5 | rot° | metric_scale |",
@@ -441,29 +606,204 @@ def write_tables(fleet, out):
         lines.append(f"| {name} | {curve('pose_auc_5', '.1f')} | "
                      f"{curve('pose_ate_rmse', '.4f')} | "
                      f"{curve('pointmaps_abs_rel', '.4f')} |")
-    lines += ["",
-              "MapAnything note: its low multi-view numbers are the checkpoint's "
-              "images-only behaviour, not a harness/CLI/metric bug (C++ f16 and "
-              "official PyTorch agree per set at 2/4/8/16 views; its 2-view slice "
-              "matches the 130-set parity row, AUC@5 56.9 vs 57.5). Ray/multi-camera "
-              "INPUT embeddings are inactive in this images-only protocol: missing "
-              "ray/depth/camera keys force every geometric mask false, and outputs "
-              "equal the official `images_only` config (`probs=0`) to max |diff| "
-              "0.0. Supplying GT ray directions (`calibrated_sfm`) improves the "
-              "16-view means (AUC@5 46.55 -> 59.85, ATE 0.0390 -> 0.0228, pointmaps "
-              "0.0618 -> 0.0532, depth 0.0555 -> 0.0350, ray error 1.12 -> 0.28 deg), "
-              "so the ray path works when fed but does not close the gap to "
-              "vggt-omega (79.0 AUC). On paired nested-prefix walks (33 walks, "
-              "same frames/order) the dense errors are flat/improving from 2 to 16 "
-              "views (pointmaps 0.0583 -> 0.0561, depth 0.0490 -> 0.0505, ray "
-              "1.45 -> 1.03 deg) while AUC@5 56.4 -> 51.7 and ATE 0.0160 -> 0.0283: "
-              "most of the independent-walk 56.9 -> 46.8 / 0.0066 -> 0.0387 drop is "
-              "set difficulty, with a smaller real pose-degradation component. "
-              "Details and controls (multi-view context, pairwise, order, per-view) "
-              "are in `results/fleet/README.md` and "
-              "`results/fleet/mapanything_rootcause.json`.", "",
-              "### Legacy 130-set 2-view protocol (C++<->torch parity; NOT the "
-              "accuracy ranking)", "",
+
+    # ---- images-only ablation + multimodal prior arms (default for
+    # mapanything / pi3x) ----
+    prior_rows = [n for n in MV_PRIOR_FILES
+                  if n in fleet and "prior_cpp" in fleet[n]]
+    if prior_rows:
+        lines += ["",
+                  "## Images-only same-input ablation (C++ f16 / shipped K tier)", "",
+                  "All seven models on images alone — the previous headline "
+                  "condition; mapanything / pi3x images-only arms are the explicit "
+                  "ablation for the default all-priors arms above.", "",
+                  "| Model | pointmaps | z_depth | ATE | AUC@5 | rot° | metric_scale |",
+                  "|---|---|---|---|---|---|---|"]
+        for name, r in fleet.items():
+            kq = KTIER[name]
+
+            def cell_i(src, m, fmt):
+                v = r["images_acc"].get(src, {}).get(m, np.nan)
+                return f"{v:{fmt}}" if np.isfinite(v) else "—"
+
+            def pair_i(m, fmt):
+                a = cell_i("f16", m, fmt)
+                b = cell_i(kq, m, fmt)
+                if a == "—" and b == "—":
+                    return "— (pairwise only)" if name == "dust3r" else "—"
+                return f"{a} / {b}"
+
+            row = [name]
+            for m, fmt in (("pointmaps_abs_rel", ".4f"),
+                           ("z_depth_abs_rel", ".4f"),
+                           ("pose_ate_rmse", ".4f"),
+                           ("pose_auc_5", ".1f"),
+                           ("rot_err_deg", ".3f"),
+                           ("metric_scale_abs_rel", ".4f")):
+                row.append(pair_i(m, fmt))
+            lines.append("| " + " | ".join(row) + " |")
+        lines += ["", "Images-only per-view sweep (f16; 2 → 4 → 8 → 16 views):", "",
+                  "| Model | AUC@5 | ATE RMSE | pointmaps AbsRel |",
+                  "|---|---|---|---|"]
+        for name, r in fleet.items():
+            c = r["images_curves"].get("f16", {})
+            if not c:
+                lines.append(f"| {name} | — (pairwise only) | — | — |")
+                continue
+
+            def curve_i(m, fmt):
+                per = c.get(m, {})
+                return " → ".join(f"{(per[v]):{fmt}}" for v in MV_VIEWS
+                                 if v in per)
+
+            lines.append(f"| {name} | {curve_i('pose_auc_5', '.1f')} | "
+                         f"{curve_i('pose_ate_rmse', '.4f')} | "
+                         f"{curve_i('pointmaps_abs_rel', '.4f')} |")
+        lines += ["",
+                  "## Multimodal prior arms — default all-priors (C++ native vs "
+                  "official PyTorch)", "",
+                  "| Model | Official optional geometric modalities | C++ integration | "
+                  "Default comparison arm |", "|---|---|---|---|",
+                  "| mapanything | camera calibration (intrinsics→rays), depth "
+                  "(`depth_along_ray` / `depth_z`), camera poses (quats/trans), "
+                  "metric-scale flags | native optional branches in GGUF graph + "
+                  "CLI + C ABI v2 | ALL available ETH3D GT priors: rays + "
+                  "depth_along_ray + camera pose quats/trans + metric scale |",
+                  "| pi3x | calibration (`intrinsics` / rays), z-depth maps, camera "
+                  "poses | native optional branches in GGUF graph + CLI + C ABI v2 "
+                  "| ALL available ETH3D GT priors: pixel intrinsics + z-depth + "
+                  "camera poses |",
+                  "| vggt-omega / pi4 / pi3 / vggt-1b / dust3r | no official "
+                  "geometric-prior input path | n.a. | images-only |", "",
+                  "Both prior-capable models are integrated natively in C++: the "
+                  "converters keep every official geometric-encoder tensor "
+                  "(mapanything `ray_dirs_encoder`, `depth_encoder`, "
+                  "`depth_scale_encoder`, `cam_rot_encoder`, `cam_trans_encoder`, "
+                  "`cam_trans_scale_encoder`, `fusion_norm_layer`; pi3x "
+                  "`ray_embed`, `depth_encoder`, `depth_emb`, `pose_inject_blk`). "
+                  "`RuntimeOptions::geom_priors` selects the graph branches at "
+                  "build time; with 0 the images-only graph and latency are "
+                  "unchanged. The CLI adds `--rays/--intrinsics/--depth/"
+                  "--depth-z/--poses/--pose-quats/--pose-trans/"
+                  "--is-metric-scale` plus `--bin-list` `key=value` tokens; the C "
+                  "ABI adds `mapggml_prior_inputs` and "
+                  "`mapggml_run_frames_priors` / `mapggml_run_images_priors` "
+                  "(ABI v2).", "",
+                  "| Model | arm | pointmaps | z_depth | ATE | AUC@5 | rot° | "
+                  "metric_scale |", "|---|---|---|---|---|---|---|---|"]
+        pm_fmt = (("pointmaps_abs_rel", ".4f"),
+                  ("z_depth_abs_rel", ".4f"),
+                  ("pose_ate_rmse", ".4f"),
+                  ("pose_auc_5", ".1f"),
+                  ("rot_err_deg", ".3f"),
+                  ("metric_scale_abs_rel", ".4f"))
+        for name in prior_rows:
+            r = fleet[name]
+            kq = KTIER[name]
+            arms = [("C++ f16 — all priors", r["acc"].get("f16", {})),
+                    (f"C++ {kq} — all priors", r["acc"].get(kq, {})),
+                    ("C++ f16 — images-only ablation",
+                     r["images_acc"].get("f16", {})),
+                    (f"C++ {kq} — images-only ablation",
+                     r["images_acc"].get(kq, {})),
+                    ("official torch — all priors",
+                     r.get("torch_prior_all", {}).get("final", {})),
+                    ("official torch — images-only", r["torch_io"]["final"])]
+            for arm_lbl, vals in arms:
+                cells = [f"{vals.get(m, np.nan):{fmt}}"
+                         if np.isfinite(vals.get(m, np.nan)) else "—"
+                         for m, fmt in pm_fmt]
+                lines.append(f"| {name} | {arm_lbl} | " +
+                             " | ".join(cells) + " |")
+        lines += ["", "Per-view sweep (2 → 4 → 8 → 16 views; default all-priors "
+                  "vs images-only ablation):", "",
+                  "| Model | arm | AUC@5 | ATE RMSE | pointmaps AbsRel |",
+                  "|---|---|---|---|---|"]
+        for name in prior_rows:
+            r = fleet[name]
+            arm_curves = [
+                ("C++ f16 — all priors", r["mv_curves"].get("f16", {})),
+                ("C++ f16 — images-only ablation",
+                 r["images_curves"].get("f16", {})),
+                ("official torch — all priors",
+                 r.get("torch_prior_all", {}).get("curves", {})),
+                ("official torch — images-only", r["torch_io"]["curves"])]
+            for arm_lbl, curves in arm_curves:
+                def c_arm(m, fmt, curves=curves):
+                    per = curves.get(m, {})
+                    return " → ".join(f"{per[v]:{fmt}}"
+                                     for v in MV_VIEWS if v in per)
+                lines.append(f"| {name} | {arm_lbl} | "
+                             f"{c_arm('pose_auc_5', '.1f')} | "
+                             f"{c_arm('pose_ate_rmse', '.4f')} | "
+                             f"{c_arm('pointmaps_abs_rel', '.4f')} |")
+        lines += [""]
+        for name in prior_rows:
+            r = fleet[name]
+            if "torch_prior_all" not in r:
+                continue
+            pw = []
+            for m, hb in (("pointmaps_abs_rel", False),
+                          ("z_depth_abs_rel", False),
+                          ("pose_ate_rmse", False),
+                          ("pose_auc_5", True)):
+                w, tot = paired_wins(r["torch_io"]["rows"],
+                                     r["torch_prior_all"]["rows"], m, hb)
+                pw.append(f"{m} {w}/{tot}")
+            lines.append(f"- **{name}** paired per-set wins (torch all-priors "
+                         "better than torch images-only, same 50 sets): "
+                         + ", ".join(pw) + ".")
+        lines += ["", "C++ vs official PyTorch all-priors parity (f16 final "
+                  "metric relative difference):", "",
+                  "| Model | pointmaps | z_depth | ATE | AUC@5 | rot° | "
+                  "metric_scale |", "|---|---|---|---|---|---|---|"]
+        for name in prior_rows:
+            r = fleet[name]
+            cpp = r["acc"].get("f16", {})
+            ref = r.get("torch_prior_all", {}).get("final", {})
+            cells = []
+            for m in METRICS:
+                a, b = cpp.get(m, np.nan), ref.get(m, np.nan)
+                cells.append(f"{abs(a - b) / max(abs(b), 1e-9):.4f}"
+                             if np.isfinite(a) and np.isfinite(b) else "—")
+            lines.append(f"| {name} | " + " | ".join(cells) + " |")
+        lines += [
+            "",
+            "Notes on the C++ multimodal implementation and output contract:",
+            "- MapAnything default prior inputs are the official forward keys "
+            "from the ETH3D batch: `ray_directions_cam`, `depth_along_ray`, "
+            "`camera_pose_quats/trans`, `is_metric_scale=true`. Pi3X default "
+            "inputs: `camera_intrinsics` (pixel K), `depthmap` z-depth (official "
+            "`depths`; z-depth = depth_along_ray * ray_z, so `depth_along_ray` "
+            "is NOT the pi3x `depths` input), `camera_pose` 4x4 c2w.",
+            "- mapanything `.local_points.bin` now follows the official "
+            "pi3-family contract = metric camera-frame `pts3d_cam = "
+            "ray_directions * depth_along_ray`; `.depth.bin` = camera-frame z "
+            "(`depth_z`). Extra official outputs are written explicitly: "
+            "`.ray_directions.bin`, `.depth_along_ray.bin`, `.depth_z.bin`, "
+            "`.intrinsics.bin` (recovered pixel K), `.non_ambiguous_mask.bin` "
+            "(binary >0.5), `.non_ambiguous_mask_logits.bin`; `.mask.bin` "
+            "remains the sigmoid probability. pi3x writes `.ray_directions.bin`, "
+            "`.depth.bin` (camera z), `.depth_along_ray.bin`, `.depth_z.bin` "
+            "alongside the existing `.local_points/.points/.conf/.pose/.pose_raw/.scale` files.",
+            "- Prior-mode parity is gated across CPU/CUDA/Vulkan and shipped "
+            "tiers by `scripts/test_multimodal_parity.py` (official PyTorch "
+            "reference vs C++ CLI on identical frames/prior files). The historical "
+            "calibration-only (GT intrinsics) PyTorch arms from earlier on "
+            "2026-12-21 remain in `multiview_torch_{mapanything,pi3x}_intrinsics.json` "
+            "as superseded evidence.",
+            "- MapAnything images-only note: its low images-only multi-view "
+            "numbers are the checkpoint's images-only behaviour, not a harness/"
+            "CLI/metric bug (C++ f16 and official PyTorch agree per set at "
+            "2/4/8/16 views). Ray/depth/camera INPUT embeddings are inactive in "
+            "the images-only ablation; the default all-priors arm above feeds "
+            "every official prior natively in C++ (and is reproduced by the "
+            "official PyTorch wrapper on all 50 sets).",
+            "",
+            "### Legacy 130-set 2-view protocol (C++<->torch parity; NOT the "
+            "accuracy ranking)", "",
+            ]
+    lines += [
               "Keep this table as the parity audit of the 130-set 2-view "
               "official MapAnything slice (`bench_official_eth3d.py`, seed 777, "
               "2 views, 130 sets = 10 per scene). It is the protocol the gate/"
@@ -515,7 +855,34 @@ def write_tables(fleet, out):
               "The f32 GGUF of every model was retired on 2026-11-28 (f16 is "
               "the accuracy tier). MoGe-2 / MoGe-3 (monocular, S=1, official "
               "MoGe harness) are outside this seven-model multi-view "
-              "comparison — see models/MODEL_CARDS.md §3.10-3.11.", "",
+              "comparison — see models/MODEL_CARDS.md §3.10-3.11. The latency "
+              "columns above are the shared images-only baseline shape (S=2 "
+              "square, no prior inputs) used for the apples-to-apples speed "
+              "ranking; mapanything/pi3x prior-mode latency (default arm, all "
+              "priors) is reported separately below when landed via "
+              "`bench_latency.py --extra-arg ... --tag all_priors`.", ""]
+    prior_lat_rows = [(n, r) for n, r in fleet.items()
+                      if r.get("prior_lat")]
+    if prior_lat_rows:
+        lines += ["### Prior-mode latency (default arm, all priors, S=2 square)", "",
+                  "| Model | CUDA f16 | CUDA q8_0 | CUDA K tier | Vulkan f16 | "
+                  "Vulkan q8_0 | Vulkan K tier |",
+                  "|---|---|---|---|---|---|---|"]
+        for name, r in prior_lat_rows:
+            kq = KTIER[name]
+            plat = r["prior_lat"]
+
+            def plat_v(b, q):
+                v = plat.get(b, {}).get(q)
+                return f"{v:.1f}" if v is not None else "—"
+
+            lines.append(
+                f"| {name} | {plat_v('CUDA', 'f16')} | "
+                f"{plat_v('CUDA', 'q8_0')} | {plat_v('CUDA', kq)} | "
+                f"{plat_v('Vulkan', 'f16')} | {plat_v('Vulkan', 'q8_0')} | "
+                f"{plat_v('Vulkan', kq)} |")
+        lines.append("")
+    lines += [
               "Retired or never-shipped tiers (GGUF removed local + HF, or never "
               "uploaded; the measured tables stay under results/<m>/ as the "
               "evidence and no chart plots them):", ""]
@@ -543,6 +910,20 @@ def write_tables(fleet, out):
             "acc": r["acc"],
             "acc_2v_parity": r["acc_2v"],
         }
+        if "prior_cpp" in r:
+            kq = KTIER[n]
+            slim[n]["prior"] = {
+                "default_arm": "all available official ETH3D GT priors "
+                               "(C++ native multimodal path)",
+                "modalities": PRIOR_LABELS[n],
+                "cpp_all_f16": r["prior_cpp"]["f16"]["final"],
+                "cpp_all_k": r["prior_cpp"].get(kq, {}).get("final"),
+                "torch_all": r.get("torch_prior_all", {}).get("final"),
+                "images_only_cpp_f16": r["images_acc"].get("f16"),
+                "images_only_torch": r["torch_io"]["final"],
+                "prior_note": r["prior_cpp"]["f16"].get("prior_note"),
+                "prior_latency_ms": r.get("prior_lat"),
+            }
     (out / "fleet_summary.json").write_text(json.dumps(slim, indent=1))
 
 

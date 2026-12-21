@@ -12,9 +12,9 @@ submodules):
 | [facebook/VGGT-Omega](https://github.com/facebookresearch/vggt-omega) | `512` `416` `text` | vggt (N-view) | camera pose_enc, depth, depth_conf, text-alignment embedding |
 | [facebook/VGGT-1B](https://github.com/facebookresearch/vggt) | `vggt-1b` | vggt (N-view) | camera, depth, depth_conf, **world pointmap + conf** |
 | [yyfz/Pi3](https://github.com/yyfz/Pi3) | `pi3` | pi3 (N-view) | c2w poses, local pointmaps, conf, depth |
-| Pi3X | `pi3x` | pi3 + metric scale | + `.scale.bin` |
+| Pi3X | `pi3x` | pi3 + metric scale + official multimodal priors | + `.scale.bin`, optional intrinsics/rays/z-depth/poses inputs, official rays/depth outputs |
 | Pi4 | `pi4` | pi3 + metric + sparse depth refiner | + `.scale.bin`, `--tracking` heads (tracks, visibility, dynamic mask, 3D tracks) |
-| [facebook/map-anything](https://github.com/facebookresearch/map-anything) | `mapanything` | unified (N-view, AAT) | + rays, non-ambiguous mask, metric scale |
+| [facebook/map-anything](https://github.com/facebookresearch/map-anything) | `mapanything` | unified (N-view, AAT) + official multimodal priors | rays/depth_along_ray/pose/metric-scale inputs, rays, non-ambiguous mask, recovered intrinsics, metric scale |
 | [naver/DUSt3R](https://github.com/naver/dust3r) | `dust3r` | pair-wise ancestor | two pointmaps in view1's frame, conf, depth (no pose head) |
 | [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-2-vitl`) | `moge2` | **monocular** | metric pointmap, depth, validity mask, intrinsics, metric scale (no pose, S=1) |
 | [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-3-vitl`) | `moge3` | **monocular** + normal head | moge2's contract **+ `.normal.bin`**; Stage A = `refine_steps=0` (the Sparse3DUNet refiner is NOT converted) |
@@ -32,21 +32,28 @@ the old patch / lever numbers that the reports still cite.
 
 ## Model selection guide
 
-Accuracy below is cpp f16 on the **TDX-style ETH3D multi-view** protocol (views
-2/4/8/16, 50 sets = 1 per scene x view count at the official MapAnything
-ETH3DWAI sampler, seed 777, covisibility 0.025, 512x336 patch-16 / 518x336
-patch-14, equal weight per view count, 2026-12-17) — the cross-model ranking
-motivated by the official dense-N-view benchmark's 2..100-view sweep; the
-legacy 130-set 2-view official slice stays landed as the C++<->torch parity
-protocol. Full tables in [models/MODEL_CARDS.md](models/MODEL_CARDS.md);
-per-model 130-set parity + multi-view tables in the per-model reports:
+Accuracy below is cpp f16 on the **TDX-style ETH3D multi-view** **default arm**
+(2026-12-21 protocol; views 2/4/8/16, 50 sets = 1 per scene x view count at
+the official MapAnything ETH3DWAI sampler, seed 777, covisibility 0.025,
+512x336 patch-16 / 518x336 patch-14, equal weight per view count).
+**mapanything and pi3x are multimodal unified architectures whose official
+forwards accept optional geometric priors; their default comparison arm feeds
+ALL available official ETH3D GT priors natively in C++** — mapanything: rays +
+depth_along_ray + camera poses (quats/trans) + metric scale; pi3x: pixel
+intrinsics + z-depth + camera poses. The other five models have no prior input
+path and remain images-only. This is an oracle-prior condition (GT inputs),
+explicitly labelled; the images-only ablation for the two prior models is
+reported alongside it. The legacy 130-set 2-view official slice stays landed as
+the C++<->torch parity protocol. Full tables in
+[models/MODEL_CARDS.md](models/MODEL_CARDS.md); per-model 130-set parity +
+multi-view tables in the per-model reports:
 
 | Model | pointmaps↓ | depth↓ | ATE↓ | AUC@5↑ | rot°↓ | metric scale↓ | speed vs official torch (CUDA P50) |
 |---|---|---|---|---|---|---|---|
-| **vggt-omega** (default) | **0.0252** | **0.0165** | **0.0075** | **82.7** | **0.62** | 0.769 | q8_0 0.88x (74 ms) |
+| **vggt-omega** | 0.0252 | 0.0165 | 0.0075 | 82.7 | 0.62 | 0.769 | q8_0 0.88x (74 ms) |
 | pi4 | 0.0302 | 0.0230 | 0.0102 | 76.6 | 0.78 | 0.202 | q8_0 1.07x (171 ms) |
-| pi3x | 0.0354 | 0.0290 | 0.0152 | 71.3 | 0.72 | 0.257 | q8_0 1.39x (209 ms) |
-| mapanything | 0.0560 | 0.0458 | 0.0235 | 55.4 | 1.27 | **0.163** | q8_0 1.91x (130 ms, 2026-11-28 session) |
+| pi3x (all priors, oracle) | **0.0117** | **0.0062** | **0.0043** | 88.5 | 0.41 | 0.216 | q8_0 1.39x (209 ms, images-only baseline) |
+| mapanything (all priors, oracle) | 0.0489 | 0.0433 | 0.0092 | **98.3** | **0.24** | **0.036** | q8_0 1.91x (130 ms, images-only baseline; 2026-11-28 session) |
 | pi3 | 0.0558 | 0.0448 | 0.0290 | 61.8 | 1.02 | 0.735 | q8_0 2.06x (116 ms) |
 | vggt-1b | 0.0436 | 0.0365 | 0.0196 | 61.0 | 1.29 | 0.786 | q8_0 1.63x (180 ms) |
 | dust3r | — (pair-wise) | — (pair-wise) | — (pair-wise) | — (pair-wise) | — (pair-wise) | — (pair-wise) | q8_0 **1.71x** (78 ms) |
@@ -54,26 +61,58 @@ per-model 130-set parity + multi-view tables in the per-model reports:
 Dust3r is pair-wise (S=2 only) and has no multi-view accuracy point; its
 130-set 2-view parity row is in [models/MODEL_CARDS.md](models/MODEL_CARDS.md)
 §1.2. `metric_scale` is a real metric only for pi4 / pi3x / mapanything (real
-metric-scale heads); the other rows are the arbitrary avg-dis norm-factor proxy.
+metric-scale heads); the other rows are the arbitrary avg-dis norm-factor
+proxy. The speed column is the established images-only same-shape latency
+baseline; prior-mode latency (S=2 square, CUDA/Vulkan) is separate — see
+[benchmarks/charts/fleet/fleet_summary.md](benchmarks/charts/fleet/fleet_summary.md).
+The **images-only same-input ablation** (all seven models) is: vggt-omega
+0.0252/0.0165/0.0075/82.7/0.62/0.769; pi4 0.0302/0.0230/0.0102/76.6/0.78/0.202;
+**pi3x 0.0354/0.0290/0.0152/71.3/0.72/0.257**; **mapanything
+0.0560/0.0458/0.0235/55.4/1.27/0.163**; pi3 0.0558/0.0448/0.0290/61.8/1.02/0.735;
+vggt-1b 0.0436/0.0365/0.0196/61.0/1.29/0.786.
 
-- **vggt-omega (default)** — best accuracy across the board on the multi-view
-  protocol (every metric); the 256-text variant also emits language-aligned
-  embeddings (`.text_embedding.bin`).
-- **pi4** — second on geometry (multi-view pointmaps 0.0302, depth 0.0230,
-  ATE 0.0102, AUC@5 76.6) with metric 4D tracking (`--tracking`); the smallest
-  metric-scale GGUF (q8_0 0.89 GB).
-- **mapanything** — pick for metric scale (0.163, the best real metric-scale
-  head) and rays/masks, plus the fastest large model on CUDA (q8_0 1.91x). Its
-  images-only multi-view geometry is the weakest of the top-4 (AUC@5 55.4,
-  pointmaps 0.0560, ATE 0.0235) — the checkpoint's behaviour, reproduced by
-  official PyTorch, not a harness/ray-embedding bug; optional GT rays lift
-  16-view AUC@5 46.6 -> 59.9 but still trail vggt-omega, and paired
-  nested-prefix walks show dense errors flat from 2 to 16 views
-  ([benchmarks/results/fleet/README.md](benchmarks/results/fleet/README.md)).
+**Multimodal geometric priors — C++ native integration (2026-12-21):** the C++
+GGUF converters keep every official geometric-encoder tensor (mapanything
+`ray_dirs_encoder` / `depth_encoder` / cam/scale encoders; pi3x `ray_embed` /
+`depth_encoder` / `depth_emb` / `pose_inject_blk`), and `RuntimeOptions::geom_priors`
+selects the graph branches (0 = images-only, bit-identical to the previous
+images-only path). The CLI exposes `--rays/--intrinsics/--depth/--depth-z/
+--poses/--pose-quats/--pose-trans/--is-metric-scale/--ignore-depth-scale/
+--ignore-pose-scale` and the same keys as `key=value` tokens on `--bin-list` /
+`--serve` lines; the C ABI v2 adds `mapggml_prior_inputs` plus
+`mapggml_run_frames_priors` / `mapggml_run_images_priors`. The fleet bench's
+`--prior auto` feeds all official priors to mapanything/pi3x, and both sides
+are parity-gated across CPU/CUDA/Vulkan x shipped tiers by
+`scripts/test_multimodal_parity.py` (18/18 PASS). On the identical 50 sets the
+default arm lifts mapanything AUC@5 55.4 -> 98.3, ATE 0.0235 -> 0.0092,
+pointmaps 0.0560 -> 0.0489, rot 1.27 -> 0.24°, scale 0.163 -> 0.036 (paired
+AUC wins 49/50, ATE 35/50) and pi3x AUC@5 71.3 -> 88.5, ATE 0.0152 -> 0.0043,
+pointmaps 0.0354 -> 0.0117, depth 0.0290 -> 0.0062 (paired pointmap wins
+49/50, depth 50/50, ATE 43/50). Official PyTorch all-priors on the same 50
+sets matches the C++ arm; full two-sided tables and the images-only ablation
+are in [benchmarks/charts/fleet/fleet_summary.md](benchmarks/charts/fleet/fleet_summary.md)
+and [benchmarks/results/fleet/README.md](benchmarks/results/fleet/README.md).
+
+- **vggt-omega** — best accuracy across the board on the images-only
+  same-input multi-view protocol (every metric); the 256-text variant also
+  emits language-aligned embeddings (`.text_embedding.bin`).
+- **pi4** — second on images-only geometry (multi-view pointmaps 0.0302, depth
+  0.0230, ATE 0.0102, AUC@5 76.6) with metric 4D tracking (`--tracking`); the
+  smallest metric-scale GGUF (q8_0 0.89 GB).
+- **mapanything** — unified multimodal architecture: with all available
+  official priors (default arm, oracle prior) it leads AUC@5 98.3, ATE 0.0092,
+  rot 0.24° and metric scale 0.036; its images-only ablation is the weakest of
+  the top-4 (AUC@5 55.4, pointmaps 0.0560, ATE 0.0235) — checkpoint behaviour,
+  reproduced by official PyTorch, not a harness/ray-embedding bug. Pick it for
+  metric scale + rays/masks and multimodal conditioning; the fastest large
+  model on CUDA (q8_0 1.91x, images-only shape).
 - **dust3r** — pick for resource-constrained devices or maximum throughput
   (pair-wise S=2 only; the family's mildest quantization degradation).
-- **pi3x** — balanced alternative with a pinned paper protocol (multi-view
-  AUC@5 71.3, second only to omega and pi4).
+- **pi3x** — balanced alternative with a pinned paper protocol; with all
+  available official priors (default arm, oracle prior) it is the best dense
+  geometry (pointmaps 0.0117, depth 0.0062) and AUC@5 88.5 / ATE 0.0043. Its
+  images-only ablation is AUC@5 71.3, pointmaps 0.0354, depth 0.0290
+  ([benchmarks/results/fleet/README.md](benchmarks/results/fleet/README.md)).
 - **moge2** — the only MONOCULAR model (S=1): metric pointmap + depth +
   validity mask + intrinsics from a single image. It is NOT in the table
   above because that protocol is multi-view by construction; moge2 is
@@ -130,17 +169,23 @@ Fleet charts (all seven under one protocol; reading guide and rank tables in
 
 Filled = f16, ring = the shipped K tier, line = one model (a ring around the
 dot = both tiers equally fast, as for pi4). Accuracy panels are the TDX-style
-ETH3D multi-view protocol (2/4/8/16 views, 50 sets; dust3r is pair-wise S=2
-only and has no multi-view point); latency is the established S=2 steady-state
-convention. omega leads every accuracy panel and is the lowest absolute CUDA
-latency of the fleet (74 ms q8_0), dust3r second; pi4 trades CUDA
-latency (171 ms) for metric scale; pi3 is the
-largest speedup over its own baseline at 2.00x; omega is the only model slower
-than its own official baseline (0.82x on q6_K, 0.88x on q8_0). The per-view
-chart shows MapAnything's low images-only accuracy and its view-count curve;
-the 2-view slice matches the 130-set parity row, PyTorch reproduces the curve,
-and paired nested-prefix controls show most of the 2->16 drop is set
-difficulty (dense errors flat/improving; residual pose-only degradation) — see
+ETH3D multi-view default arm (2/4/8/16 views, 50 sets; mapanything/pi3x = all
+available official GT priors fed natively in C++; other models images-only;
+dust3r is pair-wise S=2 only and has no multi-view point). Latency is the
+established S=2 steady-state convention; the accuracy-vs-latency chart uses the
+measured C++ prior-mode latency where landed (mapanything/pi3x), else the
+images-only latency. On the images-only same-input ablations vggt-omega leads
+every accuracy panel and is the lowest absolute CUDA latency of the fleet
+(74 ms q8_0), dust3r second; pi4 trades CUDA latency (171 ms) for metric scale;
+pi3 is the largest speedup over its own baseline at 2.00x; omega is the only
+model slower than its own official baseline (0.82x on q6_K, 0.88x on q8_0). In
+the default all-priors arm (oracle priors, explicitly labelled) mapanything
+leads AUC@5/ATE/rot/metric-scale and pi3x leads pointmap/depth accuracy. The
+per-view chart shows solid = default arm and dotted = images-only ablation for
+mapanything/pi3x; the 2-view slice matches the 130-set parity row, official
+PyTorch all-priors reproduces the C++ default arm, and paired nested-prefix
+controls show most of the images-only 2->16 drop is set difficulty (dense
+errors flat/improving; residual pose-only degradation) — see
 [benchmarks/results/fleet/README.md](benchmarks/results/fleet/README.md). On
 CPU quantization does not speed anything up (q8_0 vs f16 -3.6%..+5.9%), it
 only shrinks the file.
@@ -180,6 +225,14 @@ default resolution, use cases and the official-protocol artifacts.
   --images a.jpg --images b.jpg --image-size 416 --out-prefix /tmp/out
 
 # --timing: JSON phase breakdown on stderr, mirrored to <prefix>.meta.json
+
+# Optional geometric priors (multimodal models: mapanything / pi3x):
+# --rays f | --intrinsics f | --depth f | --depth-z f |
+# --poses f | --pose-quats f --pose-trans f | --is-metric-scale 0|1
+# [--ignore-depth-scale] [--ignore-pose-scale]
+./build-cuda/bin/vggt-cli --model models/gguf/pi3x-f16.gguf \
+  --bin frames.bin --H 336 --W 518 --S 2 --out-prefix /tmp/out \
+  --intrinsics K.bin --depth z_depth.bin --poses c2w.bin --is-metric-scale 1
 ```
 
 Output files are dispatched by the GGUF architecture into **four contract
@@ -190,9 +243,14 @@ families** (file names identical within a family; see
   `.depth_conf.bin` (+ vggt-1b: `.points.bin`/`.points_conf.bin`; + omega
   text: `.text_embedding.bin`);
 - pi3 family: `.pose.bin` (row-major c2w 4x4 stack, translation at flat
-  3/7/11), `.pose_raw.bin`, `.local_points.bin`, `.conf.bin`, `.depth.bin`
-  (= local_points camera-z), `.points.bin` (+ mapanything:
-  `.mask.bin`, `.scale.bin`);
+  3/7/11), `.pose_raw.bin`, `.local_points.bin` (metric camera-frame point
+  map; for mapanything this is official `pts3d_cam = ray * depth_along_ray`),
+  `.conf.bin`, `.depth.bin` (= local_points camera-z / `depth_z`),
+  `.points.bin`; mapanything also writes `.mask.bin` (sigmoid probability),
+  `.scale.bin`; mapanything / pi3x also write the official multimodal outputs
+  `.ray_directions.bin`, `.depth_along_ray.bin`, `.depth_z.bin`
+  (mapanything additionally `.intrinsics.bin` recovered pixel K,
+  `.non_ambiguous_mask.bin` (>0.5 bool), `.non_ambiguous_mask_logits.bin`);
 - dust3r family: `.local_points.bin` (both views in view1's frame),
   `.conf.bin`, `.depth.bin`, `.points.bin`.
 - **monocular family** (moge2 / moge3): `.local_points.bin` (metric camera-frame
@@ -278,8 +336,8 @@ were best on no headline metric were retired: **mapanything q6_K** (f16 wins
 depth/ATE/pointmaps/scale, q8_0 wins AUC@5/rotation) and **vggt-1b q5_K**
 (best pointmaps/ATE, worst depth/AUC@5/rotation) — vggt-1b now stops at
 q8_0, like pi4 (q6_K / q5_K fail the gate 0/3 each); mapanything ships q5_K instead
-(added later the same day: a size tier at 0.90 GB = 68% of q8_0, best on no
-headline metric, depth within 1.7% of f16).
+(added on 2026-11-28 as a size tier, 0.90 GB pre-multimodal / 1.15 GB with the
+2026-12-21 multimodal encoder weights; best on no headline metric).
 
 q4_K was removed (2026-09-18): its 4.5-bit SNR doubles the pose error vs
 q5_K while saving only 13% size — not a valid Pareto point. Per-model
@@ -356,7 +414,12 @@ mapggml_result r;
 mapggml_run_images(ctx, views, n_views, &r);    // borrowed RGB8/RGBA8/... views
 // or the bit-exact parity path:
 // mapggml_run_frames(ctx, frames_f32, n, h, w, &r);
-// r.pose / r.depth / r.local_points / r.points / r.mask / r.scale —
+// multimodal priors (mapanything / pi3x; ABI v2):
+// mapggml_prior_inputs pr = {...};
+// mapggml_run_frames_priors(ctx, frames_f32, n, h, w, &pr, &r);
+// r.pose / r.depth / r.local_points / r.points / r.mask / r.scale /
+// r.ray_directions / r.depth_along_ray / r.depth_z / r.intrinsics /
+// r.non_ambiguous_mask / r.non_ambiguous_mask_logits —
 // family-specific fields are documented in capi.h; free with
 mapggml_result_free(&r);
 mapggml_ctx_free(ctx);

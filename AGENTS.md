@@ -152,7 +152,13 @@ src/cli.cpp             arch-agnostic: read inputs -> builder.build -> compute -
     local_points camera-z; the pi3 family has no dedicated depth head and
     the CLI writes it so downstream viz/npz work uniformly),
     `.points.bin`, `.pose_raw.bin` (pi3x/mapanything also write
-    `.scale.bin`; mapanything also `.mask.bin`);
+    `.scale.bin`; mapanything also `.mask.bin`; the multimodal models
+    additionally write the official geometric outputs `.ray_directions.bin`,
+    `.depth_along_ray.bin`, `.depth_z.bin`, and mapanything also
+    `.intrinsics.bin` (recovered pixel K), `.non_ambiguous_mask.bin` (>0.5),
+    `.non_ambiguous_mask_logits.bin` — mapanything `.local_points.bin` =
+    metric `pts3d_cam = ray * depth_along_ray`, `.depth.bin` = camera-z,
+    `.conf.bin` = 1+exp, `.scale.bin` = exp);
   - dust3r family: no pose (pair-wise; both pointmaps in view1's frame),
     `.local_points.bin`, `.conf.bin`, `.depth.bin`, `.points.bin`.
   A new model must fall into one of these families or explicitly extend
@@ -165,6 +171,26 @@ src/cli.cpp             arch-agnostic: read inputs -> builder.build -> compute -
 - Shared components (encoder/rope/decoder/attention_v/block_v) are reused
   through inheritance (Pi3XImpl : Pi3Impl). Changing a shared component
   requires re-running the gates of **all** models.
+- **Optional multimodal geometric priors (mapanything / pi3x, 2026-12-21)**:
+  the GGUF converters retain every official geometric-encoder tensor
+  (mapanything 896 tensors: `ray_dirs_encoder.*`, `depth_encoder.*`,
+  `cam_rot_encoder` / `cam_trans_encoder` / `depth_scale_encoder` /
+  `cam_trans_scale_encoder`, `fusion_norm_layer.*`; pi3x 2289: `ray_embed.*`,
+  `depth_encoder.*`, `depth_emb`, `pose_inject_blk.*`; metadata
+  `*.multimodal=1`). `RuntimeOptions::geom_priors` bits select the graph
+  branches (`kGeomPriorRays=1`, `kGeomPriorDepth=2`, `kGeomPriorPoses=4`;
+  0 = images-only graph, bit-identical to the previous path);
+  `GeometricInputs` + `VGGTRuntime::run(images, geom*, out)`. CLI flags
+  `--rays/--intrinsics/--depth/--depth-z/--poses/--pose-quats/--pose-trans/
+  --is-metric-scale/--ignore-depth-scale/--ignore-pose-scale` (same keys as
+  `key=value` tokens on `--bin-list` / `--serve`); C ABI v2
+  `mapggml_prior_inputs`, `mapggml_run_frames_priors`,
+  `mapggml_run_images_priors` + result extras (v1 calls stay images-only).
+  Default fleet arm feeds mapanything/pi3x ALL available official ETH3D GT
+  priors natively in C++ (oracle prior, explicitly labelled); the other five
+  models have no prior path and remain images-only; images-only arms for the
+  two capable models are kept as the ablation (`--prior auto|none|all|list`
+  in the bench scripts). Prior-mode latency is reported separately.
 
 ## 2. New-model onboarding (ten steps, each with acceptance)
 
@@ -195,6 +221,10 @@ importing `bench_official_eth3d` imports MapAnything whose `model.py` turns
 TF32 on globally — TF32's 10-bit mantissa in `se3_to_relative_pose_error`'s
 bmm moved a 2-view rot_err up to 1.3 deg and flipped one 20-point AUC bin;
 see `benchmarks/results/fleet/README.md`),
+`test_multimodal_parity.py --arch {mapanything,pi3x}` (two-sided prior
+parity gate: official PyTorch wrapper vs C++ CLI on identical ETH3D
+frames/prior files; thresholds f16 x1 / q8_0 x3 / q6_K x3 / q5_K x6; 18/18
+PASS 2026-12-21, log `benchmarks/results/fleet/multimodal_parity_2026-12-21.txt`),
 `diag_mapanything_multiview.py` (MapAnything root-cause controls: ray input
 config equivalence, GT rays, order/context/pairwise controls, 33 paired
 nested-prefix walks -> `benchmarks/results/fleet/mapanything_rootcause.json`),
@@ -221,8 +251,13 @@ source of truth).
   (token/pos_embed/norm weights in F16 break concat types or precision).
 - Quantization skip condition: `t.shape[1] % blck_size != 0` (heads with an
   odd row width stay float).
-- Fused-qkv splitting and multimodal-weight dropping (images-only) are
-  listed explicitly in the key map.
+- Fused-qkv splitting and multimodal-weight dropping are listed explicitly
+  in the key map. Geometric-encoder weights are **retained** for the
+  prior-capable models mapanything (`ray_dirs_encoder` / `depth_encoder` /
+  4 global encoders / `fusion_norm_layer`) and pi3x (`ray_embed` /
+  `depth_encoder` / `depth_emb` / `pose_inject_blk`); dropping applies only
+  to genuinely unused branches (training/track/aux heads with no C++
+  consumer).
 
 ## 4. High-frequency builder pitfalls (ordered by how often they bit)
 
@@ -1891,6 +1926,29 @@ source of truth).
     probe, and sanity-check the SHAPE of what it prints, not just that it
     printed something.** A shifted probe is worse than no probe.
 
+94. **Multimodal priors (mapanything / pi3x) have four field-proven traps**
+    (2026-12-21, RESULTS §43). (a) Pi3X `depths` is a **z-depth map**
+    (`dataset depthmap = depth_along_ray * ray_z`), NOT `depth_along_ray`
+    — passing depth_along_ray degraded pointmaps 0.0064 -> 0.077; C++,
+    torch wrappers and bench scripts all pass z-depth. (b) The official
+    DINOv2 depth backbone's residuals reach ~5e3; Vulkan's fp16 shader
+    profile (`device->fp16`) rounds them and diverges catastrophically
+    (prior gate final local_points med_rel ~0.95 / conf ~2.0), while
+    `GGML_VK_DISABLE_F16=1` (= the F32-accuracy profile) fixes it to ~6e-4
+    — the CLI auto-enables the F32 profile for pi3x depth priors, the C API
+    rejects `f32_accuracy=0` for that combination, and
+    `BackendOptions::vulkan_f32_accuracy` defaults true. (c) MapAnything
+    S=16 f16 all-priors DPT 3x3 conv im2col reached 12,237.8 MiB (pool
+    15,068.7 MiB -> OOM on 24 GB); `conv_2d_f32` now chunks a conv's batch
+    axis when one im2col exceeds 4 GiB (pool -> 7812.1 MiB, per-view outputs
+    bit-identical; `MAPGGML_NO_CONV_CHUNK` restores the old graph). (d) The
+    mapanything output contract follows the official pi3-family contract
+    (`.local_points.bin` = metric `pts3d_cam`, `.depth.bin` = camera-z; unit
+    rays live in `.ray_directions.bin`); parsers that still read
+    `.local_points.bin` as unit rays are stale, and a comparison must use
+    z-depth on BOTH sides (comparing a depth_along_ray tensor against a
+    z-depth reference once gave a bogus AbsRel 0.077 vs the true 0.0186).
+
 ## 5. Debugging methodology (proven localization chain)
 
 ```
@@ -1971,6 +2029,21 @@ all of the above ─────────────────────
 
 ## 8. Integrated models and current status (accuracy 2026-11-27 — mapanything latency 2026-11-28; **gate re-run 2026-12-15: 69/69 PASS on the shipped ggml 0.27.0 binaries** — 63/63 on 2026-12-08 with moge2, 69/69 on 2026-12-09 with moge3, thresholds recalibrated 2026-12-10 for moge2/moge3 after Vulkan NV_coopmat2 became default-off; per-row gate text keeps the dated calibration session; per-lever history of pi4 in its row)
 
+> **2026-12-21 multimodal update**: the rows below keep their dated
+> calibration sessions. The fleet default arm now feeds mapanything / pi3x
+> ALL available official ETH3D GT priors natively in C++ (oracle priors;
+> images-only ablation retained): mapanything AUC@5 98.3 / ATE 0.0092 /
+> pointmaps 0.0489 / depth 0.0433 / metric scale 0.0357; pi3x AUC@5 88.5 /
+> ATE 0.0043 / pointmaps 0.0117 / depth 0.0062 (official PyTorch matches
+> within 0.01-2.5% / 0.05-1.9%). Two-sided prior parity gate **18/18 PASS**
+> (`scripts/test_multimodal_parity.py`, log
+> `benchmarks/results/fleet/multimodal_parity_2026-12-21.txt`); the
+> multimodal GGUFs also pass the images-only gate matrix **9/9 PASS each**
+> (`benchmarks/results/{mapanything,pi3x}/gate_matrix_2026-12-21.txt`).
+> Current GGUF sizes: mapanything 2.64/1.58/1.15 GB (f16/q8_0/q5_K), pi3x
+> 2.78/1.53/1.20 GB (f16/q8_0/q6_K). Details: RESULTS §43, MODEL_CARDS
+> §1.2b, `benchmarks/results/fleet/README.md`.
+
 | Model | gate | official bench | paper protocol | recon/charts | speed vs official |
 |---|---|---|---|---|---|
 | vggt-omega | 9/9 (2026-11-28, f16/q8_0/q6_K x 3 backends on the teaser frames; q8_0 CPU depth 0.01707 FAIL -> 0.00544 after the CPU encoder dequant staging, thresholds untouched, pitfall #45; q6_K CPU depth 0.02623 < 0.035) + 256-text (cos 1.0); f32 GGUF retired 11-28 | ✅ 130 sets (2026-11-27: AUC@5 78.31 vs official 79.53; 13-set 512/416/256-text matrix re-run, `results/eval_eth3d_matrix.md`) | — (no paper protocol) | ✅ (2026-11-27) | CUDA q8_0 0.88x (strong official baseline; shared desktop load) |
@@ -1983,6 +2056,8 @@ all of the above ─────────────────────
 | moge2 | 6/6 (f16/q8_0 x 3 backends, 2026-12-11 after patch 0011 + the CPU conv-tail reshape; log `results/gate_matrix_moge_vk0011_final_2026-12-11.log`, 12/12 PASS, and `diff` against `gate_matrix_moge_vk0010c_final_2026-12-10.log` is **0 lines**, so both CPU levers are bit-exact at MODEL level. Re-run 2026-12-12 after the final rebuild of all three build dirs: `results/gate_matrix_moge_vk0011_final_2026-12-12.log`, 12/12 PASS, md5-identical to both previous logs. Re-run 2026-12-12 after **ggml patch 0013** (CPU conv_transpose k==s==2 as ONE tinyBLAS GEMM): `results/gate_matrix_moge_vk0013_final_2026-12-12.log`, **12/12 PASS**, no threshold touched; `diff` vs the vk0012 log is 13 lines = one nohup banner + three CPU cells moving in the LAST printed digit (moge2 q8_0 CPU intrinsics fx/fy 1.2058380 -> 1.2058381), **every med_rel unchanged**, CUDA/Vulkan cells byte-identical. Unlike 0010/0011, patch 0013 is **NOT bit-exact** (rounding level, pitfall #70-#72). The 2026-12-10c run is the same 12/12 with patch 0010 + the Vulkan F16-native staging with FP32 accumulate; an arm WITHOUT the FP32 accumulate FAILED 4 metrics on moge3 f16 Vulkan — pitfall #60). **Re-gated 2026-12-12 on the SHIPPED ggml 0.27.0 binaries: 12/12 PASS** (`results/ggml_upgrade_0270/gate_shipped_fleet_0270.log`, fleet 69/69), split per arch into `results/moge2/gate_matrix_moge2_2026-12-12_0270.txt`; `diff` vs 12-10c = two CPU intrinsics cells moving in the LAST printed digit (1.2025533 -> 1.2025535, 1.2058380 -> 1.2058381), every med_rel unchanged, CUDA/Vulkan cells byte-identical | ✅ 10 benchmarks / 7500 images, two-sided (RESULTS.md §12.2) | — (the official MoGe harness IS its protocol) | ✅ (2026-12-10) | CUDA f16 1.481x / Vulkan f16 1.225x (same-load interleaved, 12-10c) / CPU f16 **0.718x** (torch + cpp shipped + cpp pre-round in ONE session, matched warmup/repeats, 12-11 — **NOT updated after patch 0013**: the torch arm was NOT re-measured, so the two-sided CPU ratio has no patch-0013 value yet; the missing measurement is a matched-protocol torch-vs-cpp re-run on the 0013 binaries). cpp CPU latency after patch 0013 (12-12, min over 2 clock-gated rounds): f16 **2142.45** / q8_0 **2142.35** ms vs vk0011 2237.64 / 2213.81 = **1.0444x / 1.0334x**; same-binary A/B 1.0407x. Vulkan/CUDA is still **1.188x** on the vk0011 final binaries — NOT parity, NOT attributed; this round's GPU rows were NOT re-measured because an unnamed co-tenant pinned the SM clock to 405-480 of 3105 MHz, which the repo's own `clk*2 >= maxclk` predicate refuses (RESULTS.md §21.7). **SUPERSEDED 2026-12-12 by the shipped ggml 0.27.0 measurement**: CUDA f16 **1.5063x** / Vulkan f16 **1.2310x** / CUDA q8_0 **1.6094x** / Vulkan q8_0 **1.2645x** vs the official pytorch-cuda arm (torch fp32 **50.10 ms**) — ONE alternating session, arm order rotated every round, min-of-30 per arm per round then min over 3 rounds, SM clock 2730/3105 MHz sampled after every arm, spread ≤ 2.28% (`results/moge_gpu_ab_shipped_2q_2026-12-12/`); an independent f16-only replicate session gives 1.4850x / 1.2183x (torch 49.51 ms), i.e. the two sessions agree within 1.5%. CPU f16 **0.726x** on the same 0.27.0 binaries (matched one-session 3-arm, torch 1551.05 vs cpp 2136.84 ms, `results/ggml_upgrade_0270/cpu_matched3_0270_2026-12-12.txt`); a SECOND same-session CPU run the same day (warmup 5 / repeats 30, 2 rounds, `results/moge_cpu_ab_shipped_2026-12-12/`) gives **0.7587x** f16 / 0.7616x q8_0 (torch 1570.33 vs cpp 2069.79 / 2061.82 ms) — same verdict, ~4% apart, which is the CPU floor moving with the box's thermal state. The clock-gated GPU session this row was waiting for HAS happened, and §19.6's per-node GPU attribution was MEASURED 2026-12-12 (same LD_PRELOAD method on BOTH backends, one clock-gated session, `results/gpu_node_attrib_2026-12-12/`): production CUDA 33.14 / Vulkan 40.57 ms = **1.2243x**, per-node profiled 35.20 / 65.00 ms with measured method inflation 1.0622x / 1.6021x (pitfall #75) — family table in RESULTS.md §22.11. The **production** gap's family composition stays **未归因**: the method inflates the two backends asymmetrically, so the profiled gap (+29.80 ms) is 4.0x the production gap (+7.43 ms), and closing it needs GPU-side timestamps (CUDA events / Vulkan query pool) = a ggml patch. CPU per-node families re-anchored post-0.27.0 on moge3 (§22.12): logger total 2659.54 -> **2350.22 ms**, of which patch 0013 is **116.34 ms** (same-session control arm); 2026-12-15 fleet re-gate 69/69 PASS (`results/moge2/gate_matrix_moge2_2026-12-15.txt`; CUDA/Vulkan byte-identical to 12-12, CPU last digits only); CPU f16/q8_0 2026-12-15 matched session **1.31x / 1.30x** vs official torch (1212.0 / 1217.9 vs 1583.7 ms, RESULTS §41.3) — supersedes the 0.7x rows above |
 | moge3 | 6/6 (same matrix and same logs as moge2, 2026-12-11, the 2026-12-12 re-run after the final rebuild, and the 2026-12-12 re-run after **ggml patch 0013** — 12/12 PASS, three CPU cells moved in the last printed digit, every med_rel unchanged, CUDA/Vulkan byte-identical; the Stage-A refine_steps=0 tier is the shipped one and the builder now REFUSES a refiner-capable GGUF instead of silently running the un-refined graph, RESULTS.md §17). **Re-gated 2026-12-12 on the SHIPPED ggml 0.27.0 binaries: 6/6 PASS** (`results/moge3/gate_matrix_moge3_2026-12-12_0270.txt`, cut from `results/ggml_upgrade_0270/gate_shipped_fleet_0270.log`, fleet 69/69) | ✅ 8 benchmarks / 5462 images, two-sided (RESULTS.md §14.1) | — | ✅ (2026-12-10) | CUDA f16 1.353x / Vulkan f16 1.139x (same-load interleaved, 12-10c) / CPU f16 **0.685x** (same one-session 3-arm protocol as moge2, 12-11 — **NOT updated after patch 0013**, torch arm not re-measured). cpp CPU latency after patch 0013 (12-12): f16 **2380.94** / q8_0 **2382.27** ms vs vk0011 2472.42 / 2489.10 = **1.0384x / 1.0448x**; same-binary A/B 1.0476x. Vulkan/CUDA is still **1.189x** on the vk0011 final binaries — NOT parity, NOT attributed (pitfall #66); the round's GPU rows were NOT installed (SM clock 405-480 of 3105 MHz, RESULTS.md §21.7). **SUPERSEDED 2026-12-12 by the shipped ggml 0.27.0 measurement**: CUDA f16 **1.3901x** / Vulkan f16 **1.1570x** / CUDA q8_0 **1.4765x** / Vulkan q8_0 **1.1847x** vs the official pytorch-cuda arm (torch fp32 **53.95 ms**), the same session as moge2; f16-only replicate 1.3690x / 1.1399x (torch 53.13 ms). CPU f16 **0.705x** on the same 0.27.0 binaries (torch 1676.36 vs cpp 2377.82 ms); the second same-session run gives **0.7418x** f16 / 0.7404x q8_0 (torch 1695.88 vs cpp 2286.16 / 2290.36 ms, `results/moge_cpu_ab_shipped_2026-12-12/`). Vulkan/CUDA gap now **1.2015x** = 46.63 vs 38.81 ms in the §22.9 session; the §19.6 per-node GPU attribution was MEASURED 2026-12-12 (same method on both backends, one clock-gated session, `results/gpu_node_attrib_2026-12-12/`): production CUDA 38.74 / Vulkan 46.40 ms = **1.1977x**, per-node profiled 40.34 / 72.23 ms, method inflation **1.0413x / 1.5566x**, per-submitted-node overhead 1.52 / 24.55 us — RESULTS.md §22.11. The PRODUCTION gap's family composition is **未归因** (pitfall #75; needs GPU-side timestamps = a ggml patch). The post-0.27.0 CPU per-node re-anchor (§22.12) is this model's: logger total 2659.54 -> 2350.22 ms, CONV_TRANSPOSE_2D 170.50 -> 49.57 ms (patch 0013 = 103.85 ms of it, same-session arm), new two-sided gaps conv +322.08 / linears +168.37 / ADD +105.56 / UNARY +77.78 ms; 2026-12-15 fleet re-gate 69/69 PASS (`results/moge3/gate_matrix_moge3_2026-12-15.txt`; CUDA/Vulkan byte-identical to 12-12, CPU last digits only); CPU f16/q8_0 2026-12-15 matched session **1.28x / 1.28x** vs official torch (1365.7 / 1369.6 vs 1748.1 ms, RESULTS §41.3) — supersedes the 0.7x rows above |
 
-Model selection: vggt-omega is the default (best accuracy); mapanything
-for metric scale/poses; dust3r for resource-constrained devices or
+Model selection: vggt-omega is the images-only accuracy default; in the
+2026-12-21 all-priors default arm pi3x leads dense geometry (pointmaps
+0.0117 / depth 0.0062) and mapanything leads AUC@5 98.3 / ATE 0.0092 /
+metric scale 0.0357; dust3r for resource-constrained devices or
 throughput. See the guide at the top of `run_mapggml.sh`.

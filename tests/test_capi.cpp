@@ -290,6 +290,84 @@ int main(int argc, char** argv) {
         mapggml_result_free(&rb);
     }
 
+    // ---- optional geometric priors (mapanything / pi3x) ----
+    {
+        std::vector<float> p_rays((size_t)S * H * W * 3, 0.0f);
+        std::vector<float> p_depth((size_t)S * H * W, 2.0f);
+        std::vector<float> p_quats((size_t)S * 4, 0.0f);
+        std::vector<float> p_trans((size_t)S * 3, 0.0f);
+        std::vector<float> p_intr((size_t)S * 9, 0.0f);
+        std::vector<float> p_poses((size_t)S * 16, 0.0f);
+        std::vector<uint8_t> flags((size_t)S, 1);
+        for (int s = 0; s < S; s++) {
+            for (int i = 0; i < H * W; i++) {
+                p_rays[((size_t)s * H * W + i) * 3 + 2] = 1.0f;
+            }
+            p_quats[s * 4 + 3] = 1.0f;
+            float* K = &p_intr[(size_t)s * 9];
+            K[0] = (float)W;
+            K[4] = (float)H;
+            K[2] = 0.5f * W;
+            K[5] = 0.5f * H;
+            K[8] = 1.0f;
+            float* P = &p_poses[(size_t)s * 16];
+            P[0] = P[5] = P[10] = P[15] = 1.0f;
+        }
+        mapggml_prior_inputs pi;
+        std::memset(&pi, 0, sizeof(pi));
+        pi.rays = p_rays.data();
+        pi.depth = p_depth.data();
+        pi.pose_quats = p_quats.data();
+        pi.pose_trans = p_trans.data();
+        pi.intrinsics = p_intr.data();
+        pi.poses = p_poses.data();
+        pi.is_metric_scale = flags.data();
+
+        const bool prior_arch = arch == "mapanything" || arch == "pi3x";
+        mapggml_result rp;
+        std::memset(&rp, 0, sizeof(rp));
+        int rcp = mapggml_run_frames_priors(ctx, frames.data(), S, H, W,
+                                            &pi, &rp);
+        if (prior_arch) {
+            check(rcp == 0, "run_frames_priors",
+                  rcp != 0 ? mapggml_last_error() : "");
+            if (rcp == 0) {
+                const bool has_modal =
+                    rp.ray_directions && rp.depth_along_ray && rp.depth_z;
+                check(has_modal, "prior outputs present");
+                bool finite = true;
+                if (has_modal) {
+                    const size_t n = (size_t)S * H * W;
+                    for (size_t i = 0; i < n; i++) {
+                        if (!std::isfinite(rp.depth_along_ray[i]) ||
+                            !std::isfinite(rp.depth_z[i]))
+                            finite = false;
+                    }
+                    for (size_t i = 0; i < n * 3; i++)
+                        if (!std::isfinite(rp.ray_directions[i]))
+                            finite = false;
+                }
+                check(finite, "prior outputs finite");
+                if (arch == "mapanything")
+                    check(rp.non_ambiguous_mask &&
+                              rp.non_ambiguous_mask_logits &&
+                              rp.intrinsics,
+                          "mapanything prior output extras present");
+            }
+            // images-only call after a prior-mode runtime must stay healthy
+            mapggml_result ri;
+            std::memset(&ri, 0, sizeof(ri));
+            int rci = mapggml_run_frames(ctx, frames.data(), S, H, W, &ri);
+            check(rci == 0, "images-only after prior run",
+                  rci != 0 ? mapggml_last_error() : "");
+            mapggml_result_free(&ri);
+        } else {
+            check(rcp != 0, "priors rejected on non-multimodal arch",
+                  arch);
+        }
+        mapggml_result_free(&rp);
+    }
+
     mapggml_result_free(&r1);
     mapggml_result_free(&r2);
     mapggml_result_free(&r3);

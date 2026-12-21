@@ -10,6 +10,11 @@
 > `ggml_upgrade_0270/gate_shipped_fleet_0270.log`). moge2/moge3 thresholds
 > were recalibrated 2026-12-10 after Vulkan NV_coopmat2 became off-by-default
 > (RESULTS §14.8); see `models/MODEL_CARDS.md` §3.10-3.11 and §4.
+> **2026-12-21**: the multimodal mapanything / pi3x GGUFs were re-gated on
+> the images-only path — **9/9 PASS each** — in
+> `benchmarks/results/{mapanything,pi3x}/gate_matrix_2026-12-21.txt`, and the
+> new multimodal prior branches are gated by
+> `scripts/test_multimodal_parity.py` (**18/18 PASS**, see RESULTS §43).
 
 Fixed torch-f32 references, 518x518 S=2 (frames518.bin):
 pi3 <- spy_torch_pi3.py, mapanything <- spy_torch_mapanything.py,

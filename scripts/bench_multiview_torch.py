@@ -15,9 +15,19 @@ benchmarks/results/fleet/README.md). Root-cause controls (GT rays, paired
 nested-prefix walks, order/context/pairs) live in
 diag_mapanything_multiview.py.
 
+`--prior auto` (default) evaluates the two fleet models that officially
+accept multimodal geometric conditions with ALL available official ETH3D GT
+priors: mapanything -> rays + depth_along_ray + camera pose quats/trans +
+metric scale (official forward keys); pi3x -> pixel intrinsics + z-depth +
+camera poses.  Other fleet architectures have no prior input path and remain
+images-only.  `--prior none` is the images-only control; `all` or a comma
+list (intrinsics/rays/depth/poses) runs a modality ablation.
+
 Usage:
   python3 scripts/bench_multiview_torch.py --arch mapanything \
-      --out benchmarks/results/fleet/multiview_torch_mapanything.json
+      --out benchmarks/results/fleet/multiview_torch_mapanything_all.json
+  python3 scripts/bench_multiview_torch.py --arch pi3x --prior all \
+      --out benchmarks/results/fleet/multiview_torch_pi3x_all.json
 """
 
 from __future__ import annotations
@@ -102,6 +112,37 @@ def scene_frame_counts(data_root: Path) -> dict[str, int]:
             meta = json.loads(meta_p.read_text())
             out[p.name] = len(meta["frames"])
     return out
+
+
+def resolve_prior_modes(arch: str, spec: str) -> set[str]:
+    """Mirror bench_multiview_fleet.resolve_prior_modes (auto = all
+    available official priors for mapanything/pi3x, images-only for the
+    five architectures with no prior input path)."""
+    if spec in (None, "", "auto"):
+        spec = "all" if arch in ("mapanything", "pi3x") else "none"
+    if spec == "none":
+        return set()
+    if arch not in ("mapanything", "pi3x"):
+        raise SystemExit(
+            f"--prior {spec} is only supported for mapanything and pi3x "
+            "(the other fleet architectures have no geometric-input path)")
+    if spec == "all":
+        return ({"rays", "depth", "poses"} if arch == "mapanything"
+                else {"intrinsics", "depth", "poses"})
+    modes = {x.strip() for x in spec.split(",") if x.strip()}
+    allowed = {"intrinsics", "rays", "depth", "poses"}
+    bad = modes - allowed
+    if bad:
+        raise SystemExit(f"unknown --prior modality(s): {sorted(bad)}")
+    if "intrinsics" in modes and "rays" in modes:
+        raise SystemExit("--prior: intrinsics and rays are mutually exclusive")
+    if arch == "pi3x" and "poses" in modes and not (
+        "intrinsics" in modes or "rays" in modes
+    ):
+        raise SystemExit(
+            "--prior: pi3x poses require rays or intrinsics (official "
+            "forward asserts rays is not None with poses)")
+    return modes
 
 
 def make_wrapper(args):
@@ -207,6 +248,11 @@ def main() -> None:
     )
     ap.add_argument("--views", default="2,4,8,16")
     ap.add_argument("--max-sets", type=int, default=0)
+    ap.add_argument(
+        "--prior", default="auto",
+        help="geometric prior mode: auto (mapanything/pi3x=all available "
+             "priors, other models=none), none, all, or comma list of "
+             "intrinsics/rays/depth/poses (mapanything/pi3x only)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--ckpt", default=str(CPP / "models/pytorch/vggt-omega/"
                                           "vggt_omega_1b_512.pt"))
@@ -221,6 +267,14 @@ def main() -> None:
     args = ap.parse_args()
     if args.resolution is None:
         args.resolution = DEFAULT_RES[args.arch]
+    prior_modes = resolve_prior_modes(args.arch, args.prior)
+    prior_note = None
+    if prior_modes:
+        prior_note = (
+            ("official MapAnything forward geometric priors -> "
+             if args.arch == "mapanything"
+             else "official Pi3X multimodal forward conditions -> ")
+            + ", ".join(sorted(prior_modes)))
 
     torch.manual_seed(777)
     np.random.seed(777)
@@ -266,7 +320,10 @@ def main() -> None:
                     if k not in IGNORE:
                         view[k] = view[k].cuda(non_blocking=True)
             with torch.no_grad():
-                preds = wrapper(batch)
+                if args.arch in ("mapanything", "pi3x"):
+                    preds = wrapper(batch, prior_modes=prior_modes)
+                else:
+                    preds = wrapper(batch)
             row = {"set": it, "scene": str(batch[0]["instance"][0])}
             row.update(metric_row(batch, preds, nv))
             rows.append(row)
@@ -294,6 +351,7 @@ def main() -> None:
     result = {
         "arch": args.arch,
         "arm": "torch",
+        "prior": sorted(prior_modes),
         "resolution": args.resolution,
         "views": views,
         "final": final,
@@ -301,6 +359,8 @@ def main() -> None:
         "kstop": None,
         "elapsed_s": time.time() - t_start,
     }
+    if prior_note is not None:
+        result["prior_note"] = prior_note
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=1) + "\n")

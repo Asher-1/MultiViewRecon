@@ -1,0 +1,84 @@
+== mapanything f16 build-cpu ==
+  pose_raw         max 0.00099  med_rel 0.00010  (gate med < 0.01)
+  rays             max 0.00001  med_rel 0.00000  (gate med < 0.01)
+  depth_along_ray  max 0.05929  med_rel 0.00030  (gate med < 0.01)
+  pts3d_cam        max 0.05568  med_rel 0.00029  (gate med < 0.015)
+  depth_z          max 0.05568  med_rel 0.00030  (gate med < 0.015)
+  conf             max 0.00009  med_rel 0.00000  (gate med < 0.01)
+  pts3d            max 0.05574  med_rel 0.00029  (gate med < 0.02)
+  GATE: PASS  [mapanything f16]
+== mapanything f16 build-cuda ==
+  pose_raw         max 0.01171  med_rel 0.00100  (gate med < 0.01)
+  rays             max 0.00006  med_rel 0.00001  (gate med < 0.01)
+  depth_along_ray  max 0.29058  med_rel 0.00070  (gate med < 0.01)
+  pts3d_cam        max 0.28569  med_rel 0.00067  (gate med < 0.015)
+  depth_z          max 0.28569  med_rel 0.00070  (gate med < 0.015)
+  conf             max 0.00015  med_rel 0.00001  (gate med < 0.01)
+  pts3d            max 0.28498  med_rel 0.00072  (gate med < 0.02)
+  GATE: PASS  [mapanything f16]
+== mapanything f16 build-vulkan ==
+  pose_raw         max 0.00115  med_rel 0.00010  (gate med < 0.01)
+  rays             max 0.00009  med_rel 0.00001  (gate med < 0.01)
+  depth_along_ray  max 0.25000  med_rel 0.00085  (gate med < 0.01)
+  pts3d_cam        max 0.24122  med_rel 0.00083  (gate med < 0.015)
+  depth_z          max 0.24122  med_rel 0.00085  (gate med < 0.015)
+  conf             max 0.00024  med_rel 0.00001  (gate med < 0.01)
+  pts3d            max 0.24010  med_rel 0.00085  (gate med < 0.02)
+  GATE: PASS  [mapanything f16]
+== mapanything q8_0 build-cpu ==
+  pose_raw         max 0.02137  med_rel 0.00159  (gate med < 0.03)
+  rays             max 0.00172  med_rel 0.00064  (gate med < 0.03)
+  depth_along_ray  max 1.87293  med_rel 0.00778  (gate med < 0.03)
+  pts3d_cam        max 1.80856  med_rel 0.00422  (gate med < 0.045)
+  depth_z          max 1.80856  med_rel 0.00814  (gate med < 0.045)
+  conf             max 0.00253  med_rel 0.00010  (gate med < 0.03)
+  pts3d            max 1.80748  med_rel 0.00444  (gate med < 0.06)
+  GATE: PASS  [mapanything q8_0]
+== mapanything q8_0 build-cuda ==
+  pose_raw         max 0.00297  med_rel 0.00036  (gate med < 0.03)
+  rays             max 0.00180  med_rel 0.00064  (gate med < 0.03)
+  depth_along_ray  max 2.24440  med_rel 0.00638  (gate med < 0.03)
+  pts3d_cam        max 2.13932  med_rel 0.00290  (gate med < 0.045)
+  depth_z          max 2.13932  med_rel 0.00672  (gate med < 0.045)
+  conf             max 0.00258  med_rel 0.00009  (gate med < 0.03)
+  pts3d            max 2.13958  med_rel 0.00309  (gate med < 0.06)
+  GATE: PASS  [mapanything q8_0]
+== mapanything q8_0 build-vulkan ==
+  pose_raw         max 0.01404  med_rel 0.00170  (gate med < 0.03)
+  rays             max 0.00174  med_rel 0.00059  (gate med < 0.03)
+  depth_along_ray  max 1.45495  med_rel 0.00067  (gate med < 0.03)
+  pts3d_cam        max 1.40641  med_rel 0.00399  (gate med < 0.045)
+  depth_z          max 1.40641  med_rel 0.00053  (gate med < 0.045)
+  conf             max 0.00479  med_rel 0.00019  (gate med < 0.03)
+  pts3d            max 1.40485  med_rel 0.00398  (gate med < 0.06)
+  GATE: PASS  [mapanything q8_0]
+== mapanything q5_K build-cpu ==
+  pose_raw         max 0.07767  med_rel 0.00621  (gate med < 0.06)
+  rays             max 0.00283  med_rel 0.00078  (gate med < 0.06)
+  depth_along_ray  max 3.91121  med_rel 0.04690  (gate med < 0.06)
+  pts3d_cam        max 3.75720  med_rel 0.04260  (gate med < 0.09)
+  depth_z          max 3.75720  med_rel 0.04735  (gate med < 0.09)
+  conf             max 0.01339  med_rel 0.00026  (gate med < 0.06)
+  pts3d            max 3.75372  med_rel 0.04300  (gate med < 0.12)
+  GATE: PASS  [mapanything q5_K]
+== mapanything q5_K build-cuda ==
+  pose_raw         max 0.02701  med_rel 0.00354  (gate med < 0.06)
+  rays             max 0.00127  med_rel 0.00013  (gate med < 0.06)
+  depth_along_ray  max 2.41109  med_rel 0.02607  (gate med < 0.06)
+  pts3d_cam        max 2.29323  med_rel 0.02598  (gate med < 0.09)
+  depth_z          max 2.29323  med_rel 0.02612  (gate med < 0.09)
+  conf             max 0.01162  med_rel 0.00012  (gate med < 0.06)
+  pts3d            max 2.29277  med_rel 0.02571  (gate med < 0.12)
+  GATE: PASS  [mapanything q5_K]
+== mapanything q5_K build-vulkan ==
+  pose_raw         max 0.01688  med_rel 0.00164  (gate med < 0.06)
+  rays             max 0.00227  med_rel 0.00059  (gate med < 0.06)
+  depth_along_ray  max 3.85785  med_rel 0.04202  (gate med < 0.06)
+  pts3d_cam        max 3.69838  med_rel 0.03936  (gate med < 0.09)
+  depth_z          max 3.69838  med_rel 0.04244  (gate med < 0.09)
+  conf             max 0.01173  med_rel 0.00021  (gate med < 0.06)
+  pts3d            max 3.69732  med_rel 0.03936  (gate med < 0.12)
+  GATE: PASS  [mapanything q5_K]
+==================================
+MATRIX: 9/9 PASS, 0 FAIL
+MA_DONE

@@ -229,6 +229,173 @@ void build_dpt_uv_embed(int Hp, int Wp, int oc, std::vector<float>& out) {
     }
 }
 
+// ---------------------------------------------------------------------
+// Host-side geometry math for the optional multimodal inputs (mapanything
+// / pi3x). Quaternions are xyzw (scalar last), matching the official models.
+// ---------------------------------------------------------------------
+static void quat_inverse(const float q[4], float out[4]) {
+    const float n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    out[0] = -q[0] / n2;
+    out[1] = -q[1] / n2;
+    out[2] = -q[2] / n2;
+    out[3] = q[3] / n2;
+}
+
+static void quat_multiply(const float a[4], const float b[4], float o[4]) {
+    const float x1 = a[0], y1 = a[1], z1 = a[2], w1 = a[3];
+    const float x2 = b[0], y2 = b[1], z2 = b[2], w2 = b[3];
+    o[0] = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2;
+    o[1] = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2;
+    o[2] = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2;
+    o[3] = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2;
+}
+
+static void quat_to_rotmat(const float q_in[4], float R[9]) {
+    // official quaternion_to_rotation_matrix normalizes first (dim=1)
+    const float n = std::sqrt(q_in[0] * q_in[0] + q_in[1] * q_in[1] +
+                              q_in[2] * q_in[2] + q_in[3] * q_in[3]);
+    const float x = q_in[0] / n, y = q_in[1] / n, z = q_in[2] / n,
+                w = q_in[3] / n;
+    const float xx = x * x, yy = y * y, zz = z * z;
+    const float xy = x * y, xz = x * z, yz = y * z;
+    const float wx = w * x, wy = w * y, wz = w * z;
+    R[0] = 1 - 2 * (yy + zz);
+    R[1] = 2 * (xy - wz);
+    R[2] = 2 * (xz + wy);
+    R[3] = 2 * (xy + wz);
+    R[4] = 1 - 2 * (xx + zz);
+    R[5] = 2 * (yz - wx);
+    R[6] = 2 * (xz - wy);
+    R[7] = 2 * (yz + wx);
+    R[8] = 1 - 2 * (xx + yy);
+}
+
+static void rotmat_to_quat(const float m[9], float out[4]) {
+    // mapanything.utils.geometry.rotation_matrix_to_quaternion
+    const float m00 = m[0], m01 = m[1], m02 = m[2];
+    const float m10 = m[3], m11 = m[4], m12 = m[5];
+    const float m20 = m[6], m21 = m[7], m22 = m[8];
+    const float raw[4] = {1.0f + m00 + m11 + m22, 1.0f + m00 - m11 - m22,
+                          1.0f - m00 + m11 - m22, 1.0f - m00 - m11 + m22};
+    float q_abs[4];
+    for (int i = 0; i < 4; i++) q_abs[i] = raw[i] > 0 ? std::sqrt(raw[i]) : 0.0f;
+    float cand[4][4];
+    const float q0 = q_abs[0] * q_abs[0], q1 = q_abs[1] * q_abs[1];
+    const float q2 = q_abs[2] * q_abs[2], q3 = q_abs[3] * q_abs[3];
+    cand[0][0] = q0; cand[0][1] = m21 - m12; cand[0][2] = m02 - m20; cand[0][3] = m10 - m01;
+    cand[1][0] = m21 - m12; cand[1][1] = q1; cand[1][2] = m10 + m01; cand[1][3] = m02 + m20;
+    cand[2][0] = m02 - m20; cand[2][1] = m10 + m01; cand[2][2] = q2; cand[2][3] = m12 + m21;
+    cand[3][0] = m10 - m01; cand[3][1] = m20 + m02; cand[3][2] = m21 + m12; cand[3][3] = q3;
+    int best = 0;
+    for (int i = 1; i < 4; i++) if (q_abs[i] > q_abs[best]) best = i;
+    const float den = 2.0f * std::max(q_abs[best], 0.1f);
+    float rijk[4];
+    for (int j = 0; j < 4; j++) rijk[j] = cand[best][j] / den;
+    // [r i j k] -> [x y z w]
+    out[0] = rijk[1]; out[1] = rijk[2]; out[2] = rijk[3]; out[3] = rijk[0];
+    if (out[3] < 0.0f) {
+        out[0] = -out[0]; out[1] = -out[1]; out[2] = -out[2]; out[3] = -out[3];
+    }
+}
+
+static void se3_inverse(const float T[16], float inv[16]) {
+    const float r00 = T[0], r01 = T[1], r02 = T[2], tx = T[3];
+    const float r10 = T[4], r11 = T[5], r12 = T[6], ty = T[7];
+    const float r20 = T[8], r21 = T[9], r22 = T[10], tz = T[11];
+    inv[0] = r00; inv[1] = r10; inv[2] = r20;
+    inv[3] = -(r00 * tx + r10 * ty + r20 * tz);
+    inv[4] = r01; inv[5] = r11; inv[6] = r21;
+    inv[7] = -(r01 * tx + r11 * ty + r21 * tz);
+    inv[8] = r02; inv[9] = r12; inv[10] = r22;
+    inv[11] = -(r02 * tx + r12 * ty + r22 * tz);
+    inv[12] = 0; inv[13] = 0; inv[14] = 0; inv[15] = 1;
+}
+
+static void mat4_mul(const float A[16], const float B[16], float C[16]) {
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) {
+            float s = 0;
+            for (int k = 0; k < 4; k++) s += A[i * 4 + k] * B[k * 4 + j];
+            C[i * 4 + j] = s;
+        }
+}
+
+// official mapanything infer() preprocessing: unit rays from pixel K
+// (integer pixel grid, normalize_to_unit_sphere=True)
+static void rays_from_intrinsics_unit(const float K[9], int H, int W,
+                                      float* out) {
+    const float fx = K[0], fy = K[4], cx = K[2], cy = K[5];
+    for (int h = 0; h < H; h++)
+        for (int w = 0; w < W; w++) {
+            const float xx = (w - cx) / fx;
+            const float yy = (h - cy) / fy;
+            const float n = std::sqrt(xx * xx + yy * yy + 1.0f);
+            float* o = out + ((size_t)h * W + w) * 3;
+            o[0] = xx / n; o[1] = yy / n; o[2] = 1.0f / n;
+        }
+}
+
+// official mapanything infer() derived field: recover pinhole intrinsics
+// from unit ray directions (regression branch for <=1MP, key-point solve
+// otherwise); rays layout {S,H,W,3}, out {S,3,3} row-major.
+static void recover_pinhole_intrinsics(const std::vector<float>& rays, int S,
+                                       int H, int W, std::vector<float>& out) {
+    out.assign((size_t)S * 9, 0.0f);
+    const bool high_res = (size_t)H * W > 1000000;
+    for (int s = 0; s < S; s++) {
+        const float* r = rays.data() + (size_t)s * H * W * 3;
+        float fx, fy, cx, cy;
+        if (high_res) {
+            const int ch = H / 2, cw = W / 2;
+            const int qw = W / 4, tq = 3 * W / 4;
+            const int qh = H / 4, tqh = 3 * H / 4;
+            auto ray = [&](int h, int w) {
+                return r + ((size_t)h * W + w) * 3;
+            };
+            auto normz = [&](const float* v, float o[3]) {
+                const float iz = v[2];
+                o[0] = v[0] / iz; o[1] = v[1] / iz;
+            };
+            float c[3], l[3], rr[3], t[3], b[3];
+            normz(ray(ch, cw), c); normz(ray(ch, qw), l);
+            normz(ray(ch, tq), rr); normz(ray(qh, cw), t);
+            normz(ray(tqh, cw), b);
+            fx = 0.5f * ((qw - cw) / (l[0] - c[0]) +
+                         (tq - cw) / (rr[0] - c[0]));
+            cx = cw - fx * c[0];
+            fy = 0.5f * ((qh - ch) / (t[1] - c[1]) +
+                         (tqh - ch) / (b[1] - c[1]));
+            cy = ch - fy * c[1];
+        } else {
+            const int step_h = std::max(1, H / 50);
+            const int step_w = std::max(1, W / 50);
+            double n = 0, srx = 0, srx2 = 0, sx = 0, srx_x = 0;
+            double n_y = 0, sry = 0, sry2 = 0, sy = 0, sry_y = 0;
+            for (int h = 0; h < H; h += step_h)
+                for (int w = 0; w < W; w += step_w) {
+                    const float* v = r + ((size_t)h * W + w) * 3;
+                    const double rx = v[0] / v[2];
+                    const double ry = v[1] / v[2];
+                    n += 1; srx += rx; srx2 += rx * rx; sx += w; srx_x += rx * w;
+                    n_y += 1; sry += ry; sry2 += ry * ry; sy += h; sry_y += ry * h;
+                }
+            auto solve2 = [](double a00, double a01, double a10, double a11,
+                             double b0, double b1, double& x0, double& x1) {
+                const double det = a00 * a11 - a01 * a10;
+                x0 = (b0 * a11 - a01 * b1) / det;
+                x1 = (a00 * b1 - b0 * a10) / det;
+            };
+            double cx_d = 0, fx_d = 0, cy_d = 0, fy_d = 0;
+            solve2(n, srx, srx, srx2, sx, srx_x, cx_d, fx_d);
+            solve2(n_y, sry, sry, sry2, sy, sry_y, cy_d, fy_d);
+            cx = (float)cx_d; fx = (float)fx_d;
+            cy = (float)cy_d; fy = (float)fy_d;
+        }
+        float* m = &out[(size_t)s * 9];
+        m[0] = fx; m[4] = fy; m[2] = cx; m[5] = cy; m[8] = 1.0f;
+    }
+}
+
 }  // namespace
 
 // The vggt-omega builder: one implementation of the IGraphBuilder registry
@@ -596,10 +763,10 @@ struct VGGTRuntime::Impl : IGraphBuilder {
     // querysplat decoder's conv_2d_f32: the cached-layer token noise is
     // amplified ~200x by near-cancellations in the downstream layer fusion
     // (measured 2026-10-17: tokens median|d| 4.7e-3 -> 1e-5 vs torch).
-    ggml_tensor* conv_2d_f32(ggml_context* ctx, ggml_tensor* w_,
-                             ggml_tensor* in, int s0, int s1, int p0,
-                             int p1, int d0 = 1, int d1 = 1,
-                             bool tail_reshape = false) const {
+    ggml_tensor* conv_2d_f32_noc(ggml_context* ctx, ggml_tensor* w_,
+                                 ggml_tensor* in, int s0, int s1, int p0,
+                                 int p1, int d0 = 1, int d1 = 1,
+                                 bool tail_reshape = false) const {
         ggml_tensor* w32 = w_;
         if (w_->type == GGML_TYPE_F16 && be.name == "CPU") {
             w32 = ggml_cast(ctx, w_, GGML_TYPE_F32);
@@ -626,6 +793,52 @@ struct VGGTRuntime::Impl : IGraphBuilder {
                                    w32->ne[3], 1);
         }
         return ggml_cont(ctx, ggml_permute(ctx, r, 0, 1, 3, 2));
+    }
+
+    // Memory guard for large-batch full-resolution convs: at S=16 the DPT
+    // regressor's 3x3 convs materialize a 12 GiB im2col tensor on a 24 GiB
+    // card (MapAnything f16 S=16 OOMed after the multimodal weights were
+    // added). Splitting such convs along the batch axis into equal chunks
+    // keeps each im2col <= ~3 GiB while computing the identical per-view
+    // convolution results (each sample is independent in a 2D conv). Small
+    // batches (all S=2 gates) never hit the threshold, so their graphs and
+    // numerics are unchanged.
+    ggml_tensor* conv_2d_f32(ggml_context* ctx, ggml_tensor* w_,
+                             ggml_tensor* in, int s0, int s1, int p0,
+                             int p1, int d0 = 1, int d1 = 1,
+                             bool tail_reshape = false) const {
+        const int64_t kw = w_->ne[0], kh = w_->ne[1];
+        const int64_t outW = (in->ne[0] + 2 * p0 - d0 * (kw - 1) - 1) / s0 + 1;
+        const int64_t outH = (in->ne[1] + 2 * p1 - d1 * (kh - 1) - 1) / s1 + 1;
+        const int64_t S_batch = in->ne[3];
+        const size_t per_view = (size_t)(kw * kh * w_->ne[2]) *
+                                (size_t)outW * (size_t)outH * sizeof(float);
+        const size_t kTotalLimit = 4ull * 1024 * 1024 * 1024;
+        if (S_batch > 1 &&
+            per_view * (size_t)S_batch > kTotalLimit &&
+            getenv("MAPGGML_NO_CONV_CHUNK") == nullptr) {
+            const size_t kChunkTarget = 3ull * 1024 * 1024 * 1024;
+            int max_chunk = (int)std::min<size_t>(
+                (size_t)S_batch, std::max<size_t>(1, kChunkTarget / per_view));
+            int chunk = max_chunk;
+            while (chunk > 1 && S_batch % chunk != 0) chunk--;
+            if (chunk < S_batch) {
+                ggml_tensor* acc = nullptr;
+                for (int s = 0; s < (int)S_batch; s += chunk) {
+                    ggml_tensor* sl = ggml_view_4d(
+                        ctx, in, in->ne[0], in->ne[1], in->ne[2], chunk,
+                        in->nb[1], in->nb[2], in->nb[3],
+                        (size_t)s * in->nb[3]);
+                    if (!ggml_is_contiguous(sl)) sl = ggml_cont(ctx, sl);
+                    ggml_tensor* r = conv_2d_f32_noc(
+                        ctx, w_, sl, s0, s1, p0, p1, d0, d1, tail_reshape);
+                    acc = acc ? ggml_concat(ctx, acc, r, 3) : r;
+                }
+                return acc;
+            }
+        }
+        return conv_2d_f32_noc(ctx, w_, in, s0, s1, p0, p1, d0, d1,
+                               tail_reshape);
     }
 
     // ---------- backbone (DinoVisionTransformer) ----------
@@ -2461,9 +2674,10 @@ struct VGGTRuntime::VGGTImpl : VGGTRuntime::Impl {
     // w axis -> Wp), and row 1 + h*Wp + w is added to patch token (h, w).
     // Verified numerically against the executed model (implied-pos match
     // 0.0) at 392x518.
-    bool build_pos_embed_rows(std::vector<float>& pe_rows, bool antialias = true,
-                              float offset = 0.0f) {
-        const HostTensor& pe = m->tensors.at("bb.pos_embed");
+    bool build_pos_embed_rows_from(const HostTensor& pe,
+                                   std::vector<float>& pe_rows,
+                                   bool antialias = true,
+                                   float offset = 0.0f) {
         const int64_t Psrc = pe.ne[1] - 1;  // stored patch rows (1369)
         const int M = (int)std::lround(std::sqrt((double)Psrc));
         if (M * M != Psrc) {
@@ -2580,6 +2794,12 @@ struct VGGTRuntime::VGGTImpl : VGGTRuntime::Impl {
             }
         }
         return true;
+    }
+
+    bool build_pos_embed_rows(std::vector<float>& pe_rows, bool antialias = true,
+                              float offset = 0.0f) {
+        return build_pos_embed_rows_from(m->tensors.at("bb.pos_embed"), pe_rows,
+                                         antialias, offset);
     }
 
     bool prepare_host_inputs_vggt(bool pe_antialias = true,
@@ -3321,11 +3541,136 @@ static RegisterBuilder g_reg_pi3(
 //     scale head: MLPHead(1536->196->196->196->1) -> exp (host).
 struct VGGTRuntime::MapAnythingImpl final : VGGTRuntime::VGGTImpl {
     int Nv = 0;  // tokens per view = P + 1 (the cls register)
+    unsigned geom_bits = 0;
 
     ggml_tensor* out_rays = nullptr;     // {W, H, 3, S} raw (unit-sphere on host)
     ggml_tensor* out_dense = nullptr;    // {W, H, 3, S} [depth_log, conf_log, mask_log]
     ggml_tensor* out_pose_raw = nullptr; // {7, 1, S} t(3) | quat(4)
     ggml_tensor* out_scale_raw = nullptr;// {1, 1, 1}
+
+    // Optional geometric-prior graph inputs (allocated only when the matching
+    // RuntimeOptions::geom_priors bit is set; images-only keeps the old graph).
+    ggml_tensor* in_rays = nullptr;          // {W, H, 3, S}
+    ggml_tensor* in_ray_mask = nullptr;      // {1, 1, S}
+    ggml_tensor* in_depth = nullptr;         // {W, H, 1, S}
+    ggml_tensor* in_depth_mask = nullptr;    // {1, 1, S}
+    ggml_tensor* in_depth_scale = nullptr;   // {1, S}
+    ggml_tensor* in_depth_scale_mask = nullptr;  // {1, 1, S}
+    ggml_tensor* in_pose_quat = nullptr;     // {4, S}
+    ggml_tensor* in_pose_trans = nullptr;    // {3, S}
+    ggml_tensor* in_pose_mask = nullptr;     // {1, 1, S}
+    ggml_tensor* in_pose_scale = nullptr;    // {1, S}
+    ggml_tensor* in_pose_scale_mask = nullptr;   // {1, 1, S}
+
+    // Same CPU staging rationale as the shared backbone: the geometric
+    // encoders' 2-D Linear weights are quantized in q tiers; keep the CPU
+    // path at F32 weights there so activation quantization does not degrade
+    // the small MLPs. The dense encoders are all F32 convs.
+    std::vector<const char*> cpu_dequant_prefixes() const override {
+        return {"bb.", "cam_rot_encoder.", "cam_trans_encoder.",
+                "cam_trans_scale_encoder.", "depth_scale_encoder."};
+    }
+
+    bool has_geom_weights() const {
+        auto need = [&](std::initializer_list<const char*> names) {
+            for (const char* n : names)
+                if (!m->tensor(n)) {
+                    log_error("mapanything GGUF lacks multimodal weight '%s'; "
+                              "reconvert with the updated converter", n);
+                    return false;
+                }
+            return true;
+        };
+        if (geom_bits & kGeomPriorRays) {
+            if (!need({"ray_dirs_encoder.conv_in.weight",
+                       "ray_dirs_encoder.norm_layer.weight"}))
+                return false;
+        }
+        if (geom_bits & kGeomPriorDepth) {
+            if (!need({"depth_encoder.conv_in.weight",
+                       "depth_encoder.norm_layer.weight",
+                       "depth_scale_encoder.encoder.1.weight",
+                       "depth_scale_encoder.norm_layer.weight"}))
+                return false;
+        }
+        if (geom_bits & kGeomPriorPoses) {
+            if (!need({"cam_rot_encoder.encoder.1.weight",
+                       "cam_rot_encoder.norm_layer.weight",
+                       "cam_trans_encoder.encoder.1.weight",
+                       "cam_trans_encoder.norm_layer.weight",
+                       "cam_trans_scale_encoder.encoder.1.weight",
+                       "cam_trans_scale_encoder.norm_layer.weight"}))
+                return false;
+        }
+        return true;
+    }
+
+    // torch PixelUnshuffle(14) on {W,H,C,S} -> {Wp,Hp,C*196,S}. Output channel
+    // order matches torch: ch = c*196 + i*14 + j (i=h offset, j=w offset).
+    ggml_tensor* pixel_unshuffle14(ggml_context* ctx, ggml_tensor* x, int cin) {
+        const int64_t Wx = x->ne[0], Hx = x->ne[1];
+        ggml_tensor* per_view = nullptr;
+        for (int s = 0; s < S; s++) {
+            ggml_tensor* per_c = nullptr;
+            for (int c = 0; c < cin; c++) {
+                ggml_tensor* sl = ggml_view_4d(
+                    ctx, x, Wx, Hx, 1, 1, x->nb[1], x->nb[2], x->nb[3],
+                    (size_t)c * x->nb[2] + (size_t)s * x->nb[3]);
+                sl = ggml_cont(ctx, sl);
+                sl = ggml_reshape_4d(ctx, sl, 14, Wp, 14, Hp);
+                // {j, wp, i, hp} -> {wp, hp, j, i} (channel = i*14+j)
+                sl = ggml_cont(ctx, ggml_permute(ctx, sl, 2, 0, 3, 1));
+                sl = ggml_reshape_4d(ctx, sl, Wp, Hp, 196, 1);
+                per_c = per_c ? ggml_concat(ctx, per_c, sl, 2) : sl;
+            }
+            per_view = per_view ? ggml_concat(ctx, per_view, per_c, 3) : per_c;
+        }
+        return per_view;
+    }
+
+    // UniCeption DenseRepresentationEncoder (ray_dirs_encoder / depth_encoder,
+    // apply_pe=False): PixelUnshuffle(14) -> 3x3 conv -> two GELU residual
+    // blocks (shortcut 1x1 on channel change) -> 1x1 conv -> LN(1536).
+    // Returns patch tokens {C, P, S}.
+    ggml_tensor* dense_rep_encoder(ggml_context* ctx, const std::string& prefix,
+                                   ggml_tensor* x, int cin) {
+        ggml_tensor* h = pixel_unshuffle14(ctx, x, cin);
+        h = conv3x3(ctx, prefix + ".conv_in", h, true);
+        for (int i = 0; i < 2; i++) {
+            const std::string p = prefix + ".encoder." + std::to_string(i);
+            const int in_ch = (int)h->ne[2];
+            ggml_tensor* shortcut = conv1x1(ctx, p + ".shortcut", h);
+            ggml_tensor* a = conv3x3(ctx, p + ".conv1", h, true);
+            a = ggml_gelu_erf(ctx, a);
+            a = conv3x3(ctx, p + ".conv2", a, true);
+            a = ggml_add(ctx, a, shortcut);
+            h = ggml_gelu_erf(ctx, a);
+            (void)in_ch;
+        }
+        h = conv1x1(ctx, prefix + ".encoder.2", h);
+        ggml_tensor* tok = ggml_cont(ctx, ggml_permute(ctx, h, 1, 2, 0, 3));
+        tok = ggml_reshape_3d(ctx, tok, C, P, S);
+        return ln(ctx, tok, w((prefix + ".norm_layer.weight").c_str()),
+                  w((prefix + ".norm_layer.bias").c_str()), 1e-6f);
+    }
+
+    // UniCeption GlobalRepresentationEncoder (4 linear layers, GELU after the
+    // first three, final LayerNorm(1536)): input {in_ch, S}, output {C, S}.
+    ggml_tensor* global_rep_encoder(ggml_context* ctx,
+                                    const std::string& prefix,
+                                    ggml_tensor* x) {
+        auto fc = [&](ggml_tensor* t, const char* nm) {
+            return lin(ctx, t,
+                       w((prefix + "." + nm + ".weight").c_str()),
+                       w((prefix + "." + nm + ".bias").c_str()));
+        };
+        ggml_tensor* h = ggml_gelu_erf(ctx, fc(x, "encoder.0.0.0.0"));
+        h = ggml_gelu_erf(ctx, fc(h, "encoder.0.0.1"));
+        h = ggml_gelu_erf(ctx, fc(h, "encoder.0.1"));
+        h = fc(h, "encoder.1");
+        return ln(ctx, h, w((prefix + ".norm_layer.weight").c_str()),
+                  w((prefix + ".norm_layer.bias").c_str()), 1e-6f);
+    }
 
     // DINOv2 encoder: [cls | patches] + pos_embed -> 24 swiglu blocks ->
     // (no final norm). Returns the full {C, 1+P, S} sequence.
@@ -3405,6 +3750,9 @@ struct VGGTRuntime::MapAnythingImpl final : VGGTRuntime::VGGTImpl {
 
     bool build_stage1_mapanything() {
         log_info("mapanything: creating graph inputs");
+        geom_bits = opts.geom_priors & (kGeomPriorRays | kGeomPriorDepth |
+                                        kGeomPriorPoses);
+        if (geom_bits && !has_geom_weights()) return false;
         // static inputs get their OWN backend buffer (see build_stage1_vggt
         // for why: the gallocr pool recycles their space mid-graph after the
         // last use, so "upload once" would not survive a second run())
@@ -3416,6 +3764,34 @@ struct VGGTRuntime::MapAnythingImpl final : VGGTRuntime::VGGTImpl {
         in_std = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, 1, 1, 3, 1);
         in_pos_embed = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, C, 1 + P, 1);
         ggml_set_input(in_pos_embed);
+        if (geom_bits & kGeomPriorRays) {
+            in_rays = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, W, H, 3, S);
+            in_ray_mask = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 1, 1, S);
+            ggml_set_input(in_rays);
+            ggml_set_input(in_ray_mask);
+        }
+        if (geom_bits & kGeomPriorDepth) {
+            in_depth = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, W, H, 1, S);
+            in_depth_mask = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 1, 1, S);
+            in_depth_scale = ggml_new_tensor_2d(ictx, GGML_TYPE_F32, 1, S);
+            in_depth_scale_mask = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 1, 1, S);
+            ggml_set_input(in_depth);
+            ggml_set_input(in_depth_mask);
+            ggml_set_input(in_depth_scale);
+            ggml_set_input(in_depth_scale_mask);
+        }
+        if (geom_bits & kGeomPriorPoses) {
+            in_pose_quat = ggml_new_tensor_2d(ictx, GGML_TYPE_F32, 4, S);
+            in_pose_trans = ggml_new_tensor_2d(ictx, GGML_TYPE_F32, 3, S);
+            in_pose_mask = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 1, 1, S);
+            in_pose_scale = ggml_new_tensor_2d(ictx, GGML_TYPE_F32, 1, S);
+            in_pose_scale_mask = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 1, 1, S);
+            ggml_set_input(in_pose_quat);
+            ggml_set_input(in_pose_trans);
+            ggml_set_input(in_pose_mask);
+            ggml_set_input(in_pose_scale);
+            ggml_set_input(in_pose_scale_mask);
+        }
 
         // ---- encoder (DINOv2 ViT-G, first 24 blocks, no final norm) ----
         ggml_tensor* img = ggml_div(gctx, ggml_sub(gctx, in_images, in_mean),
@@ -3430,6 +3806,44 @@ struct VGGTRuntime::MapAnythingImpl final : VGGTRuntime::VGGTImpl {
             gctx, enc, C, 1, S, enc->nb[1], enc->nb[2], 0));
         ggml_tensor* pat = ggml_cont(gctx, ggml_view_3d(
             gctx, enc, C, P, S, enc->nb[1], enc->nb[2], C * sizeof(float)));
+        // Optional geometric-prior fusion (official order: ray -> depth ->
+        // depth_scale -> pose quat -> pose trans -> pose trans scale), then
+        // fusion_norm_layer. The branches exist only when their geom_priors
+        // bit was set at build time; images-only is bit-identical.
+        if (geom_bits & kGeomPriorRays) {
+            ggml_tensor* rf = dense_rep_encoder(gctx, "ray_dirs_encoder",
+                                                in_rays, 3);
+            rf = ggml_mul(gctx, rf, in_ray_mask);
+            pat = ggml_add(gctx, pat, rf);
+        }
+        if (geom_bits & kGeomPriorDepth) {
+            ggml_tensor* df = dense_rep_encoder(gctx, "depth_encoder",
+                                                in_depth, 1);
+            df = ggml_mul(gctx, df, in_depth_mask);
+            ggml_tensor* sf = global_rep_encoder(
+                gctx, "depth_scale_encoder", in_depth_scale);
+            sf = ggml_reshape_3d(gctx, sf, C, 1, S);
+            sf = ggml_mul(gctx, sf, in_depth_scale_mask);
+            pat = ggml_add(gctx, pat, df);
+            pat = ggml_add(gctx, pat, sf);
+        }
+        if (geom_bits & kGeomPriorPoses) {
+            ggml_tensor* qf = global_rep_encoder(gctx, "cam_rot_encoder",
+                                                 in_pose_quat);
+            qf = ggml_reshape_3d(gctx, qf, C, 1, S);
+            qf = ggml_mul(gctx, qf, in_pose_mask);
+            ggml_tensor* tf = global_rep_encoder(gctx, "cam_trans_encoder",
+                                                 in_pose_trans);
+            tf = ggml_reshape_3d(gctx, tf, C, 1, S);
+            tf = ggml_mul(gctx, tf, in_pose_mask);
+            ggml_tensor* tsf = global_rep_encoder(
+                gctx, "cam_trans_scale_encoder", in_pose_scale);
+            tsf = ggml_reshape_3d(gctx, tsf, C, 1, S);
+            tsf = ggml_mul(gctx, tsf, in_pose_scale_mask);
+            pat = ggml_add(gctx, pat, qf);
+            pat = ggml_add(gctx, pat, tf);
+            pat = ggml_add(gctx, pat, tsf);
+        }
         // The official forward runs fusion_norm_layer on the encoder features
         // UNCONDITIONALLY (channel-last LN over C), even with images_only
         // inputs and before the cls registers are attached.  pat is {C,P,S}
@@ -3651,21 +4065,284 @@ struct VGGTRuntime::MapAnythingImpl final : VGGTRuntime::VGGTImpl {
             log_error("mapanything: graph allocation failed");
             return false;
         }
-log_info("mapanything: graph allocation done, uploading static inputs");
+log_info("mapanything: graph allocation done (pool %.1f MiB), "
+                 "uploading static inputs",
+                 ggml_gallocr_get_buffer_size(galloc, 0) / (1024.0 * 1024.0));
         ggml_backend_tensor_set(in_mean, m->meta.img_mean, 0, 3 * sizeof(float));
         ggml_backend_tensor_set(in_std, m->meta.img_std, 0, 3 * sizeof(float));
         ggml_backend_tensor_set(in_pos_embed, host_pos_embed.data(), 0,
                                 host_pos_embed.size() * sizeof(float));
         log_info("graph built: %d nodes (mapanything)",
                  ggml_graph_n_nodes(graph));
+        if (getenv("MAPGGML_GRAPH_MEM")) {
+            std::vector<std::pair<size_t, const ggml_tensor*>> big;
+            size_t total = 0;
+            const int nn = ggml_graph_n_nodes(graph);
+            for (int i = 0; i < nn; i++) {
+                const ggml_tensor* t = ggml_graph_node(graph, i);
+                const size_t nb = ggml_nbytes(t);
+                total += nb;
+                if (nb >= (size_t)80 * 1024 * 1024) big.push_back({nb, t});
+            }
+            std::sort(big.begin(), big.end(),
+                      [](const auto& a, const auto& b) {
+                          return a.first > b.first;
+                      });
+            log_info("graph-mem total-node-bytes %.1f MiB, big nodes %zu",
+                     total / (1024.0 * 1024.0), big.size());
+            for (size_t i = 0; i < std::min<size_t>(big.size(), 30); i++) {
+                const ggml_tensor* t = big[i].second;
+                log_info("  mem %.1f MiB op=%s name=%s ne=(%lld,%lld,%lld,%lld)",
+                         big[i].first / (1024.0 * 1024.0),
+                         ggml_op_name(t->op), t->name ? t->name : "-",
+                         (long long)t->ne[0], (long long)t->ne[1],
+                         (long long)t->ne[2], (long long)t->ne[3]);
+            }
+        }
         return true;
     }
 
     bool run(const float* imgs, VGGTOutputs& out) override {
+        return run_with_geom(imgs, nullptr, out);
+    }
+
+    bool run_with_geom(const float* imgs, const GeometricInputs* geom,
+                       VGGTOutputs& out) override {
         if (!graph) return false;
+        if (geom && geom->has_any() && geom_bits == 0) {
+            log_error("mapanything: runtime built images-only; set "
+                      "RuntimeOptions::geom_priors for prior inputs");
+            return false;
+        }
         const auto t0 = std::chrono::steady_clock::now();
         ggml_backend_tensor_set(in_images, imgs, 0,
                                 (size_t)S * 3 * H * W * sizeof(float));
+
+        const size_t npix = (size_t)S * H * W;
+        const size_t HW = (size_t)H * W;
+
+        // ---- optional geometric-input host preprocessing + upload ----
+        if (geom_bits != 0) {
+            auto is_metric = [&](int s) {
+                return !(geom && geom->is_metric_scale) ||
+                       geom->is_metric_scale[s] != 0;
+            };
+            const bool has_ray_src =
+                geom && (geom->rays != nullptr || geom->intrinsics != nullptr);
+            const bool has_depth_src =
+                geom && (geom->depth != nullptr || geom->depth_z != nullptr);
+            const bool has_pose_src =
+                geom && ((geom->pose_quats && geom->pose_trans) ||
+                         geom->poses != nullptr);
+
+            // unit-normalized rays per view {S,H,W,3}; used only for active
+            // views if the ray branch is built, and to convert depth_z.
+            std::vector<float> ray_unit;
+            if (has_ray_src) {
+                ray_unit.assign(npix * 3, 0.0f);
+                for (int s = 0; s < S; s++) {
+                    float* dst = ray_unit.data() + (size_t)s * HW * 3;
+                    if (geom->rays) {
+                        const float* src = geom->rays + (size_t)s * HW * 3;
+                        for (size_t p = 0; p < HW; p++) {
+                            const float x = src[p * 3], y = src[p * 3 + 1],
+                                        z = src[p * 3 + 2];
+                            const float n =
+                                std::sqrt(x * x + y * y + z * z) + 1e-8f;
+                            dst[p * 3] = x / n;
+                            dst[p * 3 + 1] = y / n;
+                            dst[p * 3 + 2] = z / n;
+                        }
+                    } else {
+                        rays_from_intrinsics_unit(geom->intrinsics + s * 9,
+                                                  H, W, dst);
+                    }
+                }
+            }
+
+            if (geom_bits & kGeomPriorRays) {
+                std::vector<float> ray_in(npix * 3, 0.0f);
+                std::vector<float> mask(S, 0.0f);
+                for (int s = 0; s < S; s++) {
+                    const bool active =
+                        has_ray_src &&
+                        (!geom->use_rays || geom->use_rays[s] != 0);
+                    if (!active) continue;
+                    mask[s] = 1.0f;
+                    const float* src = ray_unit.data() + (size_t)s * HW * 3;
+                    // {S,H,W,3} -> ggml {W,H,3,S} (channel-first per view)
+                    for (int y = 0; y < H; y++)
+                        for (int x = 0; x < W; x++)
+                            for (int c = 0; c < 3; c++)
+                                ray_in[(((size_t)s * 3 + c) * H + y) * W + x] =
+                                    src[((size_t)y * W + x) * 3 + c];
+                }
+                ggml_backend_tensor_set(in_rays, ray_in.data(), 0,
+                                        ray_in.size() * sizeof(float));
+                ggml_backend_tensor_set(in_ray_mask, mask.data(), 0,
+                                        mask.size() * sizeof(float));
+            }
+
+            if (geom_bits & kGeomPriorDepth) {
+                std::vector<float> depth_in(npix, 0.0f);
+                std::vector<float> dmask(S, 0.0f), dscale(S, 0.0f),
+                    dsmask(S, 0.0f);
+                for (int s = 0; s < S; s++) {
+                    const bool active =
+                        has_depth_src &&
+                        (!geom->use_depth || geom->use_depth[s] != 0);
+                    if (!active) {
+                        dscale[s] = std::log(0.0f + 1e-8f);
+                        continue;
+                    }
+                    float* dst = depth_in.data() + (size_t)s * HW;
+                    if (geom->depth) {
+                        const float* src = geom->depth + (size_t)s * HW;
+                        std::copy(src, src + HW, dst);
+                    } else {
+                        const float* src = geom->depth_z + (size_t)s * HW;
+                        const float* ru =
+                            ray_unit.data() + (size_t)s * HW * 3;
+                        for (size_t p = 0; p < HW; p++) {
+                            const float rz = ru[p * 3 + 2];
+                            // preprocess: pts = dz * (ray / ray.z),
+                            // depth_along_ray = norm(pts) = |dz| / |ray.z|
+                            dst[p] = std::fabs(rz) > 0.0f
+                                         ? std::fabs(src[p]) / std::fabs(rz)
+                                         : 0.0f;
+                        }
+                    }
+                    double sum = 0.0;
+                    size_t cnt = 0;
+                    for (size_t p = 0; p < HW; p++)
+                        if (dst[p] > 0.0f) {
+                            sum += dst[p];
+                            cnt++;
+                        }
+                    const float denom = (float)cnt + 1e-8f;
+                    float nf = (float)(sum / denom);
+                    if (nf < 1e-8f) nf = 1e-8f;
+                    dmask[s] = 1.0f;
+                    dscale[s] = std::log(nf + 1e-8f);
+                    dsmask[s] = (is_metric(s) && !geom->ignore_depth_scale)
+                                    ? 1.0f
+                                    : 0.0f;
+                    for (size_t p = 0; p < HW; p++) {
+                        const float dv = dst[p];
+                        if (dv == 0.0f) {
+                            dst[p] = 0.0f;
+                            continue;
+                        }
+                        const float nd = dv / nf;
+                        const float ad = std::fabs(nd);
+                        const float adc = std::max(ad, 1e-8f);
+                        // apply_log_to_norm: (nd / |nd|.clip) * log1p(|nd|)
+                        dst[p] = (nd / adc) * std::log1p(ad);
+                    }
+                }
+                ggml_backend_tensor_set(in_depth, depth_in.data(), 0,
+                                        depth_in.size() * sizeof(float));
+                ggml_backend_tensor_set(in_depth_mask, dmask.data(), 0,
+                                        dmask.size() * sizeof(float));
+                ggml_backend_tensor_set(in_depth_scale, dscale.data(), 0,
+                                        dscale.size() * sizeof(float));
+                ggml_backend_tensor_set(in_depth_scale_mask, dsmask.data(), 0,
+                                        dsmask.size() * sizeof(float));
+            }
+
+            if (geom_bits & kGeomPriorPoses) {
+                std::vector<float> quat_in((size_t)S * 4, 0.0f);
+                std::vector<float> trans_in((size_t)S * 3, 0.0f);
+                std::vector<float> pmask(S, 0.0f), pscale(S, 0.0f),
+                    psmask(S, 0.0f);
+                std::vector<float> raw_q((size_t)S * 4, 0.0f);
+                std::vector<float> raw_t((size_t)S * 3, 0.0f);
+                if (has_pose_src) {
+                    for (int s = 0; s < S; s++) {
+                        if (geom->pose_quats && geom->pose_trans) {
+                            std::copy(geom->pose_quats + s * 4,
+                                      geom->pose_quats + s * 4 + 4,
+                                      &raw_q[(size_t)s * 4]);
+                            std::copy(geom->pose_trans + s * 3,
+                                      geom->pose_trans + s * 3 + 3,
+                                      &raw_t[(size_t)s * 3]);
+                        } else {
+                            const float* P = geom->poses + (size_t)s * 16;
+                            const float R9[9] = {P[0], P[1], P[2],
+                                                 P[4], P[5], P[6],
+                                                 P[8], P[9], P[10]};
+                            rotmat_to_quat(R9, &raw_q[(size_t)s * 4]);
+                            raw_t[(size_t)s * 3] = P[3];
+                            raw_t[(size_t)s * 3 + 1] = P[7];
+                            raw_t[(size_t)s * 3 + 2] = P[11];
+                        }
+                    }
+                }
+                float q0[4] = {0, 0, 0, 1};
+                float t0[3] = {0, 0, 0};
+                if (has_pose_src) {
+                    std::copy(raw_q.begin(), raw_q.begin() + 4, q0);
+                    std::copy(raw_t.begin(), raw_t.begin() + 3, t0);
+                }
+                float invq0[4];
+                quat_inverse(q0, invq0);
+                float Rinv[9];
+                quat_to_rotmat(invq0, Rinv);
+                for (int s = 0; s < S; s++) {
+                    const bool active =
+                        has_pose_src &&
+                        (!geom->use_poses || geom->use_poses[s] != 0);
+                    if (!active) continue;
+                    pmask[s] = 1.0f;
+                    const float* qs = &raw_q[(size_t)s * 4];
+                    const float* ts = &raw_t[(size_t)s * 3];
+                    float qrel[4];
+                    quat_multiply(invq0, qs, qrel);
+                    for (int c = 0; c < 4; c++)
+                        quat_in[(size_t)s * 4 + c] = qrel[c];
+                    const float dx = ts[0] - t0[0];
+                    const float dy = ts[1] - t0[1];
+                    const float dz = ts[2] - t0[2];
+                    for (int r = 0; r < 3; r++)
+                        trans_in[(size_t)s * 3 + r] =
+                            Rinv[r * 3] * dx + Rinv[r * 3 + 1] * dy +
+                            Rinv[r * 3 + 2] * dz;
+                }
+                double sum = 0.0;
+                int cnt = 0;
+                for (int s = 0; s < S; s++) {
+                    const float tx = trans_in[(size_t)s * 3];
+                    const float ty = trans_in[(size_t)s * 3 + 1];
+                    const float tz = trans_in[(size_t)s * 3 + 2];
+                    const float n = std::sqrt(tx * tx + ty * ty + tz * tz);
+                    sum += n;
+                    if (n > 0.0f) cnt++;
+                }
+                float nf = (float)(sum / ((float)cnt + 1e-8f));
+                if (nf < 1e-8f) nf = 1e-8f;
+                const float sval = std::log(nf + 1e-8f);
+                for (int s = 0; s < S; s++) {
+                    for (int r = 0; r < 3; r++)
+                        trans_in[(size_t)s * 3 + r] /= nf;
+                    pscale[s] = sval;
+                    psmask[s] = (pmask[s] != 0.0f && is_metric(s) &&
+                                 !geom->ignore_pose_scale)
+                                    ? 1.0f
+                                    : 0.0f;
+                }
+                ggml_backend_tensor_set(in_pose_quat, quat_in.data(), 0,
+                                        quat_in.size() * sizeof(float));
+                ggml_backend_tensor_set(in_pose_trans, trans_in.data(), 0,
+                                        trans_in.size() * sizeof(float));
+                ggml_backend_tensor_set(in_pose_mask, pmask.data(), 0,
+                                        pmask.size() * sizeof(float));
+                ggml_backend_tensor_set(in_pose_scale, pscale.data(), 0,
+                                        pscale.size() * sizeof(float));
+                ggml_backend_tensor_set(in_pose_scale_mask, psmask.data(), 0,
+                                        psmask.size() * sizeof(float));
+            }
+        }
+
         ggml_backend_graph_compute(be.handle, graph);
         out.timing_ms["inference_total"] =
             std::chrono::duration<double, std::milli>(
@@ -3692,37 +4369,57 @@ log_info("mapanything: graph allocation done, uploading static inputs");
                                 tmp[(size_t)ww + (size_t)W * hh +
                                     (size_t)W * H * c + (size_t)W * H * ch * s];
         };
-        // rays: unit-sphere normalize on the fly
-        std::vector<float> rays;
-        fetch(out_rays, 3, rays);
-        out.local_points.assign(rays.size(), 0.0f);  // reused as ray dirs
-        for (size_t i = 0; i < rays.size() / 3; i++) {
-            float nx = rays[3 * i], ny = rays[3 * i + 1], nz = rays[3 * i + 2];
+        // rays: unit-sphere normalize on the fly -> official ray_directions
+        std::vector<float> rays_raw;
+        fetch(out_rays, 3, rays_raw);
+        out.ray_directions.resize(npix * 3);
+        for (size_t i = 0; i < npix; i++) {
+            float nx = rays_raw[3 * i], ny = rays_raw[3 * i + 1],
+                  nz = rays_raw[3 * i + 2];
             float n = std::sqrt(nx * nx + ny * ny + nz * nz);
             if (n < 1e-8f) n = 1e-8f;
-            out.local_points[3 * i] = nx / n;
-            out.local_points[3 * i + 1] = ny / n;
-            out.local_points[3 * i + 2] = nz / n;
+            out.ray_directions[3 * i] = nx / n;
+            out.ray_directions[3 * i + 1] = ny / n;
+            out.ray_directions[3 * i + 2] = nz / n;
         }
         std::vector<float> dense;
         fetch(out_dense, 3, dense);  // [depth_log, conf_log, mask_log]
-        const size_t npix = (size_t)S * H * W;
-        out.conf.resize(npix);       // official "conf" = 1 + exp (vmin=1):
-                                     // the single dense-head confidence channel
-        out.depth.resize(npix);      // depth = exp(log)
-        out.depth_conf.resize(npix); // same channel under the vggt key name
-        out.mask.resize(npix);       // mask = sigmoid(log)
-        for (size_t i = 0; i < npix; i++) {
-            out.depth[i] = std::exp(dense[3 * i]);
-            out.depth_conf[i] = 1.0f + std::exp(dense[3 * i + 1]);
-            out.conf[i] = out.depth_conf[i];
-            out.mask[i] = 1.0f / (1.0f + std::exp(-dense[3 * i + 2]));
-        }
         // scale = exp(raw); the official forward multiplies cam_trans,
         // depth_along_ray and both pointmaps by it (rays and quats unscaled)
         float sraw = 0.0f;
         ggml_backend_tensor_get(out_scale_raw, &sraw, 0, sizeof(float));
         out.metric_scale = std::exp(sraw);
+        out.conf.resize(npix);       // official "conf" = 1 + exp (vmin=1)
+        out.depth_conf.resize(npix);
+        out.depth.resize(npix);      // pi3-family contract: camera-frame z
+        out.depth_z.resize(npix);
+        out.depth_along_ray.resize(npix);
+        out.local_points.resize(npix * 3);   // official pts3d_cam (metric)
+        out.mask.resize(npix);               // sigmoid probability
+        out.non_ambiguous_mask.resize(npix);
+        out.non_ambiguous_mask_logits.resize(npix);
+        for (size_t i = 0; i < npix; i++) {
+            const float dal = std::exp(dense[3 * i]) * out.metric_scale;
+            const float conf = 1.0f + std::exp(dense[3 * i + 1]);
+            const float mlog = dense[3 * i + 2];
+            const float mprob = 1.0f / (1.0f + std::exp(-mlog));
+            out.depth_along_ray[i] = dal;
+            out.conf[i] = conf;
+            out.depth_conf[i] = conf;
+            out.mask[i] = mprob;
+            out.non_ambiguous_mask_logits[i] = mlog;
+            out.non_ambiguous_mask[i] = mprob > 0.5f ? 1.0f : 0.0f;
+            const float dx = out.ray_directions[3 * i];
+            const float dy = out.ray_directions[3 * i + 1];
+            const float dz = out.ray_directions[3 * i + 2];
+            out.local_points[3 * i] = dx * dal;
+            out.local_points[3 * i + 1] = dy * dal;
+            out.local_points[3 * i + 2] = dz * dal;
+            out.depth_z[i] = out.local_points[3 * i + 2];
+            out.depth[i] = out.depth_z[i];
+        }
+        // official infer() derived field: pinhole intrinsics from rays
+        recover_pinhole_intrinsics(out.ray_directions, S, H, W, out.intrinsics);
         // pose: t | quat(xyzw, scalar-last) -> 4x4 c2w with L2-normalized quat
         out.pose_raw.resize((size_t)7 * S);
         ggml_backend_tensor_get(out_pose_raw, out.pose_raw.data(), 0,
@@ -3746,27 +4443,22 @@ log_info("mapanything: graph allocation done, uploading static inputs");
             R[10] = 1 - 2 * (qx * qx + qy * qy);
             // ROW-MAJOR camera-to-world: translation in the LAST COLUMN
             // (indices 3/7/11), matching pi3_svd_pose and the evaluator
-            // convention (ext[..., :3, 3]).  The world_points unprojection
-            // below reads exactly these slots.
+            // convention (ext[..., :3, 3]).
             R[3] = p[0] * out.metric_scale;
             R[7] = p[1] * out.metric_scale;
             R[11] = p[2] * out.metric_scale;
             R[15] = 1.0f;
         }
-        for (size_t i = 0; i < npix; i++)
-            out.depth[i] *= out.metric_scale;
-        // camera-frame points (world = c2w @ p, host side)
+        // world points = c2w @ pts3d_cam (host side)
         out.world_points.assign(npix * 3, 0.0f);
         for (int s = 0; s < S; s++) {
             const float* R = &out.camera_poses[(size_t)16 * s];
             for (int hh = 0; hh < H; hh++) {
                 for (int ww = 0; ww < W; ww++) {
                     const size_t o3 = (((size_t)s * H + hh) * W + ww) * 3;
-                    const float dx = out.local_points[o3];
-                    const float dy = out.local_points[o3 + 1];
-                    const float dz = out.local_points[o3 + 2];
-                    const float d = out.depth[o3 / 3];
-                    const float px = dx * d, py = dy * d, pz = dz * d;
+                    const float px = out.local_points[o3];
+                    const float py = out.local_points[o3 + 1];
+                    const float pz = out.local_points[o3 + 2];
                     for (int r = 0; r < 3; r++)
                         out.world_points[o3 + r] =
                             R[r * 4] * px + R[r * 4 + 1] * py +
@@ -4323,6 +5015,282 @@ struct VGGTRuntime::Pi3XImpl final : VGGTRuntime::Pi3Impl {
     ggml_tensor* in_sin_m = nullptr;
     std::vector<float> host_cos_m, host_sin_m;
 
+    // ---- optional geometric-prior branches (bitmask opts.geom_priors) ----
+    unsigned geom_bits = 0;
+    ggml_tensor* in_ray_img = nullptr;      // {W, H, 2, S} ray xy
+    ggml_tensor* in_ray_mask = nullptr;     // {1, 1, S}
+    ggml_tensor* in_depth_in = nullptr;     // {W, H, 2, S} [norm_depth, mask]
+    ggml_tensor* in_depth_mask = nullptr;   // {1, 1, S}
+    ggml_tensor* in_depth_pos_embed = nullptr;  // {C, 1+P, 1}
+    std::vector<float> host_depth_pos_embed;
+    ggml_tensor* in_prope_qmat = nullptr;   // {32, 32, S}
+    ggml_tensor* in_prope_kvmat = nullptr;  // {32, 32, S}
+    ggml_tensor* in_prope_omat = nullptr;   // {32, 32, S}
+    ggml_tensor* in_prope_cosx = nullptr;   // {8, 1, P*S, 1}
+    ggml_tensor* in_prope_sinx = nullptr;
+    ggml_tensor* in_prope_cosy = nullptr;
+    ggml_tensor* in_prope_siny = nullptr;
+    ggml_tensor* in_prope_mask = nullptr;   // {1, 1, S}
+    std::vector<float> host_prope_cosx, host_prope_sinx, host_prope_cosy,
+        host_prope_siny;
+
+    std::vector<const char*> cpu_dequant_prefixes() const override {
+        if (opts.geom_priors & (kGeomPriorDepth | kGeomPriorPoses))
+            return {"bb.", "depth_encoder.", "pose_inject_blk."};
+        return {"bb."};
+    }
+
+    bool has_geom_weights() const {
+        auto need = [&](std::initializer_list<const char*> names) {
+            for (const char* n : names)
+                if (!m->tensor(n)) {
+                    log_error("pi3x GGUF lacks multimodal weight '%s'; "
+                              "reconvert with the updated converter", n);
+                    return false;
+                }
+            return true;
+        };
+        if (geom_bits & kGeomPriorRays) {
+            if (!need({"ray_embed.proj.weight", "ray_embed.proj.bias"}))
+                return false;
+        }
+        if (geom_bits & kGeomPriorDepth) {
+            if (!need({"depth_encoder.patch_embed.proj.weight",
+                       "depth_encoder.patch_embed.proj.bias",
+                       "depth_encoder.pos_embed", "depth_encoder.cls_token",
+                       "depth_encoder.register_tokens",
+                       "depth_encoder.norm.weight", "depth_encoder.norm.bias",
+                       "depth_emb"}))
+                return false;
+        }
+        if (geom_bits & kGeomPriorPoses) {
+            for (int i = 0; i < 5; i++) {
+                const std::string p = "pose_inject_blk." + std::to_string(i);
+                const char* need_names[] = {
+                    ".norm1.weight", ".norm1.bias", ".norm2.weight",
+                    ".norm2.bias", ".attn.q.weight", ".attn.k.weight",
+                    ".attn.v.weight", ".attn.proj.weight",
+                    ".attn.q_norm.weight", ".attn.k_norm.weight",
+                    ".mlp.fc1.weight", ".mlp.fc2.weight"};
+                for (const char* suf : need_names) {
+                    if (!m->tensor((p + suf).c_str())) {
+                        log_error("pi3x GGUF incomplete pose_inject_blk "
+                                  "weights (%s%s)", p.c_str(), suf);
+                        return false;
+                    }
+                }
+                if (!m->tensor((p + ".ls1.gamma").c_str()) ||
+                    !m->tensor((p + ".ls2.gamma").c_str())) {
+                    log_error("pi3x GGUF incomplete pose_inject_blk "
+                              "LayerScale weights");
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    void build_prope_rope_tables() {
+        const int T = P * S;
+        const int nf = 8;  // head_dim/4 = 16 -> num_freqs = 8
+        host_prope_cosx.assign((size_t)nf * T, 0.0f);
+        host_prope_sinx.assign((size_t)nf * T, 0.0f);
+        host_prope_cosy.assign((size_t)nf * T, 0.0f);
+        host_prope_siny.assign((size_t)nf * T, 0.0f);
+        for (int t = 0; t < T; t++) {
+            const int p = t % P;
+            const int px = p % Wp;
+            const int py = p / Wp;
+            for (int j = 0; j < nf; j++) {
+                const double f = std::pow(100.0, -(double)j / (double)nf);
+                const double ax = (double)px * f;
+                const double ay = (double)py * f;
+                const size_t idx = (size_t)j + (size_t)nf * t;
+                host_prope_cosx[idx] = (float)std::cos(ax);
+                host_prope_sinx[idx] = (float)std::sin(ax);
+                host_prope_cosy[idx] = (float)std::cos(ay);
+                host_prope_siny[idx] = (float)std::sin(ay);
+            }
+        }
+    }
+
+    // PRoPE view transform matrices (32x32 block diagonal of eight 4x4
+    // matrices; ggml input layout {in=32, out=32, S}).
+    static void fill_prope_block32(std::vector<float>& buf, int s,
+                                   const float M[16]) {
+        for (int p = 0; p < 8; p++)
+            for (int i = 0; i < 4; i++)
+                for (int j = 0; j < 4; j++) {
+                    const int out_ch = p * 4 + i;
+                    const int in_ch = p * 4 + j;
+                    buf[(size_t)in_ch + 32 * ((size_t)out_ch + 32 * s)] =
+                        M[i * 4 + j];
+                }
+    }
+
+    // DINOv2 ViT-L depth encoder (same architecture as the main encoder, but
+    // with the depth_encoder.* weights and its own pos_embed): returns
+    // x_norm_patchtokens {C, P, S}. Input {W,H,2,S}.
+    ggml_tensor* backbone_depth(ggml_context* ctx, ggml_tensor* in) {
+        const int ps = m->meta.patch_size;
+        ggml_tensor* x = conv_2d_f32(ctx,
+                                     w("depth_encoder.patch_embed.proj.weight"),
+                                     in, ps, ps, 0, 0);
+        x = ggml_add(ctx, x,
+                     bias4(ctx, w("depth_encoder.patch_embed.proj.bias"), C));
+        x = ggml_cont(ctx, ggml_permute(ctx, x, 1, 2, 0, 3));
+        x = ggml_reshape_3d(ctx, x, C, P, S);
+        ggml_tensor* cls = ggml_repeat(
+            ctx, w("depth_encoder.cls_token"),
+            ggml_new_tensor_3d(ctx, GGML_TYPE_F32, C, 1, S));
+        ggml_tensor* pc = ggml_concat(ctx, cls, x, 1);  // {C,1+P,S}
+        pc = ggml_add(ctx, pc, in_depth_pos_embed);
+        ggml_tensor* regs = ggml_repeat(
+            ctx, w("depth_encoder.register_tokens"),
+            ggml_new_tensor_3d(ctx, GGML_TYPE_F32, C, 4, S));
+        ggml_tensor* cls_row = ggml_cont(ctx, ggml_view_3d(
+            ctx, pc, C, 1, S, pc->nb[1], pc->nb[2], 0));
+        ggml_tensor* pat = ggml_cont(ctx, ggml_view_3d(
+            ctx, pc, C, P, S, pc->nb[1], pc->nb[2], C * sizeof(float)));
+        ggml_tensor* tokens = ggml_concat(ctx,
+                                          ggml_concat(ctx, cls_row, regs, 1),
+                                          pat, 1);  // {C, Nbb, S}
+        for (int i = 0; i < m->meta.depth; i++) {
+            tokens = block_v(ctx, tokens,
+                             "depth_encoder.blocks." + std::to_string(i), C,
+                             false, nullptr, nullptr, Nbb, S, 1e-6f);
+        }
+        tokens = ln(ctx, tokens, w("depth_encoder.norm.weight"),
+                    w("depth_encoder.norm.bias"), 1e-6f);
+        return ggml_cont(ctx, ggml_view_3d(
+            ctx, tokens, C, P, S, tokens->nb[1], tokens->nb[2],
+            (size_t)kPrefixBB * C * sizeof(float)));
+    }
+
+    // PRoPE helpers operating on {dim, nh, T, 1} head tensors (T=P*S,
+    // view-major patch tokens).
+    ggml_tensor* prope_mat32(ggml_context* ctx, ggml_tensor* x,
+                             ggml_tensor* mat) {
+        const int nh_l = nh;
+        ggml_tensor* acc = nullptr;
+        for (int s = 0; s < S; s++) {
+            ggml_tensor* xs = ggml_view_4d(
+                ctx, x, 32, nh_l, P, 1, x->nb[1], x->nb[2], x->nb[3],
+                (size_t)s * P * x->nb[2]);
+            xs = ggml_cont(ctx, xs);
+            ggml_tensor* x2 = ggml_reshape_2d(ctx, xs, 32, (int64_t)nh_l * P);
+            ggml_tensor* ms = ggml_view_3d(
+                ctx, mat, 32, 32, 1, mat->nb[1], mat->nb[2],
+                (size_t)s * mat->nb[2]);
+            ggml_tensor* r = ggml_mul_mat(ctx, ms, x2);
+            r = ggml_reshape_4d(ctx, r, 32, nh_l, P, 1);
+            acc = acc ? ggml_concat(ctx, acc, r, 2) : r;
+        }
+        return acc;  // {32, nh, T, 1}
+    }
+
+    ggml_tensor* prope_rope16(ggml_context* ctx, ggml_tensor* x16,
+                              ggml_tensor* cos_t, ggml_tensor* sin_t,
+                              bool inverse) {
+        ggml_tensor* x1 = ggml_cont(ctx, ggml_view_4d(
+            ctx, x16, 8, x16->ne[1], x16->ne[2], x16->ne[3], x16->nb[1],
+            x16->nb[2], x16->nb[3], 0));
+        ggml_tensor* x2 = ggml_cont(ctx, ggml_view_4d(
+            ctx, x16, 8, x16->ne[1], x16->ne[2], x16->ne[3], x16->nb[1],
+            x16->nb[2], x16->nb[3], 8 * sizeof(float)));
+        ggml_tensor* c1 = ggml_mul(ctx, x1, cos_t);
+        ggml_tensor* s1 = ggml_mul(ctx, x1, sin_t);
+        ggml_tensor* c2 = ggml_mul(ctx, x2, cos_t);
+        ggml_tensor* s2 = ggml_mul(ctx, x2, sin_t);
+        ggml_tensor* o1 = inverse ? ggml_sub(ctx, c1, s2)
+                                  : ggml_add(ctx, c1, s2);
+        ggml_tensor* o2 = inverse ? ggml_add(ctx, s1, c2)
+                                  : ggml_sub(ctx, c2, s1);
+        return ggml_concat(ctx, o1, o2, 0);
+    }
+
+    ggml_tensor* prope_transform64(ggml_context* ctx, ggml_tensor* x64,
+                                   ggml_tensor* mat, bool inverse_rope) {
+        ggml_tensor* lo = ggml_cont(ctx, ggml_view_4d(
+            ctx, x64, 32, nh, x64->ne[2], x64->ne[3], x64->nb[1],
+            x64->nb[2], x64->nb[3], 0));
+        ggml_tensor* hi = ggml_cont(ctx, ggml_view_4d(
+            ctx, x64, 32, nh, x64->ne[2], x64->ne[3], x64->nb[1],
+            x64->nb[2], x64->nb[3], 32 * sizeof(float)));
+        ggml_tensor* lo_o = prope_mat32(ctx, lo, mat);
+        ggml_tensor* rx = ggml_cont(ctx, ggml_view_4d(
+            ctx, hi, 16, nh, hi->ne[2], hi->ne[3], hi->nb[1], hi->nb[2],
+            hi->nb[3], 0));
+        ggml_tensor* ry = ggml_cont(ctx, ggml_view_4d(
+            ctx, hi, 16, nh, hi->ne[2], hi->ne[3], hi->nb[1], hi->nb[2],
+            hi->nb[3], 16 * sizeof(float)));
+        rx = prope_rope16(ctx, rx, in_prope_cosx, in_prope_sinx,
+                          inverse_rope);
+        ry = prope_rope16(ctx, ry, in_prope_cosy, in_prope_siny,
+                          inverse_rope);
+        ggml_tensor* hi_o = ggml_concat(ctx, rx, ry, 0);
+        return ggml_concat(ctx, lo_o, hi_o, 0);  // {64, nh, T, 1}
+    }
+
+    ggml_tensor* pose_inject_block(ggml_context* ctx, ggml_tensor* x,
+                                   const std::string& p) {
+        const int T = (int)x->ne[1];
+        ggml_tensor* h = ln(ctx, x, w((p + ".norm1.weight").c_str()),
+                            w((p + ".norm1.bias").c_str()), 1e-6f);
+        ggml_tensor* q = lin(ctx, h, w((p + ".attn.q.weight").c_str()),
+                             w((p + ".attn.q.bias").c_str()));
+        ggml_tensor* k = lin(ctx, h, w((p + ".attn.k.weight").c_str()),
+                             w((p + ".attn.k.bias").c_str()));
+        ggml_tensor* v = lin(ctx, h, w((p + ".attn.v.weight").c_str()),
+                             w((p + ".attn.v.bias").c_str()));
+        q = ggml_reshape_4d(ctx, q, 64, nh, T, 1);
+        k = ggml_reshape_4d(ctx, k, 64, nh, T, 1);
+        v = ggml_reshape_4d(ctx, v, 64, nh, T, 1);
+        q = ln(ctx, q, w((p + ".attn.q_norm.weight").c_str()),
+               w((p + ".attn.q_norm.bias").c_str()), kEpsLN);
+        k = ln(ctx, k, w((p + ".attn.k_norm.weight").c_str()),
+               w((p + ".attn.k_norm.bias").c_str()), kEpsLN);
+        q = prope_transform64(ctx, q, in_prope_qmat, false);
+        k = prope_transform64(ctx, k, in_prope_kvmat, false);
+        v = prope_transform64(ctx, v, in_prope_kvmat, false);
+        q = ggml_cont(ctx, ggml_permute(ctx, q, 0, 2, 1, 3));
+        k = ggml_cont(ctx, ggml_permute(ctx, k, 0, 2, 1, 3));
+        v = ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3));
+        ggml_tensor* o = attention_out(ctx, q, k, v,
+                                       1.0f / std::sqrt(64.0f), f32_attn());
+        o = ggml_reshape_4d(ctx, o, 64, nh, T, 1);
+        o = prope_transform64(ctx, o, in_prope_omat, true);
+        o = ggml_reshape_3d(ctx, o, C, T, 1);
+        o = lin(ctx, o, w((p + ".attn.proj.weight").c_str()),
+                w((p + ".attn.proj.bias").c_str()));
+        o = ggml_mul(ctx, o, w((p + ".ls1.gamma").c_str()));
+        ggml_tensor* h2 = ln(ctx, x, w((p + ".norm2.weight").c_str()),
+                             w((p + ".norm2.bias").c_str()), 1e-6f);
+        ggml_tensor* f = lin(ctx, h2, w((p + ".mlp.fc1.weight").c_str()),
+                             w((p + ".mlp.fc1.bias").c_str()));
+        f = ggml_gelu_erf(ctx, f);
+        f = lin(ctx, f, w((p + ".mlp.fc2.weight").c_str()),
+                w((p + ".mlp.fc2.bias").c_str()));
+        f = ggml_mul(ctx, f, w((p + ".ls2.gamma").c_str()));
+        return ggml_add(ctx, o, f);  // {C, T, 1}
+    }
+
+    ggml_tensor* replace_patch_rows(ggml_context* ctx, ggml_tensor* tokens,
+                                    ggml_tensor* patch_out) {
+        ggml_tensor* acc = nullptr;
+        for (int s = 0; s < S; s++) {
+            ggml_tensor* regs = ggml_cont(ctx, ggml_view_3d(
+                ctx, tokens, C, Ncr, 1, tokens->nb[1], tokens->nb[2],
+                (size_t)s * tokens->nb[2]));
+            ggml_tensor* ps = ggml_cont(ctx, ggml_view_3d(
+                ctx, patch_out, C, P, 1, patch_out->nb[1], patch_out->nb[2],
+                (size_t)s * patch_out->nb[2]));
+            ggml_tensor* one = ggml_concat(ctx, regs, ps, 1);
+            acc = acc ? ggml_concat(ctx, acc, one, 1) : one;
+        }
+        return ggml_reshape_3d(ctx, acc, C, Nagg, S);
+    }
+
     // metric rope rows: dh=64, nh=8, ONE flattened context row-sequence
     // (token t of view s at row s*Nagg + t); registers keep identity rows.
     void build_rope_rows_metric() {
@@ -4610,7 +5578,17 @@ struct VGGTRuntime::Pi3XImpl final : VGGTRuntime::Pi3Impl {
     }
 
     bool build_graph() override {
+        geom_bits = opts.geom_priors & (kGeomPriorRays | kGeomPriorDepth |
+                                        kGeomPriorPoses);
+        if (geom_bits && !has_geom_weights()) return false;
         prepare_host_inputs_vggt(false, 0.1f);
+        if (geom_bits & kGeomPriorDepth) {
+            if (!build_pos_embed_rows_from(
+                    m->tensors.at("depth_encoder.pos_embed"),
+                    host_depth_pos_embed, false, 0.1f))
+                return false;
+        }
+        if (geom_bits & kGeomPriorPoses) build_prope_rope_tables();
         const size_t kNodes = 90000;
         ggml_init_params gp{
             ggml_tensor_overhead() * kNodes +
@@ -4621,7 +5599,7 @@ struct VGGTRuntime::Pi3XImpl final : VGGTRuntime::Pi3Impl {
         // static inputs get their OWN backend buffer (see build_stage1_vggt
         // for why: the gallocr pool recycles their space mid-graph after the
         // last use, so "upload once" would not survive a second run())
-        ictx = ggml_init({ggml_tensor_overhead() * 64, nullptr, true});
+        ictx = ggml_init({ggml_tensor_overhead() * 128, nullptr, true});
         if (!ictx) return false;
         // static uv tables for the conv heads: level grids and the full
         // resolution; aspect ratio = image w/h (pi3x conv_head convention)
@@ -4646,6 +5624,40 @@ struct VGGTRuntime::Pi3XImpl final : VGGTRuntime::Pi3Impl {
                                       Nagg * S, 1);
         ggml_set_input(in_cos_m);
         ggml_set_input(in_sin_m);
+        if (geom_bits & kGeomPriorRays) {
+            in_ray_img = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, W, H, 2, S);
+            in_ray_mask = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 1, 1, S);
+            ggml_set_input(in_ray_img);
+            ggml_set_input(in_ray_mask);
+        }
+        if (geom_bits & kGeomPriorDepth) {
+            in_depth_in = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, W, H, 2, S);
+            in_depth_mask = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 1, 1, S);
+            in_depth_pos_embed = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, C,
+                                                    1 + P, 1);
+            ggml_set_input(in_depth_in);
+            ggml_set_input(in_depth_mask);
+            ggml_set_input(in_depth_pos_embed);
+        }
+        if (geom_bits & kGeomPriorPoses) {
+            in_prope_qmat = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 32, 32, S);
+            in_prope_kvmat = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 32, 32, S);
+            in_prope_omat = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 32, 32, S);
+            const int T = P * S;
+            in_prope_cosx = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, 8, 1, T, 1);
+            in_prope_sinx = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, 8, 1, T, 1);
+            in_prope_cosy = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, 8, 1, T, 1);
+            in_prope_siny = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, 8, 1, T, 1);
+            in_prope_mask = ggml_new_tensor_3d(ictx, GGML_TYPE_F32, 1, 1, S);
+            ggml_set_input(in_prope_qmat);
+            ggml_set_input(in_prope_kvmat);
+            ggml_set_input(in_prope_omat);
+            ggml_set_input(in_prope_cosx);
+            ggml_set_input(in_prope_sinx);
+            ggml_set_input(in_prope_cosy);
+            ggml_set_input(in_prope_siny);
+            ggml_set_input(in_prope_mask);
+        }
         return build_stage1_pi3x();
     }
 
@@ -4668,6 +5680,23 @@ struct VGGTRuntime::Pi3XImpl final : VGGTRuntime::Pi3Impl {
         ggml_tensor* img = ggml_div(gctx, ggml_sub(gctx, in_images, in_mean),
                                     in_std);
         ggml_tensor* patches = backbone_vggt(gctx, img);   // {C, P, S}
+        if (geom_bits & kGeomPriorRays) {
+            // PatchEmbed(2 -> C, k=14, s=14) on the ray xy map; output patch
+            // tokens added to the encoder patch tokens (official encode).
+            ggml_tensor* re = conv_2d_f32(gctx, w("ray_embed.proj.weight"),
+                                          in_ray_img, 14, 14, 0, 0);
+            re = ggml_add(gctx, re, bias4(gctx, w("ray_embed.proj.bias"), C));
+            re = ggml_cont(gctx, ggml_permute(gctx, re, 1, 2, 0, 3));
+            re = ggml_reshape_3d(gctx, re, C, P, S);
+            re = ggml_mul(gctx, re, in_ray_mask);
+            patches = ggml_add(gctx, patches, re);
+        }
+        if (geom_bits & kGeomPriorDepth) {
+            ggml_tensor* dt = backbone_depth(gctx, in_depth_in);
+            dt = ggml_add(gctx, dt, w("depth_emb"));
+            dt = ggml_mul(gctx, dt, in_depth_mask);
+            patches = ggml_add(gctx, patches, dt);
+        }
 #ifdef MAPGGML_ENABLE_DUMP
         if (MAP_DUMP_ACTIVE()) dump_node(patches, "pi3x_patches");
 #endif
@@ -4690,6 +5719,28 @@ struct VGGTRuntime::Pi3XImpl final : VGGTRuntime::Pi3Impl {
                         in_cos_v, in_sin_v, T, B);
             if (i % 2 == 1) x = ggml_reshape_3d(gctx, x, C, Nagg, S);
             tokens = x;
+            if ((geom_bits & kGeomPriorPoses) && i % 2 == 1) {
+                int pose_idx = -1;
+                if (i == 1) pose_idx = 0;
+                else if (i == 9) pose_idx = 1;
+                else if (i == 17) pose_idx = 2;
+                else if (i == 25) pose_idx = 3;
+                else if (i == 33) pose_idx = 4;
+                if (pose_idx >= 0) {
+                    ggml_tensor* patch_in = ggml_cont(gctx, ggml_view_3d(
+                        gctx, tokens, C, P, S, tokens->nb[1], tokens->nb[2],
+                        (size_t)Ncr * tokens->nb[1]));  // {C,P,S}
+                    ggml_tensor* xp = ggml_reshape_3d(gctx, patch_in, C,
+                                                      P * S, 1);
+                    ggml_tensor* po = pose_inject_block(
+                        gctx, xp,
+                        "pose_inject_blk." + std::to_string(pose_idx));
+                    po = ggml_reshape_3d(gctx, po, C, P, S);
+                    po = ggml_mul(gctx, po, in_prope_mask);
+                    ggml_tensor* new_patch = ggml_add(gctx, patch_in, po);
+                    tokens = replace_patch_rows(gctx, tokens, new_patch);
+                }
+            }
 #ifdef MAPGGML_ENABLE_DUMP
             if (MAP_DUMP_ACTIVE() && i <= 4)
                 dump_node(tokens, ("pi3x_dec" + std::to_string(i)).c_str());
@@ -4778,14 +5829,247 @@ log_info("pi3x: graph allocation done, uploading static inputs");
                                 host_cos_m.size() * sizeof(float));
         ggml_backend_tensor_set(in_sin_m, host_sin_m.data(), 0,
                                 host_sin_m.size() * sizeof(float));
+        if (geom_bits & kGeomPriorDepth) {
+            ggml_backend_tensor_set(in_depth_pos_embed,
+                                    host_depth_pos_embed.data(), 0,
+                                    host_depth_pos_embed.size() *
+                                        sizeof(float));
+        }
+        if (geom_bits & kGeomPriorPoses) {
+            ggml_backend_tensor_set(in_prope_cosx, host_prope_cosx.data(), 0,
+                                    host_prope_cosx.size() * sizeof(float));
+            ggml_backend_tensor_set(in_prope_sinx, host_prope_sinx.data(), 0,
+                                    host_prope_sinx.size() * sizeof(float));
+            ggml_backend_tensor_set(in_prope_cosy, host_prope_cosy.data(), 0,
+                                    host_prope_cosy.size() * sizeof(float));
+            ggml_backend_tensor_set(in_prope_siny, host_prope_siny.data(), 0,
+                                    host_prope_siny.size() * sizeof(float));
+        }
         log_info("graph built: %d nodes (pi3x)", ggml_graph_n_nodes(graph));
         return true;
     }
 
     bool run(const float* imgs, VGGTOutputs& out) override {
+        return run_with_geom(imgs, nullptr, out);
+    }
+
+    bool run_with_geom(const float* imgs, const GeometricInputs* geom,
+                       VGGTOutputs& out) override {
         if (!graph) return false;
+        if (geom && geom->has_any() && geom_bits == 0) {
+            log_error("pi3x: runtime built images-only; set "
+                      "RuntimeOptions::geom_priors for prior inputs");
+            return false;
+        }
         ggml_backend_tensor_set(in_images, imgs, 0,
                                 (size_t)S * 3 * H * W * sizeof(float));
+        const size_t HW = (size_t)H * W;
+        const size_t npix = (size_t)S * HW;
+
+        // ---- optional geometric-input host preprocessing + upload ----
+        if (geom_bits != 0) {
+            const bool has_ray_src =
+                geom && (geom->rays != nullptr || geom->intrinsics != nullptr);
+            const bool has_depth_src = geom && geom->depth != nullptr;
+            const bool has_pose_src =
+                geom && (geom->poses != nullptr ||
+                         (geom->pose_quats && geom->pose_trans));
+            std::vector<uint8_t> act_ray((size_t)S, 0), act_depth((size_t)S, 0),
+                act_pose((size_t)S, 0);
+            for (int s = 0; s < S; s++) {
+                act_ray[s] =
+                    has_ray_src &&
+                    (!geom->use_rays || geom->use_rays[s] != 0);
+                act_depth[s] =
+                    has_depth_src &&
+                    (!geom->use_depth || geom->use_depth[s] != 0);
+                act_pose[s] =
+                    has_pose_src &&
+                    (!geom->use_poses || geom->use_poses[s] != 0);
+            }
+            int n_pose = 0;
+            for (int s = 0; s < S; s++) n_pose += act_pose[s];
+            if (n_pose == 1) {
+                // official: bad_indices = (num_valid_pose == 1) -> masks off
+                std::fill(act_pose.begin(), act_pose.end(), 0);
+                n_pose = 0;
+            }
+            if (n_pose > 1 && n_pose < S) {
+                log_error("pi3x: partial per-view pose masks are not "
+                          "supported (got %d of %d views)", n_pose, S);
+                return false;
+            }
+            int n_depth = 0;
+            for (int s = 0; s < S; s++) n_depth += act_depth[s];
+
+            if (geom_bits & kGeomPriorRays) {
+                std::vector<float> ray_in((size_t)S * 2 * HW, 0.0f);
+                std::vector<float> rmask((size_t)S, 0.0f);
+                for (int s = 0; s < S; s++) {
+                    if (!act_ray[s]) continue;
+                    rmask[s] = 1.0f;
+                    float* c0 = ray_in.data() + (size_t)(s * 2 + 0) * HW;
+                    float* c1 = ray_in.data() + (size_t)(s * 2 + 1) * HW;
+                    if (geom->rays) {
+                        const float* src = geom->rays + (size_t)s * HW * 3;
+                        for (size_t p = 0; p < HW; p++) {
+                            const float inv =
+                                1.0f / (src[p * 3 + 2] + 1e-6f);
+                            c0[p] = src[p * 3] * inv;
+                            c1[p] = src[p * 3 + 1] * inv;
+                        }
+                    } else {
+                        const float* K = geom->intrinsics + s * 9;
+                        const double a = K[0], b = K[1], c = K[2];
+                        const double d = K[3], e = K[4], f = K[5];
+                        const double g = K[6], h = K[7], i = K[8];
+                        const double det = a * (e * i - f * h) -
+                                           b * (d * i - f * g) +
+                                           c * (d * h - e * g);
+                        const double id = det != 0.0 ? 1.0 / det : 0.0;
+                        const double invK[9] = {
+                            (e * i - f * h) * id,
+                            (c * h - b * i) * id,
+                            (b * f - c * e) * id,
+                            (f * g - d * i) * id,
+                            (a * i - c * g) * id,
+                            (c * d - a * f) * id,
+                            (d * h - e * g) * id,
+                            (b * g - a * h) * id,
+                            (a * e - b * d) * id,
+                        };
+                        for (int y = 0; y < H; y++)
+                            for (int x = 0; x < W; x++) {
+                                const double u = x + 0.5;
+                                const double v = y + 0.5;
+                                c0[(size_t)y * W + x] = (float)(
+                                    invK[0] * u + invK[1] * v + invK[2]);
+                                c1[(size_t)y * W + x] = (float)(
+                                    invK[3] * u + invK[4] * v + invK[5]);
+                            }
+                    }
+                }
+                ggml_backend_tensor_set(in_ray_img, ray_in.data(), 0,
+                                        ray_in.size() * sizeof(float));
+                ggml_backend_tensor_set(in_ray_mask, rmask.data(), 0,
+                                        rmask.size() * sizeof(float));
+            }
+
+            float dep_factor = 1.0f;
+            if (geom_bits & kGeomPriorDepth) {
+                if (has_depth_src) {
+                    double sum = 0.0;
+                    size_t cnt = 0;
+                    for (size_t p = 0; p < npix; p++) {
+                        const float d = geom->depth[p];
+                        if (d > 0.0f) {
+                            sum += d;
+                            cnt++;
+                        }
+                    }
+                    dep_factor = cnt > 0 ? (float)(sum / (double)cnt) : 1.0f;
+                }
+                std::vector<float> din((size_t)S * 2 * HW, 0.0f);
+                std::vector<float> dmask((size_t)S, 0.0f);
+                for (int s = 0; s < S; s++) {
+                    dmask[s] = act_depth[s] ? 1.0f : 0.0f;
+                    if (!has_depth_src) continue;
+                    const float* src = geom->depth + (size_t)s * HW;
+                    float* c0 = din.data() + (size_t)(s * 2 + 0) * HW;
+                    float* c1 = din.data() + (size_t)(s * 2 + 1) * HW;
+                    for (size_t p = 0; p < HW; p++) {
+                        const float nd = src[p] / (dep_factor + 1e-8f);
+                        c0[p] = nd;
+                        c1[p] = nd > 0.0f ? 1.0f : 0.0f;
+                    }
+                }
+                ggml_backend_tensor_set(in_depth_in, din.data(), 0,
+                                        din.size() * sizeof(float));
+                ggml_backend_tensor_set(in_depth_mask, dmask.data(), 0,
+                                        dmask.size() * sizeof(float));
+            }
+
+            if (geom_bits & kGeomPriorPoses) {
+                std::vector<float> praw((size_t)S * 16, 0.0f);
+                for (int s = 0; s < S; s++) {
+                    float* P = praw.data() + (size_t)s * 16;
+                    if (geom->poses) {
+                        std::copy(geom->poses + (size_t)s * 16,
+                                  geom->poses + (size_t)s * 16 + 16, P);
+                    } else if (geom->pose_quats && geom->pose_trans) {
+                        float R[9];
+                        quat_to_rotmat(geom->pose_quats + s * 4, R);
+                        P[0] = R[0]; P[1] = R[1]; P[2] = R[2];
+                        P[3] = geom->pose_trans[s * 3];
+                        P[4] = R[3]; P[5] = R[4]; P[6] = R[5];
+                        P[7] = geom->pose_trans[s * 3 + 1];
+                        P[8] = R[6]; P[9] = R[7]; P[10] = R[8];
+                        P[11] = geom->pose_trans[s * 3 + 2];
+                        P[15] = 1.0f;
+                    } else {
+                        P[0] = P[5] = P[10] = P[15] = 1.0f;
+                    }
+                }
+                float inv0[16];
+                se3_inverse(&praw[0], inv0);
+                std::vector<float> prel((size_t)S * 16, 0.0f);
+                for (int s = 0; s < S; s++)
+                    mat4_mul(inv0, &praw[(size_t)s * 16],
+                             &prel[(size_t)s * 16]);
+                // official: poses_[..., :3, 3] /= dep_median
+                for (int s = 0; s < S; s++) {
+                    prel[(size_t)s * 16 + 3] /= dep_factor;
+                    prel[(size_t)s * 16 + 7] /= dep_factor;
+                    prel[(size_t)s * 16 + 11] /= dep_factor;
+                }
+                if (n_depth == 0 && S > 1) {
+                    float maxn = 0.0f, sumn = 0.0f;
+                    for (int s = 1; s < S; s++) {
+                        const float tx = prel[(size_t)s * 16 + 3];
+                        const float ty = prel[(size_t)s * 16 + 7];
+                        const float tz = prel[(size_t)s * 16 + 11];
+                        const float n = std::sqrt(tx * tx + ty * ty + tz * tz);
+                        maxn = std::max(maxn, n);
+                        sumn += n;
+                    }
+                    const float pose_scale = sumn / (float)(S - 1);
+                    if (!(maxn < 2e-2f)) {
+                        const float denom = pose_scale + 1e-8f;
+                        for (int s = 0; s < S; s++) {
+                            prel[(size_t)s * 16 + 3] /= denom;
+                            prel[(size_t)s * 16 + 7] /= denom;
+                            prel[(size_t)s * 16 + 11] /= denom;
+                        }
+                    }
+                }
+                std::vector<float> qm((size_t)32 * 32 * S, 0.0f);
+                std::vector<float> km((size_t)32 * 32 * S, 0.0f);
+                std::vector<float> om((size_t)32 * 32 * S, 0.0f);
+                for (int s = 0; s < S; s++) {
+                    float extr[16], extr_inv[16], pt[16];
+                    se3_inverse(&prel[(size_t)s * 16], extr);
+                    se3_inverse(extr, extr_inv);
+                    for (int i = 0; i < 4; i++)
+                        for (int j = 0; j < 4; j++)
+                            pt[i * 4 + j] = extr[j * 4 + i];
+                    fill_prope_block32(qm, s, pt);
+                    fill_prope_block32(km, s, extr_inv);
+                    fill_prope_block32(om, s, extr);
+                }
+                std::vector<float> pmask((size_t)S, 0.0f);
+                for (int s = 0; s < S; s++)
+                    pmask[s] = act_pose[s] ? 1.0f : 0.0f;
+                ggml_backend_tensor_set(in_prope_qmat, qm.data(), 0,
+                                        qm.size() * sizeof(float));
+                ggml_backend_tensor_set(in_prope_kvmat, km.data(), 0,
+                                        km.size() * sizeof(float));
+                ggml_backend_tensor_set(in_prope_omat, om.data(), 0,
+                                        om.size() * sizeof(float));
+                ggml_backend_tensor_set(in_prope_mask, pmask.data(), 0,
+                                        pmask.size() * sizeof(float));
+            }
+        }
+
         const auto t0 = std::chrono::steady_clock::now();
         ggml_backend_graph_compute(be.handle, graph);
         out.timing_ms["inference_total"] =
@@ -4819,8 +6103,29 @@ log_info("pi3x: graph allocation done, uploading static inputs");
         out.metric_scale = std::exp(mraw);
 
         fetch(out_local, 3, out.local_points);
-        for (size_t i = 0; i < out.local_points.size(); i++)
-            out.local_points[i] *= out.metric_scale;   // official: local x metric
+        out.ray_directions.resize(npix * 3);
+        out.depth_along_ray.resize(npix);
+        out.depth_z.resize(npix);
+        out.depth.resize(npix);
+        for (size_t i = 0; i < npix; i++) {
+            float x = out.local_points[3 * i];
+            float y = out.local_points[3 * i + 1];
+            float z = out.local_points[3 * i + 2];
+            float n = std::sqrt(x * x + y * y + z * z);
+            if (n < 1e-8f) n = 1e-8f;
+            out.ray_directions[3 * i] = x / n;
+            out.ray_directions[3 * i + 1] = y / n;
+            out.ray_directions[3 * i + 2] = z / n;
+            x *= out.metric_scale;
+            y *= out.metric_scale;
+            z *= out.metric_scale;
+            out.local_points[3 * i] = x;
+            out.local_points[3 * i + 1] = y;
+            out.local_points[3 * i + 2] = z;
+            out.depth_along_ray[i] = n * out.metric_scale;
+            out.depth_z[i] = z;
+            out.depth[i] = z;
+        }
 
         fetch(out_confp, 1, out.conf);                 // continuous quality
         // raw camera params -> host SVD orthogonalization + 4x4 poses;
@@ -12106,6 +13411,12 @@ VGGTRuntime::VGGTRuntime(const VGGTRuntime& weights, int n_views, int height,
 bool VGGTRuntime::run(const float* images_f32, VGGTOutputs& out) {
     if (!impl_ || !impl_->graph) return false;
     return impl_->run(images_f32, out);
+}
+
+bool VGGTRuntime::run(const float* images_f32, const GeometricInputs* geom,
+                      VGGTOutputs& out) {
+    if (!impl_ || !impl_->graph) return false;
+    return impl_->run_with_geom(images_f32, geom, out);
 }
 
 // Out-of-line so translation units holding only the hpp (e.g. the test

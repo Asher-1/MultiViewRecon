@@ -8,8 +8,8 @@
 |---|---|
 | Gate matrix (3 tiers x CPU/CUDA/Vulkan, teaser parity frames, 2026-11-28) | 9/9 PASS; threshold table in [results/gate_matrix.md](../../results/gate_matrix.md). the q5_K cells are a separate same-day 3/3 run appended to the log after the 57-cell fleet pass (raw log: gate_matrix_log_mapanything_q5_K_2026-11-28.txt) |
 | Official ETH3D 130-set 2-view protocol (parity, two-sided) | cpp f16 within 0.19% of torch on pointmaps / z-depth / ATE (0.05524 vs 0.05526, 0.04693 vs 0.04692, 0.01241 vs 0.01243); AUC@5 57.54 vs 57.38. q5_K is not the best cpp tier on any of the six headline metrics. The earlier K tier q6_K was retired on 2026-11-28 (no headline best on the 2026-11-27 table; measured table kept: `bench_official_eth3d_mapanything_q6_K.md`). The torch column reproduced the 2026-10-06 run bit-exactly; q5_K is a size tier (0.90 GB = 68% of q8_0), not a headline winner |
-| TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets) | f16 / q5_K: AUC@5 55.4 / 53.7, pointmaps 0.0560 / 0.0571, depth 0.0458 / 0.0470, ATE 0.0235 / 0.0243, rot 1.267 / 1.314° |
-| Real-scene reconstruction (courtyard, window [5,0]) | cpp f16 within 0.11% of torch on every depth / cloud metric (largest gap on SqRel: 0.00699 vs 0.00698); pose diff of f16 vs torch 0.0087 deg / 1.5 mm. |
+| TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets) | default all-priors arm — f16 / q5_K: AUC@5 98.3 / 97.7, pointmaps 0.0489 / 0.0489, depth 0.0433 / 0.0435, ATE 0.0092 / 0.0088, rot 0.236 / 0.290° (images-only ablation: AUC@5 55.4, pointmaps 0.0560, depth 0.0458) |
+| Real-scene reconstruction (courtyard, window [5,0]) | cpp f16 within 0.69% of torch on every depth / cloud metric (largest gap on AbsRel: 0.01845 vs 0.01858); pose diff of f16 vs torch 0.0090 deg / 1.4 mm. |
 | Speed (518x518x2 steady-state P50) | CUDA q8_0 1.91x vs the official fp32 forward, q5_K 1.85x, f16 1.20x; Vulkan q8_0 1.30x. |
 
 ## 2. End-to-end accuracy charts
@@ -61,7 +61,24 @@ Tier ranking over the cpp tiers (best / worst value per metric):
 
 Raw tables: `results/mapanything/bench_official_eth3d*.md` (torch + f16 in `bench_official_eth3d_mapanything.md`, each quant tier cpp-only); protocol: official `mapanything` benchmarking split, `ResizedDataset` (seed 777, 10 random walks per scene, 2 views, covisibility >= 0.025) with the official metric functions; lower is better except the AUC / inlier columns.
 
-### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, C++ f16 / shipped tier)
+### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, default arm)
+
+**Default arm = all available official ETH3D GT priors fed natively in C++** (rays + depth_along_ray + camera poses (quats/trans) + metric scale); the other five fleet models have no prior input path and stay images-only. This prior arm is an oracle-prior condition (GT ETH3D inputs), explicitly labelled and not disguised as same-input.
+
+| Metric | cpp f16 | cpp q5_K |
+|---|---|---|
+| pointmaps_abs_rel down | 0.0489 | 0.0489 |
+| z_depth_abs_rel down | 0.0433 | 0.0435 |
+| pose_ate_rmse down | 0.0092 | 0.0088 |
+| pose_auc_5 up | 98.3 | 97.7 |
+| rot_err_deg down | 0.236 | 0.290 |
+| metric_scale_abs_rel down | 0.0357 | 0.0356 |
+
+f16 per-view curve (2 → 4 → 8 → 16 views): AUC@5 100.0 → 99.7 → 97.7 → 95.6; ATE RMSE 0.0077 → 0.0096 → 0.0107 → 0.0088. Raw JSONs: `results/fleet/multiview/mapanything_{f16,q5_K}_all_priors.json`; the same sampler, official metric code and equal-weight-per-view-count aggregation as the fleet chart (`scripts/bench_multiview_fleet.py`).
+
+Root-cause controls for the images-only ablation (`results/fleet/mapanything_rootcause.json`, script `scripts/diag_mapanything_multiview.py`): the low images-only multi-view numbers are the checkpoint's images-only behaviour, not a harness/metric bug. The ray/depth/camera INPUT encoders are inactive in images-only inference (outputs equal the official `images_only` probs=0 config to max |diff| 0.0; the C++ GGUF retains those encoders and selects them via `RuntimeOptions::geom_priors`; `--prior auto` enables all of them by default). On paired nested-prefix walks (33 walks, same frames/order) images-only dense errors are flat/improving from 2 to 16 views (pointmaps 0.0583 -> 0.0561, depth 0.0490 -> 0.0505) while AUC@5 56.4 -> 51.7 and ATE 0.0160 -> 0.0283: most of the independent-walk fleet drop (AUC@5 56.9 -> 46.8, ATE 0.0066 -> 0.0387) is set difficulty, with a smaller real pose-degradation component. Multi-view context helps (first 2 views of a 16-view forward: AUC@5 63.64, ATE 0.0218, pointmaps 0.0586 vs standalone 2-view 54.55 / 0.0287 / 0.0837). Details in `results/fleet/README.md`.
+
+Images-only ablation (same 50 sets/frames, geometric inputs inactive — the pre-2026-12-21 same-input condition):
 
 | Metric | cpp f16 | cpp q5_K |
 |---|---|---|
@@ -72,25 +89,37 @@ Raw tables: `results/mapanything/bench_official_eth3d*.md` (torch + f16 in `benc
 | rot_err_deg down | 1.267 | 1.314 |
 | metric_scale_abs_rel down | 0.1631 | 0.1629 |
 
-f16 per-view curve (2 → 4 → 8 → 16 views): AUC@5 56.9 → 61.5 → 56.5 → 46.8; ATE RMSE 0.0066 → 0.0199 → 0.0288 → 0.0387. Raw JSONs: `results/fleet/multiview/mapanything_{f16,q5_K}.json`; the same sampler, official metric code and equal-weight-per-view-count aggregation as the fleet chart (`scripts/bench_multiview_fleet.py`).
+images-only f16 per-view AUC@5: 56.9 → 61.5 → 56.5 → 46.8. Raw JSONs: `results/fleet/multiview/mapanything_{f16,q5_K}.json`.
 
-Root-cause controls (`results/fleet/mapanything_rootcause.json`, script `scripts/diag_mapanything_multiview.py`): the low multi-view numbers are the checkpoint's images-only behaviour, not a harness/metric bug. The ray/depth/camera INPUT encoders are inactive in images-only inference (outputs equal the official `images_only` probs=0 config to max |diff| 0.0; the C++ builder drops those encoders). Supplying GT ray directions (`calibrated_sfm`) improves the 16-view means: AUC@5 46.55 -> 59.85, ATE 0.0390 -> 0.0228, pointmaps 0.0618 -> 0.0532, depth 0.0555 -> 0.0350, ray error 1.12 -> 0.28 deg. On paired nested-prefix walks (33 walks, same frames/order) dense errors are flat/improving from 2 to 16 views (pointmaps 0.0583 -> 0.0561, depth 0.0490 -> 0.0505) while AUC@5 56.4 -> 51.7 and ATE 0.0160 -> 0.0283: most of the independent-walk fleet drop (AUC@5 56.9 -> 46.8, ATE 0.0066 -> 0.0387) is set difficulty, with a smaller real pose-degradation component. Multi-view context helps (first 2 views of a 16-view forward: AUC@5 63.64, ATE 0.0218, pointmaps 0.0586 vs standalone 2-view 54.55 / 0.0287 / 0.0837). Details in `results/fleet/README.md`.
+Two-sided control on the identical 50 sets (same sampler/metric code; official PyTorch `scripts/bench_multiview_torch.py --prior all` vs `--prior none`):
+
+| Arm | pointmaps | z_depth | ATE | AUC@5 | rot° | metric_scale | ray° |
+|---|---|---|---|---|---|---|---|
+| C++ f16 — all priors (default) | 0.0489 | 0.0433 | 0.0092 | 98.3 | 0.236 | 0.0357 | 0.243 |
+| C++ q5_K — all priors | 0.0489 | 0.0435 | 0.0088 | 97.7 | 0.290 | 0.0356 | 0.244 |
+| official torch — all priors | 0.0489 | 0.0433 | 0.0093 | 98.3 | 0.236 | 0.0366 | 0.243 |
+| C++ f16 — images-only ablation | 0.0560 | 0.0458 | 0.0235 | 55.4 | 1.267 | 0.1631 | 0.928 |
+| official torch — images-only | 0.0561 | 0.0459 | 0.0236 | 55.4 | 1.271 | 0.1635 | 0.931 |
+
+C++ f16 all-priors vs official torch all-priors: max relative difference 0.0095 across pointmaps / z-depth / ATE (C++ native multimodal path reproduces the official forward on all 50 sets).
+
+Raw JSONs: `results/fleet/multiview/mapanything_{f16,q5_K}_all_priors.json` (C++ default), `results/fleet/multiview/mapanything_{f16,q5_K}.json` (C++ images-only ablation), `results/fleet/multiview_torch_mapanything_all.json` and `results/fleet/multiview_torch_mapanything.json` (official PyTorch). The historical `results/fleet/multiview_torch_mapanything_intrinsics.json` (GT-intrinsics-only arm) is retained as superseded evidence.
 
 ## 4. Real-scene reconstruction comparison (courtyard, window [5,0])
 
 | metric | torch | f16 | q8_0 | q5_K |
 |--------|--------|--------|--------|--------|
-| AbsRel | 0.077096 | 0.077146 | 0.077233 | 0.077955 |
-| SqRel | 0.006985 | 0.006993 | 0.007006 | 0.007112 |
-| RMSE | 0.078520 | 0.078560 | 0.078627 | 0.079231 |
-| RMSE-log | 0.091700 | 0.091755 | 0.091847 | 0.092669 |
-| d1 | 0.990103 | 0.989999 | 0.990102 | 0.990035 |
-| accuracy | 0.046351 | 0.046304 | 0.046358 | 0.046751 |
-| completeness | 0.060061 | 0.060088 | 0.060155 | 0.060815 |
-| chamfer | 0.053206 | 0.053196 | 0.053257 | 0.053783 |
-| fscore | 0.587795 | 0.587891 | 0.587566 | 0.585815 |
-| rot_deg | nan | 0.008652 | 0.017601 | 0.096725 |
-| trans_m | nan | 0.001546 | 0.008054 | 0.035480 |
+| AbsRel | 0.018576 | 0.018448 | 0.018591 | 0.020185 |
+| SqRel | 0.000592 | 0.000588 | 0.000595 | 0.000664 |
+| RMSE | 0.020621 | 0.020570 | 0.020661 | 0.021689 |
+| RMSE-log | 0.028353 | 0.028218 | 0.028447 | 0.030576 |
+| d1 | 0.999136 | 0.999136 | 0.999114 | 0.998994 |
+| accuracy | 0.008615 | 0.008562 | 0.008571 | 0.008953 |
+| completeness | 0.014638 | 0.014616 | 0.014637 | 0.014908 |
+| chamfer | 0.011626 | 0.011589 | 0.011604 | 0.011931 |
+| fscore | 0.984303 | 0.984333 | 0.984295 | 0.984306 |
+| rot_deg | nan | 0.009014 | 0.023317 | 0.095328 |
+| trans_m | nan | 0.001425 | 0.005293 | 0.031908 |
 
 depth = local_points[..., 2] (camera z, metric), scale-aligned to the GT avg_dis factor (repo protocol); pose diff = cpp vs torch (mean over views, metric frames). Full per-view numbers: [recon_comparison.md](recon_comparison.md).
 
@@ -113,6 +142,8 @@ depth = local_points[..., 2] (camera z, metric), scale-aligned to the GT avg_dis
 Speedup = torch fp32 / cpp on the same device (torch has no Vulkan baseline: the Vulkan speedup uses the CUDA torch forward as reference; the torch CPU column keeps the 2026-09-22/23 exclusive measurement). CUDA/Vulkan 10 repeats / 3 warm-up, CPU 3 repeats / 1 warm-up. The f16 GGUF stages F16 weights as F32 since 2026-10-17, so f16 is the accuracy tier and q8_0 the speed tier. Paired old/new-binary A/B of these numbers and their attribution: [results/latency_ab_2026-11-27.md](../../results/latency_ab_2026-11-27.md). Raw JSONs: `results/mapanything/latency_*.json`, `bench_torch_*.json`.
 
 mapanything's three backends were re-measured on 2026-11-28 after its q5_K tier was added, in a heavier shared-load session than the 2026-11-27 fleet pass: its f16 control reads CUDA 206.8 ms vs 184.0 (+12%), Vulkan 195.9 vs 159.3 (+23%), CPU 11473 vs 11362 (+1%) — compare its tiers with each other, not with the other models' rows.
+
+Default-arm all-priors latency (S=2 square, same shared-load session): CUDA f16 264.2 ms / q8_0 152.2 ms / q5_K 157.3 ms; Vulkan f16 183.4 ms / q8_0 176.8 ms / q5_K 187.1 ms. Images-only latency above is the same-input speed baseline; raw JSONs: `results/fleet/latency_mapanything_518x518x2_all_priors_*.json`.
 
 ## 6. Reproduce
 
@@ -138,5 +169,15 @@ python3 benchmarks/bench_latency.py --cli build-cuda/bin/vggt-cli --models-dir m
 python3 scripts/plot_charts_model.py --arch mapanything \
   --gate-log benchmarks/results/mapanything/gate_matrix_log_2026-11-28.txt \
   --torch-prefix <torch-dump> --cpp-prefix <cpp-f16-dump>
+# multimodal default arm (all priors): C++ + official PyTorch 50-set controls
+python3 scripts/bench_multiview_fleet.py --arch mapanything \
+    --cli build-cuda/bin/vggt-cli --gguf models/gguf/mapanything-f16.gguf \
+    --resolution 518x336 --views 2,4,8,16 --prior auto \
+    --out benchmarks/results/fleet/multiview/mapanything_f16_all_priors.json
+python3 scripts/bench_multiview_torch.py --arch mapanything --prior all \
+    --out benchmarks/results/fleet/multiview_torch_mapanything_all.json
+python3 scripts/test_multimodal_parity.py --arch mapanything \
+    --cli build-cuda/bin/vggt-cli --gguf models/gguf/mapanything-f16.gguf \
+    --quant f16   # repeat per tier x CPU/CUDA/Vulkan build
 ```
 

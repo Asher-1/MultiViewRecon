@@ -19,10 +19,17 @@ Key mapping (torch -> mapggml GGUF):
   dense_head.1.*              -> dr.*   (DPTRegressionProcessor: conv1, conv2.0/2)
   pose_head.*                 -> cam.*  (proj + 2 ResConv + more_mlps + fc_t/fc_rot(4))
   scale_head.*                -> scl.*  (MLPHead: proj + 2x[lin+relu] + output_proj)
-  DROPPED: geometric-input encoders (cam_rot/cam_trans/depth/ray_dirs/
-  scale/depth_scale) — only used when geometric inputs are provided.  The
-  fusion_norm_layer is KEPT: the official forward applies it to the encoder
-  features UNCONDITIONALLY, even with images_only inputs.
+  geometric-input encoders    -> kept under their official names:
+      ray_dirs_encoder.* / depth_encoder.* (DenseRepresentationEncoder:
+          PixelUnshuffle(14) + conv3x3 stack + LN, no PE)
+      cam_rot_encoder.* / cam_trans_encoder.* /
+      depth_scale_encoder.* / cam_trans_scale_encoder.*
+          (GlobalRepresentationEncoder MLPs + LN)
+      fusion_norm_layer.* (always applied to the fused encoder features,
+          including images-only mode)
+  The C++ runtime only builds the geometric-encoder branches when the
+  corresponding prior modality is requested (RuntimeOptions::geom_priors),
+  so the images-only graph and latency are unchanged.
 
 Architecture metadata: general.architecture="mapanything", patch 14,
 dim 1536, heads 24, enc_depth 24, is_depth 16, AAT swiglu hidden 4096,
@@ -61,6 +68,8 @@ FILE_TYPE = {
 _LINEAR_PAT = re.compile(
     r"\.(attn\.(qkv|q|k|v|proj)|mlp\.(w12|w3)|fc_t|fc_rot|more_mlps\.[02]|"
     r"output_proj|proj|mlp\.[01]\.0)\.weight$"
+    r"|^(cam_rot_encoder|cam_trans_encoder|cam_trans_scale_encoder|"
+    r"depth_scale_encoder)\.encoder\.\d+(\.\d+)*\.weight$"
 )
 
 
@@ -88,7 +97,13 @@ def rename_key(k: str) -> str | None:
         return "scl." + k[len("scale_head."):]
     if k.startswith("fusion_norm_layer."):
         return k  # applied to encoder features even in images_only mode
-    return None  # geometric-input encoders: unused
+    if k.startswith((
+        "ray_dirs_encoder.", "depth_encoder.",
+        "cam_rot_encoder.", "cam_trans_encoder.",
+        "cam_trans_scale_encoder.", "depth_scale_encoder.",
+    )):
+        return k  # optional geometric-input encoders
+    return None
 
 
 def quantize_k(ctypes_lib, t, qt):
@@ -206,10 +221,12 @@ def main() -> None:
         "mapanything.pose_rot_dim": 4,        # quaternion
         "mapanything.img_mean": mean,
         "mapanything.img_std": std,
+        "mapanything.multimodal": 1,
         "mapanything.notes": "dense 6ch = raydirs(3 unit-sphere) + depth(exp) "
                              "+ conf(1+exp) + mask(sigmoid); pose t(3)+quat(4, "
                              "L2-normalized); scale = exp from the scale token; "
-                             "ref-view PE = is_view_pe row 0 added to view 0.",
+                             "ref-view PE = is_view_pe row 0 added to view 0; "
+                             "optional geometric encoders kept for ray/depth/pose priors.",
     }
 
     if args.dry_run:
@@ -222,8 +239,8 @@ def main() -> None:
     for k, v in meta.items():
         if isinstance(v, list):
             out.add_array(k, list(v))
-        elif isinstance(v, int):
-            out.add_uint32(k, v)
+        elif isinstance(v, (int, bool)):
+            out.add_uint32(k, int(v))
         else:
             out.add_string(k, str(v))
     out.add_uint32("general.file_type", FILE_TYPE[args.outtype])

@@ -38,6 +38,17 @@ public:
                       int w, const RuntimeOptions& opts) = 0;
     // One inference: imgs is (S,3,H,W) C-order f32 in [0,1].
     virtual bool run(const float* imgs, VGGTOutputs& out) = 0;
+    // Multimodal inference entry: geom carries optional prior inputs for
+    // builders that support them (mapanything / pi3x). The default rejects
+    // non-empty priors instead of silently ignoring them.
+    virtual bool run_with_geom(const float* imgs, const GeometricInputs* geom,
+                               VGGTOutputs& out) {
+        if (geom && geom->has_any()) {
+            log_error("architecture does not support optional geometric inputs");
+            return false;
+        }
+        return run(imgs, out);
+    }
 };
 
 // Registry of architecture-keyed factories. Keys are the normalized

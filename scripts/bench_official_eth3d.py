@@ -182,14 +182,46 @@ class MapAnythingLocalWrapper:
     batches carry raw [0,1] images (transform='imgnorm'); the uniception
     encoder only ASSERTS the declared normalization and never converts, so
     the wrapper applies the ImageNet constants itself (matching the C++
-    in-graph normalization) and declares 'dinov2'."""
+    in-graph normalization) and declares 'dinov2'.
+
+    prior_modes is the canonical modality set (subset of rays/intrinsics,
+    depth, poses).  An empty set is the images-only arm (all geometric probs
+    zero).  Prior modalities are fed with the official forward keys
+    (ray_directions_cam / depth_along_ray / camera_pose_quats+trans /
+    is_metric_scale); the intrinsics modality first converts the batch's
+    resize-adjusted per-view pixel K with the official
+    get_rays_in_camera_frame(normalize_to_unit_sphere=True).  The legacy
+    prior_intrinsics=True flag maps to prior_modes={"rays"}."""
 
     def __init__(self, ckpt_dir):
         from mapanything.models.mapanything.model import MapAnything
         self.model = MapAnything.from_pretrained(str(ckpt_dir)).cuda().eval()
+        self._orig_geom_cfg = dict(self.model.geometric_input_config)
+
+    def _set_geom_cfg(self, modes):
+        use_rays = "rays" in modes or "intrinsics" in modes
+        use_depth = "depth" in modes
+        use_pose = "poses" in modes
+        if not modes:
+            self.model.geometric_input_config.update(
+                overall_prob=0.0, dropout_prob=1.0, ray_dirs_prob=0.0,
+                depth_prob=0.0, cam_prob=0.0, sparse_depth_prob=0.0,
+                depth_scale_norm_all_prob=0.0, pose_scale_norm_all_prob=0.0)
+        else:
+            self.model.geometric_input_config.update(
+                overall_prob=1.0, dropout_prob=0.0,
+                ray_dirs_prob=1.0 if use_rays else 0.0,
+                depth_prob=1.0 if use_depth else 0.0,
+                cam_prob=1.0 if use_pose else 0.0,
+                sparse_depth_prob=0.0,
+                depth_scale_norm_all_prob=0.0,
+                pose_scale_norm_all_prob=0.0)
 
     @torch.no_grad()
-    def __call__(self, batch):
+    def __call__(self, batch, prior_intrinsics=False, prior_modes=None):
+        modes = (set(prior_modes) if prior_modes is not None
+                 else ({"rays"} if prior_intrinsics else set()))
+        self._set_geom_cfg(modes)
         mean = torch.tensor([0.485, 0.456, 0.406],
                             device="cuda").view(1, 3, 1, 1)
         std = torch.tensor([0.229, 0.224, 0.225],
@@ -197,12 +229,38 @@ class MapAnythingLocalWrapper:
         imgs = torch.stack([v["img"] for v in batch], dim=1).cuda()
         imgs = (imgs - mean) / std
         S = imgs.shape[1]
-        views = [{"img": imgs[:, v], "data_norm_type": ["dinov2"]}
-                 for v in range(S)]
+        ray_dirs = None
+        if "rays" in modes or "intrinsics" in modes:
+            ray_dirs = []
+            for v in range(S):
+                if "rays" in modes:
+                    ray_dirs.append(batch[v]["ray_directions_cam"])
+                else:
+                    from mapanything.utils.geometry import (
+                        get_rays_in_camera_frame,
+                    )
+                    H, W = batch[v]["img"].shape[-2:]
+                    _, r = get_rays_in_camera_frame(
+                        batch[v]["camera_intrinsics"], H, W,
+                        normalize_to_unit_sphere=True)
+                    ray_dirs.append(r)
+        views = []
+        for v in range(S):
+            d = {"img": imgs[:, v], "data_norm_type": ["dinov2"],
+                 "is_metric_scale": batch[v]["is_metric_scale"]}
+            if ray_dirs is not None:
+                d["ray_directions_cam"] = ray_dirs[v]
+            if "depth" in modes:
+                d["depth_along_ray"] = batch[v]["depth_along_ray"]
+            if "poses" in modes:
+                d["camera_pose_quats"] = batch[v]["camera_pose_quats"]
+                d["camera_pose_trans"] = batch[v]["camera_pose_trans"]
+            views.append(d)
         res = self.model(views)
         keys = ("pts3d", "pts3d_cam", "ray_directions", "depth_along_ray",
-                "cam_trans", "cam_quats", "conf", "metric_scaling_factor")
-        return [{k: res[v][k] for k in keys} for v in range(S)]
+                "cam_trans", "cam_quats", "conf", "metric_scaling_factor",
+                "non_ambiguous_mask", "non_ambiguous_mask_logits")
+        return [{k: res[v][k] for k in keys if k in res[v]} for v in range(S)]
 
 
 class Pi3LocalWrapper:
@@ -247,7 +305,12 @@ class Pi3XLocalWrapper:
     official forward ALREADY multiplies local_points/points/cam_trans by the
     metric scale (pi3x.py decode_tail) and returns the exp'd factor as
     `metric` -- exposed here as metric_scaling_factor (optional key in the
-    official benchmark)."""
+    official benchmark).
+
+    prior_modes is the canonical modality subset (intrinsics, rays, depth,
+    poses).  Missing modalities are not passed to forward (images-only when
+    empty); prior_intrinsics=True maps to {intrinsics}.  Note official Pi3X
+    requires rays/intrinsics whenever poses are passed."""
 
     def __init__(self, ckpt_dir):
         sys.path.insert(0, str(CPP / "third_party" / "pi3-src"))
@@ -258,20 +321,36 @@ class Pi3XLocalWrapper:
         self._mat_to_quat = mat_to_quat
 
     @torch.no_grad()
-    def __call__(self, batch):
+    def __call__(self, batch, prior_intrinsics=False, prior_modes=None):
+        modes = (set(prior_modes) if prior_modes is not None
+                 else ({"intrinsics"} if prior_intrinsics else set()))
         imgs = torch.stack([v["img"] for v in batch], dim=1).cuda()
-        preds = self.model(imgs)
+        kwargs = {}
+        if "intrinsics" in modes:
+            kwargs["intrinsics"] = torch.stack(
+                [v["camera_intrinsics"] for v in batch], dim=1).cuda()
+        elif "rays" in modes:
+            kwargs["rays"] = torch.stack(
+                [v["ray_directions_cam"] for v in batch], dim=1).cuda()
+        if "depth" in modes:
+            # pi3x `depths` are z-depth maps (dataset depthmap = depth_along_ray
+            # * ray_z), matching its z-depth local-point convention.
+            kwargs["depths"] = torch.stack(
+                [v["depthmap"][..., 0] for v in batch], dim=1).cuda()
+        if "poses" in modes:
+            kwargs["poses"] = torch.stack(
+                [v["camera_pose"] for v in batch], dim=1).cuda()
+        preds = self.model(imgs, **kwargs)
         ext = preds["camera_poses"]
         cam_trans = ext[..., :3, 3]
         cam_quats = self._mat_to_quat(ext[..., :3, :3])
         pts3d_cam = preds["local_points"]
         dal = torch.norm(pts3d_cam, dim=-1, keepdim=True)
-        rays = pts3d_cam / dal
         msf = preds["metric"].float().reshape(1).cuda()
         n_views = ext.shape[1]
         return [{"pts3d": preds["points"][:, v],
                  "pts3d_cam": pts3d_cam[:, v],
-                 "ray_directions": rays[:, v],
+                 "ray_directions": preds["rays"][:, v],
                  "depth_along_ray": dal[:, v],
                  "cam_trans": cam_trans[:, v],
                  "cam_quats": cam_quats[:, v],
@@ -485,6 +564,14 @@ def cpp_predictions(views, args):
             pts = torch.from_numpy(
                 np.fromfile(f"{prefix}.points.bin", dtype=np.float32)
                 .reshape(S, H, W, 3)).unsqueeze(0).cuda()
+            rays_file = Path(f"{prefix}.ray_directions.bin")
+            rays = None
+            if args.arch == "pi3x" and rays_file.exists():
+                # official output contract: rays is the model's ray head
+                # (`preds["rays"]`), emitted explicitly by the CLI
+                rays = torch.from_numpy(
+                    np.fromfile(rays_file, dtype=np.float32)
+                    .reshape(S, H, W, 3)).unsqueeze(0).cuda()
             scale = (float(np.fromfile(f"{prefix}.scale.bin",
                                        dtype=np.float32)[0])
                      if args.arch in ("pi3x", "pi4") else None)
@@ -492,15 +579,34 @@ def cpp_predictions(views, args):
             ext = torch.from_numpy(
                 np.fromfile(f"{prefix}.pose.bin", dtype=np.float32)
                 .reshape(S, 4, 4)).unsqueeze(0).cuda()
-            rays = torch.from_numpy(
+            # Official MapAnything output contract (2026-12-21): explicit
+            # unit ray_directions + metric depth_along_ray files, and
+            # .local_points.bin is the metric camera-frame pts3d_cam
+            # (= ray_directions * depth_along_ray). Legacy outputs (before
+            # the multimodal integration) stored unit rays in local_points
+            # and depth_along_ray in .depth.bin; fall back to that layout.
+            ray_path = Path(f"{prefix}.ray_directions.bin")
+            dal_path = Path(f"{prefix}.depth_along_ray.bin")
+            lp_new = torch.from_numpy(
                 np.fromfile(f"{prefix}.local_points.bin", dtype=np.float32)
-                .reshape(S, H, W, 3)).unsqueeze(0).cuda()  # unit-sphere dirs
-            dal = torch.from_numpy(
-                np.fromfile(f"{prefix}.depth.bin", dtype=np.float32)
-                .reshape(S, H, W)).unsqueeze(0).cuda()  # already x scale
+                .reshape(S, H, W, 3)).unsqueeze(0).cuda()
+            if ray_path.exists() and dal_path.exists():
+                rays = torch.from_numpy(
+                    np.fromfile(ray_path, dtype=np.float32)
+                    .reshape(S, H, W, 3)).unsqueeze(0).cuda()
+                dal = torch.from_numpy(
+                    np.fromfile(dal_path, dtype=np.float32)
+                    .reshape(S, H, W)).unsqueeze(0).unsqueeze(-1).cuda()
+                pts3d_cam = lp_new
+            else:
+                rays = lp_new
+                dal = torch.from_numpy(
+                    np.fromfile(f"{prefix}.depth.bin", dtype=np.float32)
+                    .reshape(S, H, W)).unsqueeze(0).unsqueeze(-1).cuda()
+                pts3d_cam = rays * dal
             conf = torch.from_numpy(
                 np.fromfile(f"{prefix}.conf.bin", dtype=np.float32)
-                .reshape(S, H, W, 1)).unsqueeze(0).cuda()
+                .reshape(S, H, W)).unsqueeze(0).cuda()
             pts = torch.from_numpy(
                 np.fromfile(f"{prefix}.points.bin", dtype=np.float32)
                 .reshape(S, H, W, 3)).unsqueeze(0).cuda()
@@ -522,7 +628,8 @@ def cpp_predictions(views, args):
         cam_trans = ext[..., :3, 3]
         cam_quats = mat_to_quat(ext[..., :3, :3])
         dal = torch.norm(lp, dim=-1, keepdim=True)
-        rays = lp / dal
+        if rays is None:
+            rays = lp / dal
         msf = (torch.full((1,), scale, dtype=torch.float32, device="cuda")
                if scale is not None else None)
         return [{"pts3d": pts[:, v], "pts3d_cam": lp[:, v],
@@ -534,19 +641,17 @@ def cpp_predictions(views, args):
                  **({"metric_scaling_factor": msf} if msf is not None else {})}
                 for v in range(S)]
     if args.arch == "mapanything":
-        # The official MapAnything contract: local_points are UNIT ray dirs,
-        # pts3d_cam = ray_dirs * depth_along_ray; the C++ .depth/.points are
-        # already multiplied by the metric scale, matching the official
-        # adaptor outputs (cam_trans likewise; rays and quats unscaled).
+        # The official MapAnything contract: explicit unit ray_directions,
+        # metric depth_along_ray, pts3d_cam = ray_directions * depth_along_ray
+        # (metric); C++ .local_points.bin is already pts3d_cam.
         from vggt_omega.utils.rotation import mat_to_quat
         cam_trans = ext[..., :3, 3]
         cam_quats = mat_to_quat(ext[..., :3, :3])
-        pts3d_cam = rays * dal[..., None]
         msf = torch.full((1,), scale, dtype=torch.float32,
                          device="cuda")  # (B,) shared across views
         return [{"pts3d": pts[:, v], "pts3d_cam": pts3d_cam[:, v],
                  "ray_directions": rays[:, v],
-                 "depth_along_ray": dal[:, v, None],
+                 "depth_along_ray": dal[:, v],
                  "cam_trans": cam_trans[:, v],
                  "cam_quats": cam_quats[:, v],
                  "conf": conf[:, v],

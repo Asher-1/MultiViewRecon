@@ -61,7 +61,7 @@ Tier ranking over the cpp tiers (best / worst value per metric):
 
 Raw tables: `results/dust3r/bench_official_eth3d*.md` (torch + f16 in `bench_official_eth3d_dust3r.md`, each quant tier cpp-only); protocol: official `mapanything` benchmarking split, `ResizedDataset` (seed 777, 10 random walks per scene, 2 views, covisibility >= 0.025) with the official metric functions; lower is better except the AUC / inlier columns.
 
-### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, C++ f16 / shipped tier)
+### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, default arm)
 
 Dust3r is pair-wise (S=2 only) and has no multi-view accuracy point; the 130-set 2-view parity table above is its accuracy evidence.
 

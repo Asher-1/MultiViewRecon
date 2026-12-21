@@ -179,9 +179,13 @@ def _save_vggt(prefix, s, h, w):
 def _save_pi3_family(prefix, s, h, w, pose_n):
     """pi3/pi3x/mapanything contract: .pose.bin holds ROW-MAJOR
     camera-to-world 4x4 (translations already in metric scale for pi3x /
-    mapanything; raw scale-invariant for pi3), local_points are metric
-    camera-frame points (pi3/pi3x) or unit ray dirs (mapanything), .points.bin
-    is the world-frame cloud, .scale.bin the metric factor (absent for pi3)."""
+    mapanything; raw scale-invariant for pi3), local_points are the metric
+    camera-frame point map (pi3/pi3x: local_points; mapanything: official
+    pts3d_cam = ray_directions * depth_along_ray), .points.bin is the
+    world-frame cloud, .scale.bin the metric factor (absent for pi3).
+    MapAnything/pi3x additionally emit .ray_directions.bin,
+    .depth_along_ray.bin, .depth_z.bin (+ mapanything .intrinsics.bin,
+    .non_ambiguous_mask*.bin)."""
     pose = np.fromfile(f"{prefix}.pose.bin", dtype=np.float32).reshape(s, 4, 4)
     depth = np.fromfile(f"{prefix}.depth.bin", dtype=np.float32).reshape(s, h, w)
     conf = np.fromfile(f"{prefix}.conf.bin", dtype=np.float32).reshape(s, h, w)

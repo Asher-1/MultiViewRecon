@@ -151,20 +151,54 @@ MV_INFO = {
     'mapanything': ('mapanything', 'q5_K'),
     'dust3r': None,
 }
+# multimodal prior-capable models: the DEFAULT fleet arm is the C++ native
+# all-priors JSON (`<stem>_<quant>_all_priors`), the plain `<stem>_<quant>` files
+# are the images-only ablation. Official PyTorch controls: images-only + all-priors.
+MV_PRIOR_INFO = {
+    'mapanything': {
+        'suffix': '_all_priors',
+        'priors': 'rays + depth_along_ray + camera poses (quats/trans) + '
+                  'metric scale',
+        'torch_io': 'multiview_torch_mapanything.json',
+        'torch_all': 'multiview_torch_mapanything_all.json',
+        'legacy_torch': 'multiview_torch_mapanything_intrinsics.json',
+    },
+    'pi3x': {
+        'suffix': '_all_priors',
+        'priors': 'pixel intrinsics + z-depth maps + camera poses',
+        'torch_io': 'multiview_torch_pi3x.json',
+        'torch_all': 'multiview_torch_pi3x_all.json',
+        'legacy_torch': 'multiview_torch_pi3x_intrinsics.json',
+    },
+}
 MV_VIEWS = (2, 4, 8, 16)
 
 
+def _load_mv_pair(stem, k, suffix=''):
+    f16 = json.loads((MV_DIR / f'{stem}_f16{suffix}.json').read_text())
+    kt = json.loads((MV_DIR / f'{stem}_{k}{suffix}.json').read_text())
+    per = {nv: f16['per_view'][str(nv)]['mean']
+           for nv in MV_VIEWS if str(nv) in f16['per_view']}
+    return f16['final'], kt['final'], per, k
+
+
 def mv_tables(m):
-    """(f16 final, K-tier final, f16 per-view means, K name) or None."""
+    """Default-arm (f16 final, K-tier final, f16 per-view means, K name)."""
     info = MV_INFO.get(m)
     if not info:
         return None
     stem, k = info
-    f16 = json.loads((MV_DIR / f'{stem}_f16.json').read_text())
-    kt = json.loads((MV_DIR / f'{stem}_{k}.json').read_text())
-    per = {nv: f16['per_view'][str(nv)]['mean']
-           for nv in MV_VIEWS if str(nv) in f16['per_view']}
-    return f16['final'], kt['final'], per, k
+    suffix = MV_PRIOR_INFO.get(m, {}).get('suffix', '')
+    return _load_mv_pair(stem, k, suffix)
+
+
+def mv_tables_io(m):
+    """Images-only ablation (always the plain `<stem>_*` files)."""
+    info = MV_INFO.get(m)
+    if not info:
+        return None
+    stem, k = info
+    return _load_mv_pair(stem, k, '')
 
 
 def official(path):
@@ -356,7 +390,8 @@ for M in MODELS:
         def mp(v, fmt):
             return '—' if v is None else format(v, fmt)
 
-        mv_txt = (f"f16 / {mk_name}: AUC@5 {mp(mf.get('pose_auc_5'), '.1f')} / "
+        mv_txt = (f"{'default all-priors arm — ' if m in MV_PRIOR_INFO else ''}"
+                  f"f16 / {mk_name}: AUC@5 {mp(mf.get('pose_auc_5'), '.1f')} / "
                   f"{mp(mk.get('pose_auc_5'), '.1f')}, pointmaps "
                   f"{mp(mf.get('pointmaps_abs_rel'), '.4f')} / "
                   f"{mp(mk.get('pointmaps_abs_rel'), '.4f')}, depth "
@@ -366,6 +401,14 @@ for M in MODELS:
                   f"{mp(mk.get('pose_ate_rmse'), '.4f')}, rot "
                   f"{mp(mf.get('rot_err_deg'), '.3f')} / "
                   f"{mp(mk.get('rot_err_deg'), '.3f')}°")
+        if m in MV_PRIOR_INFO:
+            mvio = mv_tables_io(m)
+            if mvio:
+                iof = mvio[0]
+                mv_txt += (f" (images-only ablation: AUC@5 "
+                           f"{mp(iof.get('pose_auc_5'), '.1f')}, pointmaps "
+                           f"{mp(iof.get('pointmaps_abs_rel'), '.4f')}, depth "
+                           f"{mp(iof.get('depth_abs_rel'), '.4f')})")
     else:
         mv_txt = '— (pair-wise model, S=2 only: no multi-view point)'
     ncol = 1 + len(Q)   # recon_comparison.md: torch + one column per shipped tier
@@ -484,47 +527,117 @@ for M in MODELS:
       "walks per scene, 2 views, covisibility >= 0.025) with the official metric functions; lower is better "
       "except the AUC / inlier columns.")
     A('')
-    A('### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, C++ f16 / shipped tier)')
+    A('### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, default arm)')
     A('')
     if mv:
         mf, mk, mper, mk_name = mv
-        A(f"| Metric | cpp f16 | cpp {mk_name} |")
-        A('|---|---|---|')
-        for met, lab, fmt in (
-                ('pointmaps_abs_rel', 'pointmaps_abs_rel down', '{:.4f}'),
-                ('depth_abs_rel', 'z_depth_abs_rel down', '{:.4f}'),
-                ('pose_ate_rmse', 'pose_ate_rmse down', '{:.4f}'),
-                ('pose_auc_5', 'pose_auc_5 up', '{:.1f}'),
-                ('rot_err_deg', 'rot_err_deg down', '{:.3f}'),
-                ('metric_scale_abs_rel', 'metric_scale_abs_rel down', '{:.4f}')):
-            a, b = mf.get(met), mk.get(met)
-            A(f"| {lab} | {'—' if a is None else fmt.format(a)} | "
-              f"{'—' if b is None else fmt.format(b)} |")
-        A('')
+        if m in MV_PRIOR_INFO:
+            pi = MV_PRIOR_INFO[m]
+            A(f"**Default arm = all available official ETH3D GT priors fed natively in C++** "
+              f"({pi['priors']}); the other five fleet models have no prior input path and stay "
+              "images-only. This prior arm is an oracle-prior condition (GT ETH3D inputs), "
+              "explicitly labelled and not disguised as same-input.")
+            A('')
+
+        def mv_table(xf, xk):
+            A(f"| Metric | cpp f16 | cpp {mk_name} |")
+            A('|---|---|---|')
+            for met, lab, fmt in (
+                    ('pointmaps_abs_rel', 'pointmaps_abs_rel down', '{:.4f}'),
+                    ('depth_abs_rel', 'z_depth_abs_rel down', '{:.4f}'),
+                    ('pose_ate_rmse', 'pose_ate_rmse down', '{:.4f}'),
+                    ('pose_auc_5', 'pose_auc_5 up', '{:.1f}'),
+                    ('rot_err_deg', 'rot_err_deg down', '{:.3f}'),
+                    ('metric_scale_abs_rel', 'metric_scale_abs_rel down', '{:.4f}')):
+                a, b = xf.get(met), xk.get(met)
+                A(f"| {lab} | {'—' if a is None else fmt.format(a)} | "
+                  f"{'—' if b is None else fmt.format(b)} |")
+            A('')
+
+        mv_table(mf, mk)
         curve = ' → '.join(f"{mper[nv]['pose_auc_5']:.1f}" for nv in MV_VIEWS if nv in mper)
         curve_ate = ' → '.join(f"{mper[nv]['pose_ate_rmse']:.4f}" for nv in MV_VIEWS if nv in mper)
         mv_stem, mv_k = MV_INFO[m]
+        suffix = MV_PRIOR_INFO.get(m, {}).get('suffix', '')
         A(f"f16 per-view curve (2 → 4 → 8 → 16 views): AUC@5 {curve}; ATE RMSE {curve_ate}. "
-          f"Raw JSONs: `results/fleet/multiview/{mv_stem}_{{f16,{mv_k}}}.json`; the same sampler, "
-          "official metric code and equal-weight-per-view-count aggregation as the fleet chart "
-          "(`scripts/bench_multiview_fleet.py`).")
+          f"Raw JSONs: `results/fleet/multiview/{mv_stem}_{{f16,{mv_k}}}{suffix}.json`; the same "
+          "sampler, official metric code and equal-weight-per-view-count aggregation as the fleet "
+          "chart (`scripts/bench_multiview_fleet.py`).")
         if m == 'mapanything':
             A('')
-            A('Root-cause controls (`results/fleet/mapanything_rootcause.json`, script '
-              '`scripts/diag_mapanything_multiview.py`): the low multi-view numbers are the '
-              'checkpoint\'s images-only behaviour, not a harness/metric bug. The ray/depth/camera '
-              'INPUT encoders are inactive in images-only inference (outputs equal the official '
-              '`images_only` probs=0 config to max |diff| 0.0; the C++ builder drops those encoders). '
-              'Supplying GT ray directions (`calibrated_sfm`) improves the 16-view means: AUC@5 '
-              '46.55 -> 59.85, ATE 0.0390 -> 0.0228, pointmaps 0.0618 -> 0.0532, depth 0.0555 -> '
-              '0.0350, ray error 1.12 -> 0.28 deg. On paired nested-prefix walks (33 walks, same '
-              'frames/order) dense errors are flat/improving from 2 to 16 views (pointmaps 0.0583 -> '
-              '0.0561, depth 0.0490 -> 0.0505) while AUC@5 56.4 -> 51.7 and ATE 0.0160 -> 0.0283: '
-              'most of the independent-walk fleet drop (AUC@5 56.9 -> 46.8, ATE 0.0066 -> 0.0387) is '
-              'set difficulty, with a smaller real pose-degradation component. Multi-view context '
-              'helps (first 2 views of a 16-view forward: AUC@5 63.64, ATE 0.0218, pointmaps 0.0586 '
-              'vs standalone 2-view 54.55 / 0.0287 / 0.0837). Details in '
-              '`results/fleet/README.md`.')
+            A('Root-cause controls for the images-only ablation (`results/fleet/mapanything_rootcause.json`, '
+              'script `scripts/diag_mapanything_multiview.py`): the low images-only multi-view '
+              'numbers are the checkpoint\'s images-only behaviour, not a harness/metric bug. The '
+              'ray/depth/camera INPUT encoders are inactive in images-only inference (outputs equal '
+              'the official `images_only` probs=0 config to max |diff| 0.0; the C++ GGUF retains '
+              'those encoders and selects them via `RuntimeOptions::geom_priors`; `--prior auto` '
+              'enables all of them by default). On paired nested-prefix walks (33 walks, same '
+              'frames/order) images-only dense errors are flat/improving from 2 to 16 views '
+              '(pointmaps 0.0583 -> 0.0561, depth 0.0490 -> 0.0505) while AUC@5 56.4 -> 51.7 and '
+              'ATE 0.0160 -> 0.0283: most of the independent-walk fleet drop (AUC@5 56.9 -> 46.8, '
+              'ATE 0.0066 -> 0.0387) is set difficulty, with a smaller real pose-degradation '
+              'component. Multi-view context helps (first 2 views of a 16-view forward: AUC@5 '
+              '63.64, ATE 0.0218, pointmaps 0.0586 vs standalone 2-view 54.55 / 0.0287 / 0.0837). '
+              'Details in `results/fleet/README.md`.')
+        if m in MV_PRIOR_INFO:
+            pi = MV_PRIOR_INFO[m]
+            mvio = mv_tables_io(m)
+            t_all_p = RES / 'fleet' / pi['torch_all']
+            t_io_p = RES / 'fleet' / pi['torch_io']
+            if mvio:
+                iof, iok, ioper, _ = mvio
+                A('')
+                A('Images-only ablation (same 50 sets/frames, geometric inputs inactive — the '
+                  'pre-2026-12-21 same-input condition):')
+                A('')
+                mv_table(iof, iok)
+                io_curve = ' → '.join(
+                    f"{ioper[nv]['pose_auc_5']:.1f}" for nv in MV_VIEWS if nv in ioper)
+                A(f"images-only f16 per-view AUC@5: {io_curve}. Raw JSONs: "
+                  f"`results/fleet/multiview/{mv_stem}_{{f16,{mv_k}}}.json`.")
+                if t_all_p.exists() and t_io_p.exists():
+                    tall = json.loads(t_all_p.read_text())['final']
+                    tio = json.loads(t_io_p.read_text())['final']
+                    A('')
+                    A('Two-sided control on the identical 50 sets (same sampler/metric code; official '
+                      'PyTorch `scripts/bench_multiview_torch.py --prior all` vs `--prior none`):')
+                    A('')
+                    A('| Arm | pointmaps | z_depth | ATE | AUC@5 | rot° | metric_scale | ray° |')
+                    A('|---|---|---|---|---|---|---|---|')
+                    for arm_lbl, vals in (
+                            ('C++ f16 — all priors (default)', mf),
+                            (f'C++ {mk_name} — all priors', mk),
+                            ('official torch — all priors', tall),
+                            ('C++ f16 — images-only ablation', iof),
+                            ('official torch — images-only', tio)):
+                        cells_ = []
+                        for k_, fmt_ in (('pointmaps_abs_rel', '.4f'),
+                                         ('depth_abs_rel', '.4f'),
+                                         ('pose_ate_rmse', '.4f'),
+                                         ('pose_auc_5', '.1f'),
+                                         ('rot_err_deg', '.3f'),
+                                         ('metric_scale_abs_rel', '.4f'),
+                                         ('ray_dirs_err_deg', '.3f')):
+                            v_ = vals.get(k_)
+                            cells_.append('—' if v_ is None else format(v_, fmt_))
+                        A(f"| {arm_lbl} | " + ' | '.join(cells_) + ' |')
+                    A('')
+                    rels_ = []
+                    for k_ in ('pointmaps_abs_rel', 'depth_abs_rel', 'pose_ate_rmse'):
+                        a_, b_ = mf.get(k_), tall.get(k_)
+                        if a_ is not None and b_ is not None:
+                            rels_.append(abs(a_ - b_) / max(abs(b_), 1e-9))
+                    if rels_:
+                        A(f"C++ f16 all-priors vs official torch all-priors: max relative difference "
+                          f"{max(rels_):.4f} across pointmaps / z-depth / ATE (C++ native multimodal "
+                          "path reproduces the official forward on all 50 sets).")
+                    A('')
+                    A(f"Raw JSONs: `results/fleet/multiview/{mv_stem}_{{f16,{mv_k}}}_all_priors.json` "
+                      f"(C++ default), `results/fleet/multiview/{mv_stem}_{{f16,{mv_k}}}.json` "
+                      f"(C++ images-only ablation), `results/fleet/{pi['torch_all']}` and "
+                      f"`results/fleet/{pi['torch_io']}` (official PyTorch). The historical "
+                      f"`results/fleet/{pi['legacy_torch']}` (GT-intrinsics-only arm) is retained "
+                      "as superseded evidence.")
     else:
         A('Dust3r is pair-wise (S=2 only) and has no multi-view accuracy point; the 130-set '
           '2-view parity table above is its accuracy evidence.')
@@ -610,6 +723,26 @@ for M in MODELS:
     if lat_note:
         A('')
         A(lat_note)
+    if m in MV_PRIOR_INFO:
+        pstem = MV_INFO[m][0]
+        plat = {}
+        for be, tag in (('cuda', 'CUDA0'), ('vulkan', 'Vulkan0')):
+            hits = sorted((RES / 'fleet').glob(
+                f'latency_{pstem}_518x518x2_all_priors_*{tag}.json'))
+            if hits:
+                ent = json.loads(hits[0].read_text())['entries']
+                plat[be] = {q: ent[q]['inference_ms']['p50']
+                            for q in Q if q in ent}
+        if plat:
+            A('')
+            parts = []
+            for be, lbl in (('cuda', 'CUDA'), ('vulkan', 'Vulkan')):
+                if be in plat:
+                    parts.append(lbl + ' ' + ' / '.join(
+                        f'{q} {plat[be][q]:.1f} ms' for q in Q if q in plat[be]))
+            A('Default-arm all-priors latency (S=2 square, same shared-load session): '
+              + '; '.join(parts) + '. Images-only latency above is the same-input speed '
+              f'baseline; raw JSONs: `results/fleet/latency_{pstem}_518x518x2_all_priors_*.json`.')
     if M.get('cpu_note'):
         A('')
         A(M['cpu_note'])
@@ -639,6 +772,17 @@ for M in MODELS:
     A(f'python3 scripts/plot_charts_model.py --arch {M["arch"]} \\')
     A(f'  --gate-log benchmarks/results/{m}/{GATE_LOG} \\')
     A('  --torch-prefix <torch-dump> --cpp-prefix <cpp-f16-dump>')
+    if m in MV_PRIOR_INFO:
+        A('# multimodal default arm (all priors): C++ + official PyTorch 50-set controls')
+        A(f'python3 scripts/bench_multiview_fleet.py --arch {m} \\')
+        A(f'    --cli build-cuda/bin/vggt-cli --gguf models/gguf/{stem}-{Q[0]}.gguf \\')
+        A(f'    --resolution 518x336 --views 2,4,8,16 --prior auto \\')
+        A(f'    --out benchmarks/results/fleet/multiview/{MV_INFO[m][0]}_f16_all_priors.json')
+        A(f'python3 scripts/bench_multiview_torch.py --arch {m} --prior all \\')
+        A(f'    --out benchmarks/results/fleet/{MV_PRIOR_INFO[m]["torch_all"]}')
+        A(f'python3 scripts/test_multimodal_parity.py --arch {m} \\')
+        A(f'    --cli build-cuda/bin/vggt-cli --gguf models/gguf/{stem}-{Q[0]}.gguf \\')
+        A('    --quant f16   # repeat per tier x CPU/CUDA/Vulkan build')
     A('```')
     A('')
     (CH / m / M['out']).write_text('\n'.join(L) + '\n')

@@ -25,6 +25,61 @@
 
 namespace mapggml {
 
+// Optional geometric inputs for the multimodal models (mapanything, pi3x).
+// All buffers are flat row-major f32 in the official torch per-view layout
+// (view first). Every field is optional; nullptr / absent masks mean the
+// modality is not supplied. The runtime must have been built with the
+// matching RuntimeOptions::geom_priors bits set.
+struct GeometricInputs {
+    // Camera-frame ray directions {S,H,W,3} (unit or unnormalized; official
+    // preprocessing unit-normalizes them). Alternative to `intrinsics`.
+    const float* rays = nullptr;
+    // Per-view pixel-coordinate pinhole intrinsics {S,3,3} row-major.
+    const float* intrinsics = nullptr;
+    // Depth map {S,H,W}: mapanything depth_along_ray (official forward key);
+    // pi3x z-depth (`depths` official arg = dataset `depthmap`, NOT
+    // depth_along_ray). Positive values valid; <=0 treated as invalid.
+    const float* depth = nullptr;
+    // Z-depth {S,H,W}: mapanything official infer input (converted to depth
+    // along ray using rays/intrinsics when `depth` is null); for pi3x this
+    // is identical to `depth` (z-depth).
+    const float* depth_z = nullptr;
+    // Camera-to-world pose quaternions {S,4} (xyzw, scalar last) and
+    // translations {S,3} (official forward input).
+    const float* pose_quats = nullptr;
+    const float* pose_trans = nullptr;
+    // Camera-to-world 4x4 matrices {S,4,4} row-major OpenCV (alternative to
+    // pose_quats/pose_trans; converted on the host).
+    const float* poses = nullptr;
+    // Per-view metric-scale flag {S} (nullptr => all true, official infer
+    // default). Only used by mapanything's depth/pose scale encoders.
+    const uint8_t* is_metric_scale = nullptr;
+    // Per-view modality masks {S}; nullptr => all views active when the
+    // corresponding data pointer is present.
+    const uint8_t* use_rays = nullptr;
+    const uint8_t* use_depth = nullptr;
+    const uint8_t* use_poses = nullptr;
+    // Official infer() flags: drop the metric-scale encodings even when the
+    // modality itself is active.
+    bool ignore_depth_scale = false;
+    bool ignore_pose_scale = false;
+
+    bool has_any() const {
+        return rays || intrinsics || depth || depth_z || pose_quats ||
+               pose_trans || poses || is_metric_scale || use_rays ||
+               use_depth || use_poses;
+    }
+};
+
+// Optional geometric-prior branches built into the graph. 0 = images-only
+// graph (default, bit-identical to the images-only model path).
+//   bit 0 (1): calibration/rays condition
+//   bit 1 (2): depth condition
+//   bit 2 (4): camera-pose condition
+static constexpr unsigned kGeomPriorRays = 1u;
+static constexpr unsigned kGeomPriorDepth = 2u;
+static constexpr unsigned kGeomPriorPoses = 4u;
+
 // Explicit runtime switches. Everything that used to travel through
 // environment variables (MAPGGML_DUMP_STAGE / MAPGGML_DOT) goes through
 // this struct, so behavior is reproducible from the call site alone.
@@ -50,6 +105,11 @@ struct RuntimeOptions {
     // there. It also dequantizes Q8_0/Q4_x/Q5_x Linear weights to F32 per
     // call on CPU/CUDA, whose quantized GEMMs otherwise quantize the
     // activation too (see lin()). Off by default.
+    // NOTE (pi3x depth priors on Vulkan): the official DINOv2 depth-backbone
+    // residuals reach ~5e3 and the Vulkan fp16 shader profile diverges on
+    // that stack. Such runs require BackendOptions::vulkan_f32_accuracy =
+    // true (the BackendOptions default; the CLI enables it automatically
+    // when pi3x depth priors are supplied; the C API defaults f32_accuracy=1).
     bool f32_accuracy = false;
     // Pi4 encoder F16 activations (CUDA only): the 24-block encoder stack
     // runs with F16 activations end-to-end (one cast in after patch_embed,
@@ -85,6 +145,9 @@ struct RuntimeOptions {
     // moge2 builder.
     int out_height = 0;
     int out_width = 0;
+    // Multimodal geometric-prior graph branches (bitmask of kGeomPrior*).
+    // Only mapanything and pi3x honor this; 0 keeps the images-only graph.
+    unsigned geom_priors = 0;
 };
 
 struct VGGTOutputs {
@@ -109,8 +172,20 @@ struct VGGTOutputs {
     std::vector<float> local_points;   // {S, H, W, 3}
     std::vector<float> conf;           // {S, H, W}
     // MapAnything outputs (empty for the other builders). mask is the
-    // sigmoid probability; metric_scale = exp(scale-token head).
+    // sigmoid probability; non_ambiguous_mask is the official >0.5 bool and
+    // non_ambiguous_mask_logits its raw logit; metric_scale = exp(scale-token
+    // head). local_points follows the pi3-family contract: camera-frame
+    // metric point map (mapanything pts3d_cam = ray * depth_along_ray).
     std::vector<float> mask;           // {S, H, W}
+    std::vector<float> non_ambiguous_mask;        // {S, H, W} 0/1
+    std::vector<float> non_ambiguous_mask_logits; // {S, H, W}
+    // Multimodal outputs (mapanything / pi3x; empty otherwise): unit ray
+    // directions, metric along-ray depth, camera-frame z depth. For pi3x
+    // depth_along_ray is ||local_points|| (metric) and depth_z is the
+    // camera-frame z of local_points.
+    std::vector<float> ray_directions;   // {S, H, W, 3}
+    std::vector<float> depth_along_ray;  // {S, H, W}
+    std::vector<float> depth_z;          // {S, H, W}
     float metric_scale = 0.0f;
     // vggt-omega text alignment (enable_alignment=True checkpoints): the
     // L2-normalized language-aligned embedding {2048} read out of the
@@ -202,8 +277,12 @@ class VGGTRuntime {
     ~VGGTRuntime();
 
     // images_f32: S*3*H*W floats in [0,1], torch (S,3,H,W) order.
-    // Returns false and logs on failure.
+    // geom may be nullptr (images-only path). Returns false and logs on
+    // failure. The runtime's RuntimeOptions::geom_priors must include the
+    // bits for any supplied prior modality.
     bool run(const float* images_f32, VGGTOutputs& out);
+    bool run(const float* images_f32, const GeometricInputs* geom,
+             VGGTOutputs& out);
 
     // False when construction failed (unknown architecture / init error);
     // run() would return false as well.

@@ -10,24 +10,24 @@
 # protocol, views 2/4/8/16, 50 sets, seed 777; the 130-set 2-view official
 # slice is the C++<->torch parity protocol — see FEATURE_PARITY_AUDIT.md §6
 # for the full table):
-#   vggt-omega  DEFAULT (512). Best accuracy across the board on the multi-view
-#               protocol: pointmaps 0.0252, z_depth 0.0165, ATE 0.0075,
-#               rot 0.62°, AUC@5 82.7. Also the best-quantization-robust
-#               N-view model.
-#   mapanything Pick this when you need METRIC SCALE: metric_scale_abs_rel
-#               0.163 (best real metric head of the fleet), plus the fastest
-#               large model (CUDA q8_0 1.91x vs official torch); its low
-#               multi-view geometry (AUC@5 55.4, pointmaps 0.0560) is the
-#               checkpoint's images-only behaviour, not a harness/ray-embedding
-#               bug (ray input encoders are inactive; calibration rays lift AUC
-#               to 59.9; paired nested walks show dense errors flat from 2 to 16
-#               views — benchmarks/results/fleet/README.md).
+#   vggt-omega  DEFAULT (512). Best accuracy across the board on the images-only
+#               multi-view protocol: pointmaps 0.0252, z_depth 0.0165, ATE
+#               0.0075, rot 0.62°, AUC@5 82.7. Also the best-quantization-
+#               robust N-view model.
+#   mapanything Unified multimodal (N-view, AAT). Default fleet arm feeds ALL
+#               available official ETH3D GT priors natively in C++ (rays +
+#               depth_along_ray + camera poses + metric scale): AUC@5 98.3 /
+#               ATE 0.0092 / metric 0.036 (oracle priors). Images-only ablation:
+#               metric 0.163, AUC@5 55.4 (checkpoint behaviour); fastest large
+#               model on CUDA (q8_0 1.91x vs official torch, images-only shape).
 #   dust3r      Pick this for RESOURCE-CONSTRAINED devices or maximum
 #               THROUGHPUT: pair-wise (S=2) only, but CUDA 1.71-1.75x vs
 #               official torch, smallest quantization degradation of the
 #               whole family, and the lowest CPU latency.
-#   pi3x        Balanced alternative to vggt-omega with a published paper
-#               protocol; pi3/vggt-1b are kept for lineage/comparison.
+#   pi3x        Multimodal (pi3 + metric scale): default all-priors arm gives
+#               the best dense geometry (pointmaps 0.0117, depth 0.0062, ATE
+#               0.0043, AUC@5 88.5; oracle priors; images-only ablation 71.3).
+#               Published paper protocol; pi3/vggt-1b kept for lineage.
 #   pi4         4D scene geometry with METRIC scale + point tracking
 #               (--tracking: tracks/visibility/conf/dynamic_mask/tracks_3d).
 #   moge2       MoGe-2 (vitl): MONOCULAR affine-invariant point map +

@@ -1,6 +1,6 @@
 # Feature Parity Audit — MultiViewRecon integrated models vs the official repos, end to end
 
-> 2026-09-24 (updated through 2026-12-15). Model-by-model comparison of every inference-side feature
+> 2026-09-24 (updated through 2026-12-21). Model-by-model comparison of every inference-side feature
 > module in the official source repos (third_party/*-src + the mapanything
 > main repo) against the current C++ (src/) implementation. Every row cites
 > file-level evidence from the official side.
@@ -42,7 +42,8 @@ f16 / q8_0 / q6_K (q5_K removed 2026-09-30, dominated by q6_K; f32 retired
 | backbone + per-layer cross-view decoder | ✅ |
 | local_points / conf heads | ✅ |
 | c2w pose (SVD orthogonalization) | ✅ |
-| pi3x: metric scale head (`.scale.bin`) + ConvHead regression chain | ✅ (gate 12/12 + paper protocol pinned on 13 scenes <= 0.0021) |
+| pi3x: metric scale head (`.scale.bin`) + ConvHead regression chain |  ✅ (gate 12/12 + paper protocol pinned on 13 scenes <= 0.0021) |
+| pi3x: multimodal conditioning (official `intrinsics=` / rays / depth / poses branches) | ✅ **C++ native (2026-12-21)**: converter keeps `ray_embed` (2), `depth_encoder` (343), `depth_emb`, `pose_inject_blk` (90) = 2289 tensors; graph adds ray patch-add, DINOv2 depth encoder, 5 PRoPE pose-inject blocks + PRoPE attention behind `RuntimeOptions::geom_priors`; CLI `--intrinsics/--rays/--depth/--depth-z/--poses/--is-metric-scale`; C ABI v2 `mapggml_run_*_priors`. Official PyTorch all-priors parity gated 9/9 (f16/q8_0/q6_K x CPU/CUDA/Vulkan, all cells PASS); default 50-set arm AUC@5 88.5 / ATE 0.0043 / pointmaps 0.0117 / depth 0.0062 vs images-only ablation 71.3 / 0.0152 / 0.0354 / 0.0290. Pi3X depth input is z-depth (`depthmap`), not depth_along_ray; Vulkan uses the F32-accuracy profile automatically for depth priors (fp16 shader profile diverges on the ~5e3 depth-backbone residuals) |
 | Multi-view | ✅ |
 
 ## 3a. pi4 (yyfz233/Pi4)
@@ -64,7 +65,7 @@ f16 / q8_0 / q6_K (q5_K removed 2026-09-30, dominated by q6_K; f32 retired
 |---|---|---|
 | DINOv2 encoder + decoder + AAT | `mapanything/models/mapanything/model.py` | ✅ |
 | Output heads depth/conf/pts3d/pose/ray_dirs/non_ambiguous_mask/metric scale | same file, `[raydirs(3)\|depth(1)\|conf(1)\|mask(1)]` head | ✅ all emitted (`.mask.bin` sigmoid / `.scale.bin` exp / rays unit-sphere normalized) |
-| Geometric input injection (use_pose/use_depth/use_calibration) | `model.py` `_configure_geometric_input_config`: a **training-time random-injection config**; overall_prob=0 is images-only mode | N/A — the official inference path IS images-only; the posed/registration tasks are **evaluation-protocol layers** (GT pose used only for scale alignment), not network inputs |
+| Geometric input injection (use_pose/use_depth/use_calibration) | `model.py` `_configure_geometric_input_config` + task configs (`calibrated_sfm` rays, `mvs` rays+poses, `registration`/`depth_completion` depth, `pass_through` all); optional input encoders `ray_dirs_encoder` / `depth_encoder` / cam encoders | ✅ **C++ native (2026-12-21)**: converter keeps `ray_dirs_encoder` (18) / `depth_encoder` (18) / `cam_rot_encoder` / `cam_trans_encoder` / `cam_trans_scale_encoder` / `depth_scale_encoder` / `fusion_norm_layer` = 896 tensors; graph adds all optional branches behind `RuntimeOptions::geom_priors` (0 = bit-identical images-only). CLI flags `--rays/--intrinsics/--depth/--depth-z/--poses/--pose-quats/--pose-trans/--is-metric-scale/--ignore-depth-scale/--ignore-pose-scale`; C ABI v2; official output contract written (`.ray_directions.bin`, `.depth_along_ray.bin`, `.depth_z.bin`, `.intrinsics.bin`, `.non_ambiguous_mask*.bin`; `.local_points.bin` = metric `pts3d_cam`, `.depth.bin` = camera-z, `.conf.bin` = 1+exp). Official PyTorch all-priors parity gated 9/9 (f16/q8_0/q5_K x CPU/CUDA/Vulkan); default 50-set arm (rays + depth_along_ray + pose quats/trans + metric scale) AUC@5 98.3 / ATE 0.0092 / pointmaps 0.0489 / depth 0.0433 / scale 0.036 vs images-only ablation 55.4 / 0.0235 / 0.0560 / 0.0458 / 0.163 |
 | memory_efficient_inference / minibatch_size | `forward()` | ⚠️ semantically equivalent: the C++ single merged graph + chunked compute differs in memory behavior but outputs match (two-sided gate/bench parity) |
 | Multi-resolution / aspect ratio | many-AR configs | ✅ (official 512x336 protocol bench, two-sided parity) |
 
@@ -126,44 +127,65 @@ fp32 reference to med_rel ~3e-6 (`RESULTS.md` §41.4).
 
 ## 6. Cross-model metric comparison (TDX-style ETH3D multi-view, 2/4/8/16 views, 50 sets; 130-set 2-view parity reference)
 
-The cross-model accuracy headline is the **TDX-style ETH3D multi-view** protocol
-(official MapAnything ETH3DWAI random-walk sampler, seed 777, covisibility
-0.025, views 2/4/8/16, 50 sets = 1 per (scene, count) pair, 512x336 patch-16 /
-518x336 patch-14, equal weight per view count, C++ f16, 2026-12-17):
+The cross-model accuracy headline is the **TDX-style ETH3D multi-view
+default arm** protocol (official MapAnything ETH3DWAI random-walk sampler, seed
+777, covisibility 0.025, views 2/4/8/16, 50 sets = 1 per (scene, count) pair,
+512x336 patch-16 / 518x336 patch-14, equal weight per view count, C++ f16,
+2026-12-21). Default arm: mapanything / pi3x = ALL available official ETH3D GT
+priors fed natively in C++ (oracle priors, explicitly labelled; not
+same-input); other models images-only (no prior path). Images-only ablation:
+mapanything 0.0560 / 0.0458 / 0.0235 / 55.4 / 1.267 / 0.1631, pi3x 0.0354 /
+0.0290 / 0.0152 / 71.3 / 0.716 / 0.2567.
 
 | Model | sets | pointmaps_abs_rel | z_depth_abs_rel | ATE RMSE | AUC@5 | rot_err_deg | metric_scale_abs_rel |
 |---|---|---|---|---|---|---|---|
-| **vggt-omega** | **50** | **0.0252** | **0.0165** | **0.0075** | **82.7** | **0.618** | 0.7694 (proxy) |
-| pi4 | 50 | 0.0302 | 0.0230 | 0.0102 | 76.6 | 0.782 | 0.2024 |
-| pi3x | 50 | 0.0354 | 0.0290 | 0.0152 | 71.3 | 0.716 | 0.2567 |
-| mapanything | 50 | 0.0560 | 0.0458 | 0.0235 | 55.4 | 1.267 | **0.1631** |
-| pi3 | 50 | 0.0558 | 0.0448 | 0.0290 | 61.8 | 1.020 | 0.7348 (proxy) |
-| vggt-1b | 50 | 0.0436 | 0.0365 | 0.0196 | 61.0 | 1.288 | 0.7856 (proxy) |
+| vggt-omega (images-only) | 50 | 0.0252 | 0.0165 | 0.0075 | 82.7 | 0.618 | 0.7694 (proxy) |
+| pi4 (images-only) | 50 | 0.0302 | 0.0230 | 0.0102 | 76.6 | 0.782 | 0.2024 |
+| pi3x (all priors, oracle) | 50 | **0.0117** | **0.0062** | **0.0043** | 88.5 | 0.407 | 0.2165 |
+| mapanything (all priors, oracle) | 50 | 0.0489 | 0.0433 | 0.0092 | **98.3** | **0.236** | **0.0357** |
+| pi3 (images-only) | 50 | 0.0558 | 0.0448 | 0.0290 | 61.8 | 1.020 | 0.7348 (proxy) |
+| vggt-1b (images-only) | 50 | 0.0436 | 0.0365 | 0.0196 | 61.0 | 1.288 | 0.7856 (proxy) |
 | dust3r | — | — (pair-wise, S=2 only: no multi-view point) | — | — | — | — | — |
 
 Conclusions (answering "which model has the best metrics"):
-- **vggt-omega is first across the board** on the multi-view protocol
-  (pointmaps 0.0252, depth 0.0165, ATE 0.0075, AUC@5 82.7, rot 0.62°).
-- **pi4 is second on geometry** (0.0302 / 0.0230 / 0.0102 / AUC@5 76.6) and
-  second on real metric scale (0.202); **pi3x** third (0.0354 / 0.0290 /
-  0.0152 / AUC@5 71.3, scale 0.257).
-- **mapanything owns metric scale** (0.163, the best real metric-scale head)
-  and rays/masks, but its images-only geometry sits at the bottom of the
-  N-view models (pointmaps 0.0560, depth 0.0458, ATE 0.0235, AUC@5 55.4).
-  This is the checkpoint's images-only behaviour, not a CLI/evaluator or
-  ray-embedding bug: the 2-view slice matches the 130-set parity row (AUC@5
-  56.9 vs 57.5), official PyTorch reproduces all 50 sets, the ray/multi-camera
-  INPUT encoders are inactive in images-only mode (max |diff| 0.0 vs official
-  `images_only` config; C++ drops those encoders), and GT rays lift the
-  16-view means only to AUC@5 59.85 / ATE 0.0228. Paired nested-prefix walks
-  (33 walks, same frames/order) keep pointmaps/depth flat or improving from 2
-  to 16 views while AUC@5 56.4 -> 51.7 and ATE 0.0160 -> 0.0283: most of the
-  independent-walk fleet drop (AUC@5 56.9 -> 46.8, ATE 0.0066 -> 0.0387) is
-  set difficulty (`benchmarks/results/fleet/README.md`,
+- **vggt-omega is first across the board** on the images-only same-input
+  multi-view protocol (pointmaps 0.0252, depth 0.0165, ATE 0.0075, AUC@5 82.7,
+  rot 0.62°).
+- **pi4 is second on images-only geometry** (0.0302 / 0.0230 / 0.0102 / AUC@5
+  76.6) and second on real metric scale (0.202); **pi3x** third on the
+  images-only ablation (0.0354 / 0.0290 / 0.0152 / AUC@5 71.3, scale 0.257).
+- **Default all-priors arm (2026-12-21; oracle priors, native C++, explicitly
+  labelled and not same-input)**: only mapanything and pi3x officially accept
+  multimodal geometric conditions; the other five have no prior input path
+  and stay images-only. Fed all available official ETH3D GT priors, **pi3x**
+  leads dense geometry (pointmaps 0.0117, depth 0.0062, ATE 0.0043, AUC@5
+  88.5), and **mapanything** leads AUC@5 98.3, ATE 0.0092, rot 0.24° and
+  metric scale 0.036 (rays + depth_along_ray + camera poses + metric scale).
+  Images-only ablation for the same checkpoints: mapanything 55.4 / 0.0235 /
+  0.0560 / 0.0458 / 0.163, pi3x 71.3 / 0.0152 / 0.0354 / 0.0290 / 0.257.
+  Both C++ native prior arms are parity-gated against the official PyTorch
+  forward across CPU/CUDA/Vulkan x shipped tiers (18/18 PASS,
+  `scripts/test_multimodal_parity.py`) and reproduced on the identical 50
+  sets by `scripts/bench_multiview_torch.py --prior all`
+  (`benchmarks/results/fleet/README.md`).
+- **mapanything images-only root cause**: its low images-only geometry
+  (pointmaps 0.0560, depth 0.0458, ATE 0.0235, AUC@5 55.4) is the checkpoint's
+  images-only behaviour, not a CLI/evaluator or ray-embedding bug: the 2-view
+  slice matches the 130-set parity row (AUC@5 56.9 vs 57.5), official PyTorch
+  reproduces all 50 sets, the ray/multi-camera INPUT encoders are inactive in
+  images-only mode (max |diff| 0.0 vs official `images_only` config; the C++
+  GGUF retains those encoders and selects them via
+  `RuntimeOptions::geom_priors`; `--prior auto` enables all of them).
+- Paired nested-prefix walks (33 walks, same frames/order, images-only) keep
+  mapanything pointmaps/depth flat or improving from 2 to 16 views while
+  AUC@5 56.4 -> 51.7 and ATE 0.0160 -> 0.0283: most of the independent-walk
+  fleet drop (AUC@5 56.9 -> 46.8, ATE 0.0066 -> 0.0387) is set difficulty
+  (`benchmarks/results/fleet/README.md`,
   `benchmarks/results/fleet/mapanything_rootcause.json`).
-- **vggt-1b** fourth on geometry (AUC@5 61.0); **pi3** ties mapanything on
-  dense geometry but has the worst ATE (0.0290) of the N-view models; **dust3r**
-  is pair-wise (S=2 only) and excluded from the multi-view ranking.
+- **vggt-1b** fourth on images-only geometry (AUC@5 61.0); **pi3** ties
+  mapanything on dense geometry but has the worst ATE (0.0290) of the N-view
+  models; **dust3r** is pair-wise (S=2 only) and excluded from the multi-view
+  ranking.
 - The **130-set 2-view official protocol** (2026-11-27, 130 sets, Wx336) is
   kept as the C++↔torch parity evidence: cpp f16 is within 1% of torch on
   pointmaps / depth / ATE for six models and 3.9% for pi3 (cpp better side);

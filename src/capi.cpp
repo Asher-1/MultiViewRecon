@@ -49,13 +49,27 @@ struct Ctx {
     Backend backend;
     std::unique_ptr<VGGTRuntime> runtime;
     int cur_s = 0, cur_h = 0, cur_w = 0;
+    unsigned cur_bits = 0;
     Options opts;
 
-    bool ensure_runtime(int s, int h, int w) {
-        if (runtime && cur_s == s && cur_h == h && cur_w == w) return true;
+    bool ensure_runtime(int s, int h, int w, unsigned bits) {
+        if (runtime && cur_s == s && cur_h == h && cur_w == w &&
+            cur_bits == bits)
+            return true;
+        if ((bits & kGeomPriorDepth) && model &&
+            model->meta.architecture == "pi3x" &&
+            backend.name.rfind("Vulkan", 0) == 0 && opts.f32_accuracy == 0) {
+            set_last_error("pi3x depth prior on Vulkan requires the F32 "
+                           "accuracy profile (mapggml_options_set_f32_accuracy"
+                           "(..., 1), the default)");
+            return false;
+        }
         runtime.reset();
         cur_s = cur_h = cur_w = 0;
-        runtime.reset(new VGGTRuntime(*model, backend, s, h, w));
+        cur_bits = 0;
+        RuntimeOptions ropts;
+        ropts.geom_priors = bits;
+        runtime.reset(new VGGTRuntime(*model, backend, s, h, w, ropts));
         if (!runtime->valid()) {
             runtime.reset();
             return false;
@@ -63,9 +77,19 @@ struct Ctx {
         cur_s = s;
         cur_h = h;
         cur_w = w;
+        cur_bits = bits;
         return true;
     }
 };
+
+unsigned prior_bits_of(const mapggml_prior_inputs* p) {
+    if (!p) return 0;
+    unsigned b = 0;
+    if (p->rays || p->intrinsics) b |= kGeomPriorRays;
+    if (p->depth || p->depth_z) b |= kGeomPriorDepth;
+    if (p->poses || (p->pose_quats && p->pose_trans)) b |= kGeomPriorPoses;
+    return b;
+}
 
 // Fill `out` from a successful VGGTOutputs. All host-facing buffers are
 // malloc'd copies (the C++ vectors die with the caller's stack frame).
@@ -124,6 +148,14 @@ void assemble_result(const GGUFModel& model, const VGGTOutputs& o, int S,
     }
     out->text_embedding = dup(o.text_embedding);
     out->text_embedding_dim = (int32_t)o.text_embedding.size();
+    out->ray_directions = dup(o.ray_directions);
+    out->depth_along_ray = dup(o.depth_along_ray);
+    out->depth_z = dup(o.depth_z);
+    // mapanything: official infer() recovered pixel K; moge2/moge3:
+    // normalized K (existing contract); other architectures leave it empty.
+    out->intrinsics = dup(o.intrinsics);
+    out->non_ambiguous_mask = dup(o.non_ambiguous_mask);
+    out->non_ambiguous_mask_logits = dup(o.non_ambiguous_mask_logits);
 
     out->timings.preprocess_ms = preprocess_ms;
     out->timings.inference_ms = inference_ms;
@@ -133,18 +165,49 @@ void assemble_result(const GGUFModel& model, const VGGTOutputs& o, int S,
 }
 
 int run_common(Ctx* c, std::vector<float>& frames, int S, int H, int W,
-               double preprocess_ms, double t_entry, mapggml_result* out) {
+               const mapggml_prior_inputs* priors, double preprocess_ms,
+               double t_entry, mapggml_result* out) {
     if (!out) {
         set_last_error("result pointer is NULL");
         return -1;
     }
-    if (!c->ensure_runtime(S, H, W)) {
+    const unsigned bits = prior_bits_of(priors);
+    if (priors && bits == 0) {
+        set_last_error("prior inputs incomplete (pose_quats/pose_trans must "
+                       "be paired)");
+        return -1;
+    }
+    if (bits != 0) {
+        const std::string& arch = c->model->meta.architecture;
+        if (arch != "mapanything" && arch != "pi3x") {
+            set_last_error(("architecture '" + arch +
+                            "' does not support priors").c_str());
+            return -1;
+        }
+    }
+    if (!c->ensure_runtime(S, H, W, bits)) {
         set_last_error("runtime build failed for the requested geometry");
         return -1;
     }
+    GeometricInputs geom;
+    if (priors) {
+        geom.rays = priors->rays;
+        geom.intrinsics = priors->intrinsics;
+        geom.depth = priors->depth;
+        geom.depth_z = priors->depth_z;
+        geom.poses = priors->poses;
+        geom.pose_quats = priors->pose_quats;
+        geom.pose_trans = priors->pose_trans;
+        geom.is_metric_scale = priors->is_metric_scale;
+        geom.use_rays = priors->use_rays;
+        geom.use_depth = priors->use_depth;
+        geom.use_poses = priors->use_poses;
+        geom.ignore_depth_scale = priors->ignore_depth_scale != 0;
+        geom.ignore_pose_scale = priors->ignore_pose_scale != 0;
+    }
     VGGTOutputs o;
     const double t_inf0 = steady_ms();
-    if (!c->runtime->run(frames.data(), o)) {
+    if (!c->runtime->run(frames.data(), bits ? &geom : nullptr, o)) {
         set_last_error("inference failed");
         return -1;
     }
@@ -249,8 +312,10 @@ void mapggml_ctx_free(void* ctx) { delete (Ctx*)ctx; }
 
 // ---- inference ----
 
-int mapggml_run_frames(void* ctx, const float* frames_f32, int n_views,
-                       int height, int width, mapggml_result* out) {
+int mapggml_run_frames_priors(void* ctx, const float* frames_f32,
+                              int n_views, int height, int width,
+                              const mapggml_prior_inputs* priors,
+                              mapggml_result* out) {
     Ctx* c = (Ctx*)ctx;
     if (!c || !frames_f32 || n_views <= 0 || height <= 0 || width <= 0) {
         set_last_error("run_frames: invalid arguments");
@@ -260,19 +325,26 @@ int mapggml_run_frames(void* ctx, const float* frames_f32, int n_views,
         const double t0 = steady_ms();
         std::vector<float> frames(
                 frames_f32, frames_f32 + (size_t)n_views * 3 * height * width);
-        return run_common(c, frames, n_views, height, width,
+        return run_common(c, frames, n_views, height, width, priors,
                           steady_ms() - t0, t0, out);
     } catch (const std::exception& e) {
         set_last_error(e.what());
         return -1;
     } catch (...) {
-        set_last_error("unknown failure in run_frames");
+        set_last_error("unknown failure in run_frames_priors");
         return -1;
     }
 }
 
-int mapggml_run_images(void* ctx, const mapggml_image_view* views,
-                       int n_views, mapggml_result* out) {
+int mapggml_run_frames(void* ctx, const float* frames_f32, int n_views,
+                       int height, int width, mapggml_result* out) {
+    return mapggml_run_frames_priors(ctx, frames_f32, n_views, height, width,
+                                     nullptr, out);
+}
+
+int mapggml_run_images_priors(void* ctx, const mapggml_image_view* views,
+                              int n_views, const mapggml_prior_inputs* priors,
+                              mapggml_result* out) {
     Ctx* c = (Ctx*)ctx;
     if (!c || !views || n_views <= 0) {
         set_last_error("run_images: invalid arguments");
@@ -312,15 +384,20 @@ int mapggml_run_images(void* ctx, const mapggml_image_view* views,
                 frames[HW], frames[2 * HW]);
             log_info("%s", buf);
         }
-        return run_common(c, frames, n_views, H, W, steady_ms() - t0, t0,
-                          out);
+        return run_common(c, frames, n_views, H, W, priors,
+                          steady_ms() - t0, t0, out);
     } catch (const std::exception& e) {
         set_last_error(e.what());
         return -1;
     } catch (...) {
-        set_last_error("unknown failure in run_images");
+        set_last_error("unknown failure in run_images_priors");
         return -1;
     }
+}
+
+int mapggml_run_images(void* ctx, const mapggml_image_view* views,
+                       int n_views, mapggml_result* out) {
+    return mapggml_run_images_priors(ctx, views, n_views, nullptr, out);
 }
 
 int mapggml_patch_size(void* ctx) {
@@ -349,6 +426,12 @@ void mapggml_result_free(mapggml_result* r) {
     free((void*)r->mask);
     free((void*)r->scale);
     free((void*)r->text_embedding);
+    free((void*)r->ray_directions);
+    free((void*)r->depth_along_ray);
+    free((void*)r->depth_z);
+    free((void*)r->intrinsics);
+    free((void*)r->non_ambiguous_mask);
+    free((void*)r->non_ambiguous_mask_logits);
     std::memset(r, 0, sizeof(*r));
 }
 

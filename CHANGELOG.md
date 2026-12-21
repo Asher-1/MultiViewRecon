@@ -2,6 +2,106 @@
 
 All notable changes to MultiViewRecon will be documented in this file.
 
+## [Unreleased] — C++ native multimodal geometric priors (mapanything / pi3x) + all-priors default fleet protocol (2026-12-21)
+
+### Added
+- **GGUF converters retain every official geometric-encoder tensor**:
+  mapanything 896 tensors (`ray_dirs_encoder.*` 18, `depth_encoder.*` 18,
+  `cam_rot_encoder` / `cam_trans_encoder` / `depth_scale_encoder` /
+  `cam_trans_scale_encoder`, `fusion_norm_layer.*`); pi3x 2289 tensors
+  (`ray_embed.*` 2, `depth_encoder.*` 343, `depth_emb`, `pose_inject_blk.*`
+  90); metadata `mapanything.multimodal=1` / `pi3x.multimodal=1`.
+- **C++ multimodal graph + input/output contract**:
+  `RuntimeOptions::geom_priors` bits (`rays=1`, `depth=2`, `poses=4`; 0 keeps
+  the images-only graph bit-identical); `GeometricInputs` +
+  `VGGTRuntime::run(images, geom*, out)`; `VGGTOutputs` gains
+  `ray_directions`, `depth_along_ray`, `depth_z`, `non_ambiguous_mask`,
+  `non_ambiguous_mask_logits`; mapanything `.local_points.bin` = metric
+  `pts3d_cam`, `.depth.bin` = camera-z, `.conf.bin` = 1+exp, `.mask.bin` =
+  sigmoid, `.scale.bin` = exp; CLI writes `.ray_directions.bin`,
+  `.depth_along_ray.bin`, `.depth_z.bin`, `.intrinsics.bin`,
+  `.non_ambiguous_mask*.bin`; CLI flags `--rays/--intrinsics/--depth/
+  --depth-z/--poses/--pose-quats/--pose-trans/--is-metric-scale/
+  --ignore-depth-scale/--ignore-pose-scale` plus `key=value` tokens on
+  `--bin-list`/`--serve`; C ABI v2 (`mapggml_prior_inputs`,
+  `mapggml_run_frames_priors`, `mapggml_run_images_priors`, result extras).
+- **`scripts/test_multimodal_parity.py`**: two-sided prior parity gate
+  (official PyTorch wrapper vs C++ CLI on identical ETH3D frames/prior files):
+  **18/18 PASS** across mapanything f16/q8_0/q5_K and pi3x f16/q8_0/q6_K x
+  CPU/CUDA/Vulkan. The multimodal GGUFs also pass the images-only gate matrix
+  (9/9 each, 2026-12-21).
+- **Default fleet arm protocol**: `bench_multiview_fleet.py` /
+  `bench_multiview_torch.py` grow `--prior auto|none|all|<modalities>`;
+  `auto` (default) feeds ALL available official ETH3D GT priors to
+  mapanything (rays + depth_along_ray + pose quats/trans + metric scale) and
+  pi3x (pixel intrinsics + z-depth + poses), while the other five models
+  remain images-only (no prior interface). Images-only arms stay as the
+  explicit ablation. New JSONs: `multiview/{mapanything,pi3x}_*_all_priors.json`
+  (C++ default), `multiview_torch_{mapanything,pi3x}_all.json` (official
+  PyTorch), `latency_*_all_priors_*` / `latency_*_images_only_1221_*`.
+- **Results (identical 50 sets, 518x336, 2/4/8/16 views, equal weight)**:
+  - mapanything all priors C++ f16 / q5_K: AUC@5 98.3 / 97.7, ATE 0.0092 /
+    0.0088, pointmaps 0.0489 / 0.0489, depth 0.0433 / 0.0435, rot 0.236 /
+    0.290°, metric scale 0.0357 / 0.0356 (images-only ablation: 55.4 / 53.7,
+    0.0235 / 0.0243, 0.0560 / 0.0571, 0.0458 / 0.0470, 1.267 / 1.314°,
+    0.1631 / 0.1629).
+  - pi3x all priors C++ f16 / q6_K: AUC@5 88.5 / 86.6, ATE 0.0043 / 0.0050,
+    pointmaps 0.0117 / 0.0128, depth 0.0062 / 0.0064, rot 0.407 / 0.481°,
+    metric scale 0.2165 / 0.2187 (images-only ablation: 71.3 / 70.2, 0.0152 /
+    0.0149, 0.0354 / 0.0353, 0.0290 / 0.0287, 0.716 / 0.792°, 0.2567 / 0.2580).
+  - Official PyTorch all-priors matches C++ f16 on the same sets: final
+    relative differences mapanything 0.01% pm / 0.04% depth / 0.95% ATE /
+    0.001% AUC@5 / 0.08% rot / 0.002% ray / 2.5% scale; pi3x 1.9% pm / 0.7%
+    depth / 0.9% ATE / 0.05% AUC@5 / 0.47% rot / 1.3% ray / 0.3% scale.
+  - Prior-mode latency (S=2 518², 10×/3 warm-up): mapanything CUDA
+    264.2 / 152.2 / 157.3 ms f16/q8_0/q5_K, Vulkan 183.4 / 176.8 / 187.1 ms;
+    pi3x CUDA 407.2 / 238.0 / 247.7 ms, Vulkan 716.0 / 721.6 / 771.0 ms (F32
+    shader profile). Same-session images-only controls: mapanything CUDA
+    250.2 / 132.2 / 132.2, Vulkan 179.3 / 149.6 / 162.5; pi3x CUDA 316.0 /
+    208.8 / 215.4, Vulkan 254.1 / 240.2 / 251.3 ms.
+
+### Fixed
+- **MapAnything f16 S=16 all-priors OOM**: DPT 3x3 conv im2col reached
+  12,237.8 MiB (graph pool 15,068.7 MiB > 24 GB card with staged weights +
+  desktop). `conv_2d_f32` now chunks a conv's batch axis when a single im2col
+  would exceed 4 GiB: pool 15068.7 -> 7812.1 MiB, per-view outputs bit-identical
+  (S=8 old/new binary 9/9 files bit-equal); `MAPGGML_NO_CONV_CHUNK` restores
+  the old graph.
+- **Vulkan pi3x depth-prior divergence**: the official DINOv2 depth backbone's
+  residuals reach ~5e3; the Vulkan fp16 shader profile (`device->fp16`) rounds
+  them and diverges catastrophically (prior gate med_rel ~0.95, local_points
+  0.95 / conf 2.0), while `GGML_VK_DISABLE_F16=1` fixes it to ~6e-4. CLI now
+  auto-enables the F32-accuracy profile for pi3x depth priors (single-shot
+  flags and `--bin-list` depth tokens, conservative for `--serve`); C API
+  rejects `f32_accuracy=0` for that combination; `BackendOptions` default is
+  already true; documented in `vggt_graph.hpp`/`capi.h`.
+- **Pi3X `depths` semantics**: official Pi3X `depths` are z-depth maps
+  (`depthmap = depth_along_ray * ray_z`), NOT `depth_along_ray`; both C++ and
+  torch wrappers/bench scripts now pass z-depth (using depth_along_ray gave pm
+  0.077 vs 0.0064 on the 2-set check). `GeometricInputs::depth` docs updated.
+- **MapAnything official output contract corrected**: `.local_points.bin` is
+  the metric camera-frame `pts3d_cam` (was unit rays), `.depth.bin` is camera
+  z-depth (`depth_z`), and the explicit `.ray_directions.bin` /
+  `.depth_along_ray.bin` / `.intrinsics.bin` / `.non_ambiguous_mask*.bin`
+  files carry the remaining official outputs. Updated
+  `scripts/bench_official_eth3d.py` C++ parser, `bench_multiview_fleet.py`,
+  `cmp_gate_matrix.py`, `compare_reconstruction_pi3x.py` (mapanything torch
+  z-depth on both sides), `make_predictions_npz.py` docs, CLI header.
+
+### Changed
+- `scripts/plot_fleet_comparison.py`: default arm tables (C++/torch all-priors
+  + images-only ablation), per-view curves, paired wins, prior-mode latency
+  table, `fleet_summary.json` prior block; accuracy-vs-latency chart uses
+  measured prior-mode latency for mapanything/pi3x; dotted ablation curves.
+- `scripts/gen_model_reports.py`: report §3.1 default arm + ablation + two-sided
+  torch control; prior-mode latency paragraph; reproduce commands.
+- Docs synced to the C++ multimodal integration and all-priors default arm:
+  `README.md`, `models/MODEL_CARDS.md`, `benchmarks/README.md`,
+  `benchmarks/results/README.md`, `benchmarks/results/fleet/README.md`,
+  `FEATURE_PARITY_AUDIT.md`, `benchmarks/RESULTS.md` §43, generated charts /
+  reports and model cards (updated GGUF sizes 2.64/1.58/1.15 GB mapanything,
+  2.78/1.53/1.20 GB pi3x).
+
 ## [Unreleased] — TDX-style ETH3D multi-view becomes the fleet accuracy protocol; MapAnything multi-view root cause (2026-12-17)
 
 ### Added
@@ -25,7 +125,8 @@ All notable changes to MultiViewRecon will be documented in this file.
 - **`scripts/diag_mapanything_multiview.py` + `benchmarks/results/fleet/mapanything_rootcause.json`**:
   root-cause controls. Findings: the ray/multi-camera INPUT encoders are
   inactive in images-only mode (outputs equal the official `images_only`
-  config to max |diff| 0.0; C++ drops those encoders); GT rays
+  config to max |diff| 0.0; the 2026-12-21 integration retains those encoders
+  and selects them only when `RuntimeOptions::geom_priors` is set); GT rays
   (`calibrated_sfm`) improve 16-view means AUC@5 46.55 -> 59.85, ATE
   0.0390 -> 0.0228, pointmaps 0.0618 -> 0.0532, depth 0.0555 -> 0.0350, ray
   error 1.12 -> 0.28° but still trail vggt-omega (79.0); paired nested-prefix

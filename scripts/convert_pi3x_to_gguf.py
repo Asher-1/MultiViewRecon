@@ -15,9 +15,12 @@ Key mapping (the pi3x port blueprint; see FEATURE_PARITY_AUDIT.md):
   metric_decoder.*             -> mtdec.*   (ContextOnlyTransformerDecoder)
   metric_head.*                -> mth.*
   image_mean / image_std       -> pi3x.img_mean / pi3x.img_std
-  depth_encoder.* / depth_emb / ray_embed / pose_inject_blk.*
-                               -> DROPPED (images-only inference; the
-                                  disable_multimodal() path)
+  ray_embed.*                  -> kept (2-channel 14x14 patch conv -> ray prior)
+  depth_encoder.* / depth_emb  -> kept (DINOv2 ViT-L depth encoder + token)
+  pose_inject_blk.*            -> kept (5 PRoPE pose-injection blocks)
+  The C++ runtime only builds these multimodal branches when the matching
+  prior modality is requested (RuntimeOptions::geom_priors); images-only
+  builds keep the original disable_multimodal() graph.
 """
 import argparse
 import ctypes
@@ -49,15 +52,7 @@ def is_linear_weight(key: str) -> bool:
 
 
 def rename_key(k: str):
-    """-> (gguf_key, keep). Multimodal-conditioning weights are dropped."""
-    if k.startswith("depth_encoder."):
-        return None, False
-    if k in ("depth_emb",):
-        return None, False
-    if k.startswith("ray_embed."):
-        return None, False
-    if k.startswith("pose_inject_blk."):
-        return None, False
+    """-> (gguf_key, keep). All multimodal-conditioning weights are kept."""
     if k.startswith("encoder."):
         return "bb." + k[len("encoder."):], True
     if k == "register_token":
@@ -201,10 +196,12 @@ def main():
         "pi3x.head_depth": 5,
         "pi3x.img_mean": [0.485, 0.456, 0.406],
         "pi3x.img_std": [0.229, 0.224, 0.225],
-        "pi3x.notes": "images-only build (multimodal conditioning weights "
-                      "dropped); point/conf heads are ConvHead; metric head "
-                      "= exp(mth(raw)); poses from SVD orthogonalization on "
-                      "the host; conv-head normals/uv per blueprint",
+        "pi3x.multimodal": 1,
+        "pi3x.notes": "multimodal weights embedded (ray_embed, depth_encoder, "
+                      "depth_emb, pose_inject_blk); point/conf heads are "
+                      "ConvHead; metric head = exp(mth(raw)); poses from SVD "
+                      "orthogonalization on the host; conv-head normals/uv per "
+                      "blueprint",
     }
 
     if args.dry_run:

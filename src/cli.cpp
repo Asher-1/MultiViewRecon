@@ -39,6 +39,12 @@
 //     cross-family contract), .points.bin (+ mapanything/pi4: .mask.bin,
 //     .scale.bin — pi4 emits metric translations/points and keeps the
 //     metric_scale factor in .scale.bin, like mapanything)
+//     multimodal models (mapanything / pi3x) also write the official
+//     geometric outputs .ray_directions.bin, .depth_along_ray.bin,
+//     .depth_z.bin (mapanything additionally .intrinsics.bin recovered pixel
+//     K, .non_ambiguous_mask.bin >0.5, .non_ambiguous_mask_logits.bin);
+//     optional prior inputs: --rays/--intrinsics/--depth/--depth-z/--poses/
+//     --pose-quats/--pose-trans/--is-metric-scale (+ bin-list key=value tokens)
 //   dust3r family (pair-wise, no pose head): .local_points.bin (both views
 //     in view1's frame), .conf.bin, .depth.bin, .points.bin
 //   moge2 family (monocular, no pose): .local_points.bin (metric camera-frame
@@ -64,7 +70,9 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <numeric>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -193,6 +201,138 @@ bool load_frames(const std::string& bin_f32, const std::string& bin_u8,
     return true;
 }
 
+// Optional geometric-prior files (multimodal models: mapanything / pi3x).
+struct PriorPaths {
+    std::string rays, intrinsics, depth, depth_z, poses, pose_quats, pose_trans;
+    int metric_scale = 1;
+    bool ignore_depth_scale = false;
+    bool ignore_pose_scale = false;
+
+    unsigned bits() const {
+        unsigned b = 0;
+        if (!rays.empty() || !intrinsics.empty()) b |= kGeomPriorRays;
+        if (!depth.empty() || !depth_z.empty()) b |= kGeomPriorDepth;
+        if (!poses.empty() || (!pose_quats.empty() && !pose_trans.empty()))
+            b |= kGeomPriorPoses;
+        return b;
+    }
+};
+
+struct PriorData {
+    std::vector<float> rays, intrinsics, depth, depth_z, poses, pose_quats,
+        pose_trans;
+    std::vector<uint8_t> metric;
+};
+
+static bool read_f32_exact(const std::string& path, size_t n,
+                           std::vector<float>& dst) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        log_error("cannot open prior file %s", path.c_str());
+        return false;
+    }
+    dst.resize(n);
+    f.read(reinterpret_cast<char*>(dst.data()),
+           (std::streamsize)(n * sizeof(float)));
+    if ((size_t)f.gcount() != n * sizeof(float)) {
+        log_error("%s: expected %zu f32, got %zu", path.c_str(), n,
+                  (size_t)f.gcount() / sizeof(float));
+        return false;
+    }
+    return true;
+}
+
+static bool load_prior_files(const PriorPaths& pp, int S, int H, int W,
+                             PriorData& pd, GeometricInputs& g) {
+    pd = PriorData{};
+    g = GeometricInputs{};
+    const size_t HW = (size_t)H * W;
+    if (!pp.rays.empty()) {
+        if (!read_f32_exact(pp.rays, (size_t)S * HW * 3, pd.rays))
+            return false;
+        g.rays = pd.rays.data();
+    }
+    if (!pp.intrinsics.empty()) {
+        if (!read_f32_exact(pp.intrinsics, (size_t)S * 9, pd.intrinsics))
+            return false;
+        g.intrinsics = pd.intrinsics.data();
+    }
+    if (!pp.depth.empty()) {
+        if (!read_f32_exact(pp.depth, (size_t)S * HW, pd.depth)) return false;
+        g.depth = pd.depth.data();
+    }
+    if (!pp.depth_z.empty()) {
+        if (!read_f32_exact(pp.depth_z, (size_t)S * HW, pd.depth_z))
+            return false;
+        g.depth_z = pd.depth_z.data();
+    }
+    if (!pp.poses.empty()) {
+        if (!read_f32_exact(pp.poses, (size_t)S * 16, pd.poses))
+            return false;
+        g.poses = pd.poses.data();
+    }
+    if (!pp.pose_quats.empty() || !pp.pose_trans.empty()) {
+        if (pp.pose_quats.empty() || pp.pose_trans.empty()) {
+            log_error("--pose-quats and --pose-trans must be given together");
+            return false;
+        }
+        if (!read_f32_exact(pp.pose_quats, (size_t)S * 4, pd.pose_quats))
+            return false;
+        if (!read_f32_exact(pp.pose_trans, (size_t)S * 3, pd.pose_trans))
+            return false;
+        g.pose_quats = pd.pose_quats.data();
+        g.pose_trans = pd.pose_trans.data();
+    }
+    if (pp.metric_scale == 0) {
+        pd.metric.assign((size_t)S, 0);
+        g.is_metric_scale = pd.metric.data();
+    }
+    g.ignore_depth_scale = pp.ignore_depth_scale;
+    g.ignore_pose_scale = pp.ignore_pose_scale;
+    return true;
+}
+
+// bin-list / serve line: "<frames.bin> <out_prefix> [key=value ...]"
+static bool split_prior_line(const std::string& line, std::string& fpath,
+                             std::string& prefix, PriorPaths& pp) {
+    pp = PriorPaths{};
+    std::istringstream iss(line);
+    if (!(iss >> fpath >> prefix)) {
+        log_error("--bin-list line needs '<frames.bin> <out_prefix> [k=v ...]': %s",
+                  line.c_str());
+        return false;
+    }
+    std::string tok;
+    while (iss >> tok) {
+        const size_t eq = tok.find('=');
+        if (eq == std::string::npos) {
+            log_error("bad prior token '%s' (expected key=value)",
+                      tok.c_str());
+            return false;
+        }
+        const std::string key = tok.substr(0, eq);
+        const std::string val = tok.substr(eq + 1);
+        if (key == "rays") pp.rays = val;
+        else if (key == "intrinsics") pp.intrinsics = val;
+        else if (key == "depth") pp.depth = val;
+        else if (key == "depth_z") pp.depth_z = val;
+        else if (key == "poses") pp.poses = val;
+        else if (key == "pose_quats") pp.pose_quats = val;
+        else if (key == "pose_trans") pp.pose_trans = val;
+        else if (key == "metric")
+            pp.metric_scale = std::stoi(val) != 0 ? 1 : 0;
+        else if (key == "ignore_depth_scale")
+            pp.ignore_depth_scale = std::stoi(val) != 0;
+        else if (key == "ignore_pose_scale")
+            pp.ignore_pose_scale = std::stoi(val) != 0;
+        else {
+            log_error("unknown prior token '%s'", key.c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -203,6 +343,7 @@ int main(int argc, char** argv) {
     int H = 0, W = 0, S = 0;
     int image_size = 512;  // official demo default (per-checkpoint resolution)
     std::string resize_mode = "balanced";  // official default ("balanced"|"max_size")
+    PriorPaths prior_paths;  // single-shot optional geometric priors
     int repeats = 1, warmup = 0, cpu_threads = 0;
     bool timing = false;
     bool cuda_tf32 = false;   // opt back into TF32 tensor-core F32 GEMMs
@@ -234,6 +375,17 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
         else if (a == "--image-size") image_size = std::stoi(next("--image-size"));
         else if (a == "--resize-mode") resize_mode = next("--resize-mode");
         else if (a == "--out-prefix") out_prefix = next("--out-prefix");
+        else if (a == "--rays") prior_paths.rays = next("--rays");
+        else if (a == "--intrinsics") prior_paths.intrinsics = next("--intrinsics");
+        else if (a == "--depth") prior_paths.depth = next("--depth");
+        else if (a == "--depth-z") prior_paths.depth_z = next("--depth-z");
+        else if (a == "--poses") prior_paths.poses = next("--poses");
+        else if (a == "--pose-quats") prior_paths.pose_quats = next("--pose-quats");
+        else if (a == "--pose-trans") prior_paths.pose_trans = next("--pose-trans");
+        else if (a == "--is-metric-scale")
+            prior_paths.metric_scale = std::stoi(next("--is-metric-scale")) != 0 ? 1 : 0;
+        else if (a == "--ignore-depth-scale") prior_paths.ignore_depth_scale = true;
+        else if (a == "--ignore-pose-scale") prior_paths.ignore_pose_scale = true;
         else if (a == "--dump-dir") ropts.dump_dir = next("--dump-dir");
         else if (a == "--dot") ropts.dot_path = next("--dot");
         else if (a == "--timing") timing = true;
@@ -265,6 +417,9 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
                     "[--timing] [--warmup n] [--repeats n] [--threads n]\n"
                     "                [--f32-accuracy] [--cuda-tf32] [--vk-coopmat2] [--f16-act] [--tracking] "
                     "[--query-frame n] [--out-size h w] [--bin-list list.txt] [--serve] "
+                    "[--rays f] [--intrinsics f] [--depth f] [--depth-z f] [--poses f] "
+                    "[--pose-quats f --pose-trans f] [--is-metric-scale 0|1] "
+                    "[--ignore-depth-scale] [--ignore-pose-scale] "
                     "[--dump-dir d] [--dot graph.dot]\n");
             return 0;
         }
@@ -281,23 +436,47 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
     }
 
     const double t0 = steady_ms();
+    auto model = load_gguf(model_path);
+    if (!model) return 1;
+    // pi3x depth-encoder branch: the official DINOv2 depth backbone's deep
+    // residuals reach ~5e3 (verified against official torch), and the
+    // Vulkan fp16 shader profile's rounding makes that stack diverge
+    // catastrophically (prior gate med_rel ~0.95). The F32-accuracy profile
+    // (GGML_VK_DISABLE_F16 etc.) matches the official F32 forward (~6e-4).
+    // Enable it for pi3x whenever a depth prior is supplied (single-shot
+    // flags or any --bin-list line); --serve reads unknown lines at runtime,
+    // so it enables the profile for pi3x unconditionally.
+    bool pi3x_vk_f32 = false;
+    if (model->meta.architecture == "pi3x") {
+        if ((prior_paths.bits() & kGeomPriorDepth) != 0) pi3x_vk_f32 = true;
+        if (!bin_list.empty()) {
+            std::ifstream lf(bin_list);
+            std::string line;
+            while (std::getline(lf, line)) {
+                if (line.find("depth=") != std::string::npos ||
+                    line.find("depth_z=") != std::string::npos) {
+                    pi3x_vk_f32 = true;
+                    break;
+                }
+            }
+        }
+        if (serve) pi3x_vk_f32 = true;
+    }
     // TF32 tensor-core F32 GEMMs are off by default: perf-neutral on this
     // model set and 1.2-2.9x better against the CPU floor on the gate
     // metrics (see BackendOptions::cuda_tf32). --cuda-tf32 opts back in for
-    // A/B runs. The Vulkan fp16/coopmat shader disable still follows
-    // --f32-accuracy; --vk-coopmat2 re-enables the (slower AND less accurate)
-    // NV_coopmat2 path for control arms.
+    // A/B runs. The Vulkan fp16/coopmat shader disable follows
+    // --f32-accuracy plus the pi3x depth-prior requirement above;
+    // --vk-coopmat2 re-enables the (slower AND less accurate) NV_coopmat2
+    // path for control arms.
     BackendOptions bopts;
     bopts.device = "auto";
     bopts.cpu_threads = cpu_threads;
     bopts.cuda_tf32 = cuda_tf32;
     bopts.vk_coopmat2 = vk_coopmat2;
-    bopts.vulkan_f32_accuracy = ropts.f32_accuracy;
+    bopts.vulkan_f32_accuracy = ropts.f32_accuracy || pi3x_vk_f32;
     Backend be = init_backend(bopts);
     log_info("backend: %s", be.name.c_str());
-
-    auto model = load_gguf(model_path);
-    if (!model) return 1;
     const double t1 = steady_ms();
 
     // unified input funnel: whatever the source, frames.data holds
@@ -318,7 +497,29 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
     if (!ropts.dump_dir.empty())
         log_info("dump-dir: %s (stage dumps are effective only in "
                  "MAPGGML_ENABLE_DUMP=ON builds)", ropts.dump_dir.c_str());
-    VGGTRuntime rt(*model, be, S, H, W, ropts);
+    // Lazily build the runtime for the required geometric-prior branch set.
+    // A binary with fixed priors across --bin-list / --serve lines builds once.
+    std::unique_ptr<VGGTRuntime> rt;
+    unsigned rt_bits = ~0u;
+    auto ensure_runtime = [&](unsigned bits) -> bool {
+        if (rt && rt_bits == bits) return true;
+        if (bits != 0 && model->meta.architecture != "mapanything" &&
+            model->meta.architecture != "pi3x") {
+            log_error("architecture '%s' does not support geometric priors",
+                      model->meta.architecture.c_str());
+            return false;
+        }
+        rt.reset();
+        RuntimeOptions o = ropts;
+        o.geom_priors = bits;
+        rt.reset(new VGGTRuntime(*model, be, S, H, W, o));
+        rt_bits = bits;
+        if (!rt->valid()) {
+            rt.reset();
+            return false;
+        }
+        return true;
+    };
 
     // Output writer, shared by the single-shot path and --bin-list batches.
     auto write_outputs = [&](VGGTOutputs& o, const std::string& prefix) {
@@ -419,6 +620,18 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
             dump(o.conf, ".conf.bin");
             dump(o.world_points, ".points.bin");
             if (!o.mask.empty()) dump(o.mask, ".mask.bin");
+            // Official multimodal output contract extras (mapanything / pi3x)
+            if (!o.ray_directions.empty())
+                dump(o.ray_directions, ".ray_directions.bin");
+            if (!o.depth_along_ray.empty())
+                dump(o.depth_along_ray, ".depth_along_ray.bin");
+            if (!o.depth_z.empty()) dump(o.depth_z, ".depth_z.bin");
+            if (!o.intrinsics.empty()) dump(o.intrinsics, ".intrinsics.bin");
+            if (!o.non_ambiguous_mask.empty())
+                dump(o.non_ambiguous_mask, ".non_ambiguous_mask.bin");
+            if (!o.non_ambiguous_mask_logits.empty())
+                dump(o.non_ambiguous_mask_logits,
+                     ".non_ambiguous_mask_logits.bin");
             if (o.metric_scale > 0.0f) {
                 std::vector<float> sc{o.metric_scale};
                 dump(sc, ".scale.bin");
@@ -464,14 +677,11 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
         int done = 0;
         while (std::getline(lf, line)) {
             if (line.empty() || line[0] == '#') continue;
-            const size_t sp = line.find_first_of(" \t");
-            if (sp == std::string::npos) {
-                log_error("--bin-list line needs '<frames.bin> <out_prefix>': %s",
-                          line.c_str());
-                return 1;
-            }
-            const std::string fpath = line.substr(0, sp);
-            const std::string prefix = line.substr(line.find_first_not_of(" \t", sp));
+            std::string fpath, prefix;
+            PriorPaths pp;
+            if (!split_prior_line(line, fpath, prefix, pp)) return 1;
+            const unsigned bits = pp.bits();
+            if (!ensure_runtime(bits)) return 1;
             std::ifstream ff(fpath, std::ios::binary);
             if (!ff) {
                 log_error("cannot open %s", fpath.c_str());
@@ -485,7 +695,12 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
                           (size_t)ff.gcount() / sizeof(float));
                 return 1;
             }
-            if (!rt.run(frames.data.data(), out)) return 1;
+            PriorData pd;
+            GeometricInputs geom;
+            if (bits != 0 &&
+                !load_prior_files(pp, S, H, W, pd, geom)) return 1;
+            if (!rt->run(frames.data.data(), bits ? &geom : nullptr, out))
+                return 1;
             write_outputs(out, prefix);
             done++;
         }
@@ -508,15 +723,19 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
         std::string line;
         while (std::getline(std::cin, line)) {
             if (line.empty() || line[0] == '#') continue;
-            const size_t sp = line.find_first_of(" \t");
-            if (sp == std::string::npos) {
+            std::string fpath, prefix;
+            PriorPaths pp;
+            if (!split_prior_line(line, fpath, prefix, pp)) {
                 printf("ERR bad line\n");
                 fflush(stdout);
                 continue;
             }
-            const std::string fpath = line.substr(0, sp);
-            const std::string prefix =
-                line.substr(line.find_first_not_of(" \t", sp));
+            const unsigned bits = pp.bits();
+            if (!ensure_runtime(bits)) {
+                printf("ERR runtime build failed\n");
+                fflush(stdout);
+                continue;
+            }
             std::ifstream ff(fpath, std::ios::binary);
             if (!ff) {
                 printf("ERR cannot open %s\n", fpath.c_str());
@@ -530,7 +749,15 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
                 fflush(stdout);
                 continue;
             }
-            if (!rt.run(frames.data.data(), out)) {
+            PriorData pd;
+            GeometricInputs geom;
+            if (bits != 0 &&
+                !load_prior_files(pp, S, H, W, pd, geom)) {
+                printf("ERR prior load failed\n");
+                fflush(stdout);
+                continue;
+            }
+            if (!rt->run(frames.data.data(), bits ? &geom : nullptr, out)) {
                 printf("ERR run failed\n");
                 fflush(stdout);
                 continue;
@@ -542,17 +769,31 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
         return 0;
     }
 
+    // Single-shot path: load the optional prior files once, build the
+    // matching graph, then run.
+    PriorData single_pd;
+    GeometricInputs single_geom;
+    const unsigned single_bits = prior_paths.bits();
+    if (!ensure_runtime(single_bits)) return 1;
+    if (single_bits != 0 &&
+        !load_prior_files(prior_paths, S, H, W, single_pd, single_geom))
+        return 1;
+    auto run_once = [&]() {
+        return rt->run(frames.data.data(),
+                       single_bits ? &single_geom : nullptr, out);
+    };
+
     // Warmup iterations let ggml's CUDA graph replay engage: the CUDA backend
     // only starts capturing after two consecutive computes with unchanged
     // graph properties, and a fresh process would otherwise never reach
     // steady state (single-shot runs pay ~60 ms of kernel-launch overhead).
     // Timed repeats then report per-iteration latency from this same process.
     for (int i = 0; i < warmup; i++) {
-        if (!rt.run(frames.data.data(), out)) return 1;
+        if (!run_once()) return 1;
     }
     std::vector<double> iter_ms, iter_s1, iter_s2;
     for (int i = 0; i < repeats; i++) {
-        if (!rt.run(frames.data.data(), out)) return 1;
+        if (!run_once()) return 1;
         iter_ms.push_back(out.timing_ms["inference_total"]);
         if (out.timing_ms.count("stage1_backbone"))
             iter_s1.push_back(out.timing_ms["stage1_backbone"]);

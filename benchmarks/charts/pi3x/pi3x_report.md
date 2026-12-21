@@ -8,7 +8,7 @@
 |---|---|
 | Gate matrix (3 tiers x CPU/CUDA/Vulkan, teaser parity frames, 2026-11-28) | 9/9 PASS; threshold table in [results/gate_matrix.md](../../results/gate_matrix.md). pi3x gate thresholds are calibrated to its own noise floor — flash_attn_ext keeps K/V f16 and the retrained decoder amplifies it, so the f16 local_points floor is already above the other architectures' (results/gate_matrix.md) |
 | Official ETH3D 130-set 2-view protocol (parity, two-sided) | cpp f16 within 0.22% of torch on pointmaps / z-depth / ATE (0.05346 vs 0.05334, 0.03694 vs 0.03692, 0.01626 vs 0.01623); AUC@5 66.46 vs 66.92. q6_K is the best cpp tier on z-depth, ATE, rotation. The torch column reproduced the 2026-10-06 run to 1e-6 |
-| TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets) | f16 / q6_K: AUC@5 71.3 / 70.2, pointmaps 0.0354 / 0.0353, depth 0.0290 / 0.0287, ATE 0.0152 / 0.0149, rot 0.716 / 0.792° |
+| TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets) | default all-priors arm — f16 / q6_K: AUC@5 88.5 / 86.6, pointmaps 0.0117 / 0.0128, depth 0.0062 / 0.0064, ATE 0.0043 / 0.0050, rot 0.407 / 0.481° (images-only ablation: AUC@5 71.3, pointmaps 0.0354, depth 0.0290) |
 | Real-scene reconstruction (courtyard, window [5,0]) | cpp f16 within 0.83% of torch on every depth / cloud metric (largest gap on accuracy: 0.00791 vs 0.00798); pose diff of f16 vs torch 0.0593 deg / 6.9 mm. |
 | Speed (518x518x2 steady-state P50) | CUDA q8_0 1.39x vs the official fp32 forward, q6_K 1.34x, f16 1.10x; Vulkan q8_0 1.16x. |
 
@@ -61,7 +61,22 @@ Tier ranking over the cpp tiers (best / worst value per metric):
 
 Raw tables: `results/pi3x/bench_official_eth3d*.md` (torch + f16 in `bench_official_eth3d_pi3x.md`, each quant tier cpp-only); protocol: official `mapanything` benchmarking split, `ResizedDataset` (seed 777, 10 random walks per scene, 2 views, covisibility >= 0.025) with the official metric functions; lower is better except the AUC / inlier columns.
 
-### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, C++ f16 / shipped tier)
+### 3.1 TDX-style ETH3D multi-view (2/4/8/16 views, 50 sets, default arm)
+
+**Default arm = all available official ETH3D GT priors fed natively in C++** (pixel intrinsics + z-depth maps + camera poses); the other five fleet models have no prior input path and stay images-only. This prior arm is an oracle-prior condition (GT ETH3D inputs), explicitly labelled and not disguised as same-input.
+
+| Metric | cpp f16 | cpp q6_K |
+|---|---|---|
+| pointmaps_abs_rel down | 0.0117 | 0.0128 |
+| z_depth_abs_rel down | 0.0062 | 0.0064 |
+| pose_ate_rmse down | 0.0043 | 0.0050 |
+| pose_auc_5 up | 88.5 | 86.6 |
+| rot_err_deg down | 0.407 | 0.481 |
+| metric_scale_abs_rel down | 0.2165 | 0.2187 |
+
+f16 per-view curve (2 → 4 → 8 → 16 views): AUC@5 87.7 → 89.2 → 87.9 → 89.3; ATE RMSE 0.0024 → 0.0038 → 0.0053 → 0.0059. Raw JSONs: `results/fleet/multiview/pi3x_{f16,q6_K}_all_priors.json`; the same sampler, official metric code and equal-weight-per-view-count aggregation as the fleet chart (`scripts/bench_multiview_fleet.py`).
+
+Images-only ablation (same 50 sets/frames, geometric inputs inactive — the pre-2026-12-21 same-input condition):
 
 | Metric | cpp f16 | cpp q6_K |
 |---|---|---|
@@ -72,7 +87,21 @@ Raw tables: `results/pi3x/bench_official_eth3d*.md` (torch + f16 in `bench_offic
 | rot_err_deg down | 0.716 | 0.792 |
 | metric_scale_abs_rel down | 0.2567 | 0.2580 |
 
-f16 per-view curve (2 → 4 → 8 → 16 views): AUC@5 67.7 → 77.2 → 69.6 → 70.6; ATE RMSE 0.0119 → 0.0153 → 0.0154 → 0.0184. Raw JSONs: `results/fleet/multiview/pi3x_{f16,q6_K}.json`; the same sampler, official metric code and equal-weight-per-view-count aggregation as the fleet chart (`scripts/bench_multiview_fleet.py`).
+images-only f16 per-view AUC@5: 67.7 → 77.2 → 69.6 → 70.6. Raw JSONs: `results/fleet/multiview/pi3x_{f16,q6_K}.json`.
+
+Two-sided control on the identical 50 sets (same sampler/metric code; official PyTorch `scripts/bench_multiview_torch.py --prior all` vs `--prior none`):
+
+| Arm | pointmaps | z_depth | ATE | AUC@5 | rot° | metric_scale | ray° |
+|---|---|---|---|---|---|---|---|
+| C++ f16 — all priors (default) | 0.0117 | 0.0062 | 0.0043 | 88.5 | 0.407 | 0.2165 | 0.245 |
+| C++ q6_K — all priors | 0.0128 | 0.0064 | 0.0050 | 86.6 | 0.481 | 0.2187 | 0.248 |
+| official torch — all priors | 0.0115 | 0.0062 | 0.0043 | 88.6 | 0.409 | 0.2158 | 0.242 |
+| C++ f16 — images-only ablation | 0.0354 | 0.0290 | 0.0152 | 71.3 | 0.716 | 0.2567 | 0.656 |
+| official torch — images-only | 0.0356 | 0.0291 | 0.0151 | 71.7 | 0.716 | 0.2569 | 0.653 |
+
+C++ f16 all-priors vs official torch all-priors: max relative difference 0.0187 across pointmaps / z-depth / ATE (C++ native multimodal path reproduces the official forward on all 50 sets).
+
+Raw JSONs: `results/fleet/multiview/pi3x_{f16,q6_K}_all_priors.json` (C++ default), `results/fleet/multiview/pi3x_{f16,q6_K}.json` (C++ images-only ablation), `results/fleet/multiview_torch_pi3x_all.json` and `results/fleet/multiview_torch_pi3x.json` (official PyTorch). The historical `results/fleet/multiview_torch_pi3x_intrinsics.json` (GT-intrinsics-only arm) is retained as superseded evidence.
 
 ## 4. Real-scene reconstruction comparison (courtyard, window [5,0])
 
@@ -98,7 +127,7 @@ depth = local_points[..., 2] (camera z, metric), scale-aligned to the GT avg_dis
 
 ![reconstruction metrics](recon_metrics_comparison.png)
 
-### 4.1 pi3 paper protocol (13 scenes, stride 5, width 518, Umeyama+ICP; measured 2026-09-24)
+### 4.1 pi3 paper protocol (13 scenes, stride 5, width 518, Umeyama+ICP; measured 2026-12-08)
 
 | metric | torch | cpp | paper |
 |---|---|---|---|
@@ -122,6 +151,8 @@ torch/cpp deltas <= 0.0021 on every metric. Not re-run on 2026-11-28: the protoc
 | CPU | 17526 | 13090 (1.34x) | 12618 (1.39x) | 12752 (1.37x) |
 
 Speedup = torch fp32 / cpp on the same device (torch has no Vulkan baseline: the Vulkan speedup uses the CUDA torch forward as reference; the torch CPU column keeps the 2026-09-22/23 exclusive measurement). CUDA/Vulkan 10 repeats / 3 warm-up, CPU 3 repeats / 1 warm-up. The f16 GGUF stages F16 weights as F32 since 2026-10-17, so f16 is the accuracy tier and q8_0 the speed tier. Paired old/new-binary A/B of these numbers and their attribution: [results/latency_ab_2026-11-27.md](../../results/latency_ab_2026-11-27.md). Raw JSONs: `results/pi3x/latency_*.json`, `bench_torch_*.json`.
+
+Default-arm all-priors latency (S=2 square, same shared-load session): CUDA f16 407.2 ms / q8_0 238.0 ms / q6_K 247.7 ms; Vulkan f16 716.0 ms / q8_0 721.6 ms / q6_K 771.0 ms. Images-only latency above is the same-input speed baseline; raw JSONs: `results/fleet/latency_pi3x_518x518x2_all_priors_*.json`.
 
 The CLI defaults its CPU thread count to `hardware_concurrency` (--threads overrides; a gate cell was verified bit-identical at 4 vs 32 threads on 2026-09-22). The first CPU measurements of that date ran with ggml's 4-thread library default and were ~2x off.
 
@@ -149,5 +180,15 @@ python3 benchmarks/bench_latency.py --cli build-cuda/bin/vggt-cli --models-dir m
 python3 scripts/plot_charts_model.py --arch pi3x \
   --gate-log benchmarks/results/pi3x/gate_matrix_log_2026-11-28.txt \
   --torch-prefix <torch-dump> --cpp-prefix <cpp-f16-dump>
+# multimodal default arm (all priors): C++ + official PyTorch 50-set controls
+python3 scripts/bench_multiview_fleet.py --arch pi3x \
+    --cli build-cuda/bin/vggt-cli --gguf models/gguf/pi3x-f16.gguf \
+    --resolution 518x336 --views 2,4,8,16 --prior auto \
+    --out benchmarks/results/fleet/multiview/pi3x_f16_all_priors.json
+python3 scripts/bench_multiview_torch.py --arch pi3x --prior all \
+    --out benchmarks/results/fleet/multiview_torch_pi3x_all.json
+python3 scripts/test_multimodal_parity.py --arch pi3x \
+    --cli build-cuda/bin/vggt-cli --gguf models/gguf/pi3x-f16.gguf \
+    --quant f16   # repeat per tier x CPU/CUDA/Vulkan build
 ```
 

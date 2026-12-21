@@ -30,7 +30,7 @@ extern "C" {
 
 /* Binary contract of this header. The implementation returns it; bump when
  * any struct layout or function signature changes. */
-#define MAPGGML_CAPI_ABI_VERSION 1
+#define MAPGGML_CAPI_ABI_VERSION 2
 MAPGGML_CAPI int mapggml_abi_version(void);
 
 /* ---- borrowed image view (layout-compatible with AICore's
@@ -51,6 +51,41 @@ typedef struct mapggml_image_view {
     size_t row_stride_bytes;    /* bytes between consecutive rows */
     mapggml_image_format format;
 } mapggml_image_view;
+
+/* ---- optional multimodal geometric priors (mapanything / pi3x) ----
+ * All buffers are borrowed for the duration of the call, flat row-major f32
+ * in the official torch per-view layout (view first), matching the preprocessed
+ * geometry width/height of the call (for mapggml_run_images: the model's
+ * processed H/W, not the raw image dimensions). Every pointer is optional.
+ * Supplying any prior requires the architecture to support it (mapanything or
+ * pi3x); other architectures reject the call instead of ignoring the inputs. */
+typedef struct mapggml_prior_inputs {
+    /* Camera-frame ray directions [n * H * W * 3] (unit or raw; normalized
+     * internally like official preprocessing). Alternative to intrinsics. */
+    const float* rays;
+    /* Pixel-coordinate pinhole intrinsics [n * 3 * 3] row-major. */
+    const float* intrinsics;
+    /* Depth along the camera ray [n * H * W] (mapanything depth_along_ray /
+     * pi3x depths); values <= 0 are treated as invalid. */
+    const float* depth;
+    /* Z depth [n * H * W] (mapanything official infer depth_z input; needs
+     * rays/intrinsics). Used when depth is NULL. */
+    const float* depth_z;
+    /* Camera-to-world pose quaternions [n * 4] xyzw and translations [n * 3]
+     * (official forward input), or a 4x4 c2w matrix stack [n * 16]. */
+    const float* pose_quats;
+    const float* pose_trans;
+    const float* poses;
+    /* Per-view flags [n]; NULL means all views active (or metric_scale all
+     * true for is_metric_scale). */
+    const uint8_t* is_metric_scale;
+    const uint8_t* use_rays;
+    const uint8_t* use_depth;
+    const uint8_t* use_poses;
+    /* Official mapanything infer() metric-scale ignore switches. */
+    int32_t ignore_depth_scale;
+    int32_t ignore_pose_scale;
+} mapggml_prior_inputs;
 
 /* ---- options (opaque, heap-allocated, value semantics; all setters are
  * no-ops on NULL and ignore invalid values, keeping the previous state) ---- */
@@ -81,7 +116,10 @@ MAPGGML_CAPI void mapggml_options_set_resize_mode(mapggml_options* opts,
 /* f32-accuracy profile for the GPU backends (default 1, torch parity):
  * disables ggml-vulkan's fp16/coop-mat shader paths and selects exact-F32
  * cuBLAS GEMMs. Consumed once at the first backend device init; 0 opts into
- * the fast (drift-prone) kernels. */
+ * the fast (drift-prone) kernels. Required (i.e. must stay 1) for pi3x
+ * depth priors on Vulkan: the official DINOv2 depth backbone's deep
+ * residuals (~5e3) diverge under the fp16 shader profile; run_*_priors
+ * with depth on pi3x/Vulkan rejects f32_accuracy=0. */
 MAPGGML_CAPI void mapggml_options_set_f32_accuracy(mapggml_options* opts,
                                                    int enable);
 
@@ -158,7 +196,7 @@ typedef struct mapggml_result {
      * NULL when the model has no point head. */
     const float* points;
 
-    /* mapanything only: non-ambiguous mask [n*H*W] (sigmoid probability). */
+    /* mapanything only: sigmoid mask probability [n*H*W]. */
     const float* mask;
     /* mapanything only: metric scale, exp of the scale-token head ([1]). */
     const float* scale;
@@ -166,6 +204,24 @@ typedef struct mapggml_result {
      * embedding [2048]. Empty (NULL, 0) otherwise. */
     const float* text_embedding;
     int32_t text_embedding_dim;
+
+    /* ---- official multimodal data outputs (mapanything / pi3x) ----
+     * NULL when the architecture does not supply the field. Layouts are
+     * view-major row-major floats. */
+    /* Unit camera-frame ray directions [n*H*W*3] (pi3x / mapanything). */
+    const float* ray_directions;
+    /* Metric depth along the camera ray [n*H*W]. */
+    const float* depth_along_ray;
+    /* Camera-frame z depth [n*H*W] (mapanything depth_z; pi3x local z). */
+    const float* depth_z;
+    /* Camera intrinsics [n*3*3] row-major: mapanything pinhole K recovered
+     * from ray directions (official infer() postprocess, pixel coordinates);
+     * moge2/moge3 normalized K (existing contract). NULL for pi3/pi3x etc. */
+    const float* intrinsics;
+    /* mapanything official raw mask outputs: thresholded >0.5 bool as 0/1
+     * [n*H*W] and the raw logits [n*H*W] (mapanything only). */
+    const float* non_ambiguous_mask;
+    const float* non_ambiguous_mask_logits;
 } mapggml_result;
 
 /* Multi-view inference from DECODED images (borrowed views; the official
@@ -183,6 +239,16 @@ MAPGGML_CAPI int mapggml_run_images(void* ctx,
 MAPGGML_CAPI int mapggml_run_frames(void* ctx, const float* frames_f32,
                                     int n_views, int height, int width,
                                     mapggml_result* out);
+
+/* Multimodal inference entry points: identical to the two calls above but
+ * with an optional mapggml_prior_inputs block (NULL preserves the images-only
+ * behavior exactly). Supported architectures: mapanything and pi3x. */
+MAPGGML_CAPI int mapggml_run_frames_priors(
+    void* ctx, const float* frames_f32, int n_views, int height, int width,
+    const mapggml_prior_inputs* priors, mapggml_result* out);
+MAPGGML_CAPI int mapggml_run_images_priors(
+    void* ctx, const mapggml_image_view* views, int n_views,
+    const mapggml_prior_inputs* priors, mapggml_result* out);
 
 /* Model metadata needed by hosts to pick a sane input size: patch size
  * (14 for the vggt/pi3 families, 16 for dust3r) and the checkpoint's
