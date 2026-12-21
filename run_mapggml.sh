@@ -74,6 +74,8 @@
 #                                          2026-11-28, HF included, like
 #                                          every f32 GGUF)
 #   --dry-run                              print the commands without running
+#   --fov-x DEG                            MoGe-2/MoGe-3 only: known horizontal
+#                                          FoV in degrees (official infer(fov_x=...))
 #
 # infer/demo extra parameters:
 #   --images a.jpg b.jpg                   input images (demo generates 2
@@ -147,6 +149,7 @@ while [[ $# -gt 0 ]]; do
     --regen-ref) REGEN_REF=1; shift;;
     --debug-dump) DEBUG_DUMP=ON; shift;;
     --dry-run) DRY_RUN=1; shift;;
+    --fov-x) FOV_X="$2"; shift 2;;
     --tracking) TRACKING=1; shift;;
     -h|--help) usage; exit 0;;
     *) echo "unknown argument: $1 (see --help)"; exit 1;;
@@ -429,6 +432,10 @@ cmd_infer() {
   # MoGe-2 is monocular: the builder hard-fails S != 1, so force it
   # regardless of --views / the image count.
   [[ "$family" == "moge2" || "$family" == "moge3" ]] && s=1
+  if [[ -n "${FOV_X:-}" ]]; then
+    [[ "$family" == "moge2" || "$family" == "moge3" ]] || die "--fov-x is only supported for moge2/moge3 (got: $family)"
+    args+=(--fov-x "$FOV_X")
+  fi
   if [[ $TRACKING -eq 1 ]]; then
     [[ "$family" == "pi4" ]] || die "--tracking is pi4-only (got: $family)"
     args+=(--tracking)

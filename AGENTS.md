@@ -183,9 +183,19 @@ src/cli.cpp             arch-agnostic: read inputs -> builder.build -> compute -
   `GeometricInputs` + `VGGTRuntime::run(images, geom*, out)`. CLI flags
   `--rays/--intrinsics/--depth/--depth-z/--poses/--pose-quats/--pose-trans/
   --is-metric-scale/--ignore-depth-scale/--ignore-pose-scale` (same keys as
-  `key=value` tokens on `--bin-list` / `--serve`); C ABI v2
+  `key=value` tokens on `--bin-list` / `--serve`); C ABI v3
   `mapggml_prior_inputs`, `mapggml_run_frames_priors`,
-  `mapggml_run_images_priors` + result extras (v1 calls stay images-only).
+  `mapggml_run_images_priors` + result extras (v1 calls stay images-only;
+  current ABI v3 adds the MoGe `fov_x_deg` field below).
+  MoGe-2/MoGe-3 additionally accept the official optional known horizontal
+  FoV: `GeometricInputs::fov_x_deg` (degrees in (0,180)), CLI `--fov-x deg`
+  or `fov_x=deg` on `--bin-list`/`--serve` lines, C ABI
+  `mapggml_prior_inputs.fov_x_deg`; it fixes focal (`fx = 0.5/tan(fov/2)`,
+  `fy = fx * aspect`) and solves only the z shift via `lm_shift_fixed()`;
+  default 0 keeps the old focal-estimation path bit-identical. Two-sided
+  official `bench_moge_official.py --oracle` (GT intrinsics -> fov_x on both
+  sides): worst |delta| 0.00249 (moge2 f16) / 0.00197 (moge3 q8_0) on ETH3D
+  subset 10.
   Default fleet arm feeds mapanything/pi3x ALL available official ETH3D GT
   priors natively in C++ (oracle prior, explicitly labelled); the other five
   models have no prior path and remain images-only; images-only arms for the
@@ -221,6 +231,9 @@ importing `bench_official_eth3d` imports MapAnything whose `model.py` turns
 TF32 on globally — TF32's 10-bit mantissa in `se3_to_relative_pose_error`'s
 bmm moved a 2-view rot_err up to 1.3 deg and flipped one 20-point AUC bin;
 see `benchmarks/results/fleet/README.md`),
+`bench_moge_official.py --arch {moge2,moge3}` (official MoGe harness;
+`--oracle` feeds GT intrinsics -> `infer(fov_x=...)` on both sides — the
+two-sided check for the optional known-FoV input),
 `test_multimodal_parity.py --arch {mapanything,pi3x}` (two-sided prior
 parity gate: official PyTorch wrapper vs C++ CLI on identical ETH3D
 frames/prior files; thresholds f16 x1 / q8_0 x3 / q6_K x3 / q5_K x6; 18/18

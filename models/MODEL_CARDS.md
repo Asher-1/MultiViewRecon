@@ -32,7 +32,9 @@
 > became default-off), CUDA / Vulkan latency 2026-11-27 (mapanything 2026-11-28;
 > mapanything/pi3x prior-mode latency 2026-12-21; moge2/moge3 2026-12-12
 > shipped-binary session), CPU latency 2026-11-28 (fleet; moge2/moge3
-> 2026-12-15 matched session after the direct-conv + AVX2-SGEMM CPU levers).**
+> 2026-12-15 matched session after the direct-conv + AVX2-SGEMM CPU levers);
+> MoGe optional known-FoV (`fov_x`) two-sided oracle parity 2026-12-22
+> (§3.10-3.11).**
 > Every legacy 130-set 2-view parity accuracy number was re-measured with the
 > official protocol on the current binary; the 2026-12-21 default-arm
 > multi-view numbers and C++/torch all-priors controls were measured on the
@@ -272,8 +274,9 @@ C++ integration (2026-12-21):
   previous images-only path). CLI: `--rays/--intrinsics/--depth/--depth-z/
   --poses/--pose-quats/--pose-trans/--is-metric-scale/--ignore-depth-scale/
   --ignore-pose-scale` plus the same keys as `key=value` tokens on
-  `--bin-list`/`--serve` lines. C ABI v2: `mapggml_prior_inputs`,
-  `mapggml_run_frames_priors`, `mapggml_run_images_priors` + result extras.
+  `--bin-list`/`--serve` lines. C ABI v3: `mapggml_prior_inputs`,
+  `mapggml_run_frames_priors`, `mapggml_run_images_priors` + result extras
+  (v2 introduced the prior entry points; v3 adds MoGe `fov_x_deg`).
 - Official output contract: `.ray_directions.bin` (unit rays),
   `.depth_along_ray.bin` (metric), `.depth_z.bin`, `.intrinsics.bin`
   (mapanything recovered pixel K), `.non_ambiguous_mask.bin` (>0.5) /
@@ -701,7 +704,7 @@ noise, not a ranking signal
 - **Optional geometric priors** (official forward, C++ native): pixel
   `intrinsics` or `rays`, z-depth maps (`depths`; dataset `depthmap`), 4x4 c2w
   `poses`; CLI `--intrinsics/--rays/--depth/--depth-z/--poses/--is-metric-scale`,
-  `--bin-list` `key=value` tokens, C ABI v2 `mapggml_run_*_priors`
+  `--bin-list` `key=value` tokens, C ABI v3 `mapggml_run_*_priors`
 - **Use cases**: metric-scale N-view reconstruction with optional multimodal
   conditioning; balanced alternative with a pinned paper protocol
 - **GGUF**: f16 2.78 GB / q8_0 1.53 GB / q6_K 1.20 GB (2289 tensors: official
@@ -804,7 +807,7 @@ protocol); f16 is within 0.9% of torch on every depth / cloud metric
   pose quats/trans or 4x4 matrices, metric-scale flag / ignore-scale flags;
   CLI `--rays/--intrinsics/--depth/--depth-z/--poses/--pose-quats/
   --pose-trans/--is-metric-scale/--ignore-depth-scale/--ignore-pose-scale`,
-  `--bin-list` tokens, C ABI v2 `mapggml_run_*_priors`
+  `--bin-list` tokens, C ABI v3 `mapggml_run_*_priors`
 - **Use cases**: metric scale + camera poses + multimodal conditioning (rays,
   depth, poses) with one unified architecture
 - **GGUF**: f16 2.64 GB / q8_0 1.58 GB / q5_K 1.15 GB (896 tensors;
@@ -1142,8 +1145,23 @@ f16 is within 0.1% of torch on every depth / cloud metric
   validity), `.intrinsics.bin` (NORMALIZED 3x3: fx/fy relative to W/H,
   cx = cy = 0.5), `.scale.bin` (exp of the scale head). **No pose**
   (`meta.json` records `layout.pose = "none"`).
+- **Optional known-FoV input** (official `infer(fov_x=...)`, C++ native since
+  2026-12-22): `--fov-x <deg>` (or `fov_x=<deg>` token on `--bin-list` /
+  `--serve` lines / `mapggml_prior_inputs.fov_x_deg` in C ABI v3); range
+  (0, 180) degrees. Fixes focal from the horizontal FoV
+  (`fx = 0.5/tan(fov_x/2)`, `fy = fx * aspect`) and solves only the z shift
+  (`lm_shift_fixed()`, official `solve_optimal_shift`); default (unset)
+  estimates focal bit-identically to before. Rejected on non-MoGe
+  architectures and cannot be combined with pointer priors.
+- **Known-FoV two-sided parity** (2026-12-22, `bench_moge_official.py
+  --oracle`, ETH3D subset 10, GT intrinsics -> `fov_x` on both sides): f16 /
+  q8_0 worst |delta| 0.002493 / 0.000560, fov_x deviation/mae delta <= 2.4e-6;
+  default auto-focal gate re-run 6/6 PASS (thresholds unchanged);
+  `tests/test_moge_fov_capi` PASS CPU/CUDA/Vulkan. Evidence:
+  `benchmarks/results/moge2/fov_x_oracle_2026-12-22.txt`.
 - **Use cases**: single-image metric geometry — metric pointmap, metric depth,
-  validity mask and camera FOV from one image
+  validity mask and camera FOV from one image (optionally given a known
+  horizontal FOV)
 - **GGUF**: f16 0.70 GB / q8_0 0.41 GB (576 tensors: 147 F16 + 429 F32 in f16;
   147 Q8_0 + 429 F32 in q8_0). **No K tier** — q8_0 is the size tier. Both files
   are on HuggingFace `Asher-1/multi_view_recon` (`moge2-f16.gguf`,
@@ -1351,6 +1369,11 @@ f16 is within 0.1% of torch on every depth / cloud metric
   outside the mask). **No pose** (`meta.json` records `layout.pose = "none"`).
   moge3 additionally folds the official `points[...,2] > 0` gate into the mask
   (`strict_mask_gate()`), which moge2's shipped tier does not.
+- **Optional known-FoV input**: inherited from `MoGe2Impl` (`--fov-x` /
+  `fov_x=` token / C ABI v3 `fov_x_deg`, official `infer(fov_x=...)`);
+  two-sided `--oracle` ETH3D subset10 worst |delta| f16 / q8_0 = 0.000314 /
+  0.001973, fov_x delta <= 2.4e-6; default auto-focal gate 6/6 PASS. Evidence:
+  `benchmarks/results/moge3/fov_x_oracle_2026-12-22.txt`.
 - **GGUF**: f16 0.72 GB / q8_0 0.43 GB (614 tensors: 147 F16 + 467 F32 in
   f16; 147 Q8_0 + 467 F32 in q8_0). **No K tier** — q8_0 is the size tier. Both
   files are on HuggingFace `Asher-1/multi_view_recon` (`moge3-f16.gguf`,
@@ -1591,6 +1614,9 @@ PYTHONPATH=<repo> python3 scripts/bench_multiview_torch.py --arch mapanything --
 # two-sided prior parity gate (all shipped tiers x CPU/CUDA/Vulkan)
 PYTHONPATH=<repo> python3 scripts/test_multimodal_parity.py --arch pi3x \
     --cli build-cuda/bin/vggt-cli --gguf models/gguf/pi3x-f16.gguf --quant f16
+# MoGe optional known-FoV two-sided oracle parity (GT intrinsics -> fov_x both sides)
+python3 scripts/bench_moge_official.py --arch moge2 --side both \
+    --benchmarks ETH3D --subset 10 --oracle --tag oracle_eth3d_s10
 # 130-set 2-view parity tables:
 PYTHONPATH=<repo> python3 scripts/bench_official_eth3d.py \
     --arch vggt_omega --data-root <eth3d> --metadata-dir <metadata> \
@@ -1607,6 +1633,7 @@ PYTHONPATH=<repo> python3 scripts/compare_official_demo.py \
 | TDX-style ETH3D multi-view default arm (2/4/8/16 views, 50 sets; mapanything/pi3x all priors, others images-only) | `benchmarks/results/fleet/multiview/*.json` (provenance/fairness: `benchmarks/results/fleet/README.md`) |
 | Multimodal prior arms: C++ all-priors default + images-only ablation + official PyTorch controls | `benchmarks/results/fleet/multiview/{mapanything,pi3x}_*_all_priors.json`, plain `*.json` ablation, `multiview_torch_{mapanything,pi3x}{,_all}.json`; legacy `*_intrinsics.json` (superseded) |
 | Prior parity gate / prior-mode latency | `scripts/test_multimodal_parity.py` (18/18 PASS), `benchmarks/results/fleet/latency_*_all_priors_*` / `latency_*_images_only_1221_*` |
+| MoGe optional known-FoV (`fov_x`) two-sided oracle parity | `benchmarks/results/moge{2,3}/fov_x_oracle_2026-12-22.txt` (raw JSONs gitignored on disk) |
 | MapAnything root-cause controls (GT rays, nested prefixes, order/context/pairs, per-view) | `benchmarks/results/fleet/mapanything_rootcause.json` (`scripts/diag_mapanything_multiview.py`) |
 | Omega 13-set matrix (512 / 416-reproduce / 256-text) | `benchmarks/results/eval_eth3d_matrix.md` + `vggt-omega/eval_eth3d_*.md` |
 | Gate logs | current fleet log `benchmarks/results/gate_matrix_fleet_2026-12-15.log` (69/69 on the shipped 0.27.0 binaries; `.log` files are gitignored) + tracked per-arch `moge2/gate_matrix_moge2_2026-12-15.txt`, `moge3/gate_matrix_moge3_2026-12-15.txt`; 12-12 archive `ggml_upgrade_0270/gate_shipped_fleet_0270.log`; historical `gate_matrix.md` (11-28 tables), `gate_matrix_fleet_2026-11-28.log`, `gate_matrix_fleet_2026-11-27.log`, `<model>/gate_matrix_log_2026-11-28.txt`, `<model>/gate_matrix_log_2026-11-27.txt`, `mapanything/gate_matrix_log_mapanything_q5_K_2026-11-28.txt` (separate q5_K run, appended to the 11-28 log) |
@@ -1617,10 +1644,23 @@ PYTHONPATH=<repo> python3 scripts/compare_official_demo.py \
 
 ## 8. Changes against the 2026-10-06 edition
 
+- **2026-12-22 MoGe optional known-FoV input (official `infer(fov_x=...)`)**:
+  `GeometricInputs::fov_x_deg` + fixed-focal `lm_shift_fixed()`; CLI
+  `--fov-x deg` / `fov_x=deg` token on `--bin-list`/`--serve`; C ABI bumped to
+  **v3** (`mapggml_prior_inputs.fov_x_deg`). Default (unset) path
+  bit-identical; default auto-focal gate re-run 6/6 PASS each. Two-sided
+  official `bench_moge_official.py --oracle` ETH3D subset 10: worst |delta|
+  f16 / q8_0 = 0.002493 / 0.000560 (moge2), 0.000314 / 0.001973 (moge3);
+  fov_x deviation/mae delta <= 2.4e-6. Evidence:
+  `benchmarks/results/moge{2,3}/fov_x_oracle_2026-12-22.txt`; details
+  `benchmarks/RESULTS.md` §44.
 - **2026-12-21 C++ multimodal geometric priors + all-priors default arm**:
+  (ABI note: this entry added C ABI v2 prior entry points; 2026-12-22 bumps
+  the ABI to v3 with `fov_x_deg`.)
   converters retain every official geometric-encoder tensor (mapanything 896,
   pi3x 2289); `RuntimeOptions::geom_priors` selects native C++ branches
-  (images-only graph preserved); CLI/C ABI v2 added; official output contract
+  (images-only graph preserved); CLI/C ABI v2 added (ABI v3 on 2026-12-22
+  added `fov_x_deg`); official output contract
   (`.ray_directions/.depth_along_ray/.depth_z/.intrinsics/.non_ambiguous_mask*`,
   mapanything `.local_points` = metric `pts3d_cam`, `.depth` = camera-z)
   emitted. Default fleet arm feeds mapanything / pi3x ALL available official

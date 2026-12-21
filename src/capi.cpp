@@ -12,6 +12,7 @@
 #include "vggt_graph.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -172,16 +173,32 @@ int run_common(Ctx* c, std::vector<float>& frames, int S, int H, int W,
         return -1;
     }
     const unsigned bits = prior_bits_of(priors);
-    if (priors && bits == 0) {
+    const float fov_x = priors ? priors->fov_x_deg : 0.0f;
+    if (priors && bits == 0 && fov_x == 0.0f) {
         set_last_error("prior inputs incomplete (pose_quats/pose_trans must "
                        "be paired)");
         return -1;
     }
-    if (bits != 0) {
-        const std::string& arch = c->model->meta.architecture;
-        if (arch != "mapanything" && arch != "pi3x") {
+    const std::string& arch = c->model->meta.architecture;
+    if (bits != 0 && arch != "mapanything" && arch != "pi3x") {
+        set_last_error(("architecture '" + arch +
+                        "' does not support geometric priors").c_str());
+        return -1;
+    }
+    if (fov_x != 0.0f) {
+        if (!(std::isfinite(fov_x) && fov_x > 0.0f && fov_x < 180.0f)) {
+            set_last_error("fov_x_deg must be a finite value in (0, 180) "
+                           "degrees");
+            return -1;
+        }
+        if (arch != "moge2" && arch != "moge3") {
             set_last_error(("architecture '" + arch +
-                            "' does not support priors").c_str());
+                            "' does not support fov_x_deg").c_str());
+            return -1;
+        }
+        if (bits != 0) {
+            set_last_error("fov_x_deg cannot be combined with geometric "
+                           "prior buffers");
             return -1;
         }
     }
@@ -204,10 +221,12 @@ int run_common(Ctx* c, std::vector<float>& frames, int S, int H, int W,
         geom.use_poses = priors->use_poses;
         geom.ignore_depth_scale = priors->ignore_depth_scale != 0;
         geom.ignore_pose_scale = priors->ignore_pose_scale != 0;
+        geom.fov_x_deg = fov_x;
     }
     VGGTOutputs o;
     const double t_inf0 = steady_ms();
-    if (!c->runtime->run(frames.data(), bits ? &geom : nullptr, o)) {
+    if (!c->runtime->run(frames.data(),
+                         (bits != 0 || fov_x != 0.0f) ? &geom : nullptr, o)) {
         set_last_error("inference failed");
         return -1;
     }

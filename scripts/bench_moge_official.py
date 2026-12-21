@@ -6,6 +6,8 @@ Usage:
   python3 scripts/bench_moge_official.py --arch moge2 --side both --subset 20
   python3 scripts/bench_moge_official.py --arch moge2 --side both      # full 10 sets
   python3 scripts/bench_moge_official.py --arch moge3 --side both      # full 9 sets
+  python3 scripts/bench_moge_official.py --arch moge2 --side both --subset 20 --oracle
+      # GT intrinsics -> official infer(fov_x=...) prior on BOTH sides
 
 PROTOCOL (identical on both sides — see
 benchmarks/baselines/mapggml_cpp_moge2.py for the details)
@@ -27,6 +29,11 @@ benchmarks/baselines/mapggml_cpp_moge2.py for the details)
   (`min_tokens + level/9 * (max_tokens - min_tokens)`, 1200..3600 for BOTH
   moge-2-vitl and moge-3-vitl). `--num-tokens` overrides it; use the SAME
   value for both sides or the two runs are not comparable.
+* optional `--oracle`: passes eval_baseline's `--oracle` flag (GT intrinsics
+  input). The official torch baseline converts GT intrinsics to `fov_x` and
+  calls `infer(fov_x=...)`; the C++ baseline appends the same `fov_x=<deg>`
+  token to each serve request. This is the two-sided parity check for the
+  optional known-FoV prior. Default tags gain `_oracle` unless `--tag` is set.
 * checkpoint: the LOCAL `models/pytorch/<arch>/model.pt` — the very file
   the converter consumed, so both sides provably read the same weights (the
   official baseline's default for v2 is `Ruicheng/moge-2-vitl-normal`, which
@@ -113,6 +120,8 @@ def run_side(side, args, cfg_path, out_path, log_path, spec, py, shim):
            "--ngpu", "1"]
     if args.dump_pred:
         cmd.append("--dump_pred")
+    if args.oracle:
+        cmd.append("--oracle")
     if side == "torch":
         cmd += ["--", "--version", spec["version"],
                 "--pretrained", args.pretrained,
@@ -205,6 +214,10 @@ def main():
                          "Use after re-running ONE side (e.g. the cpp side "
                          "after a builder fix): the torch side is unchanged, "
                          "so re-running it would only burn GPU time.")
+    ap.add_argument("--oracle", action="store_true",
+                    help="pass --oracle to eval_baseline (GT intrinsics -> "
+                         "official infer(fov_x=...) on both sides; this is "
+                         "the optional known-FoV prior parity check)")
     ap.add_argument("--dump-pred", action="store_true",
                     help="pass the harness's --dump_pred so every sample's "
                          "<dump>/<bench>/<sample>/pred/fov.json survives. "
@@ -233,7 +246,8 @@ def main():
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    tag = args.tag or (f"subset{args.subset}" if args.subset else "full")
+    tag = args.tag or ((f"subset{args.subset}" if args.subset else "full") +
+                       ("_oracle" if args.oracle else ""))
     cfg, skipped = build_config(args.subset,
                                 [b for b in args.benchmarks.split(",") if b],
                                 spec["config"])

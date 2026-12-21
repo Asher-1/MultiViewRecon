@@ -667,10 +667,10 @@ def write_tables(fleet, out):
                   "| mapanything | camera calibration (intrinsics→rays), depth "
                   "(`depth_along_ray` / `depth_z`), camera poses (quats/trans), "
                   "metric-scale flags | native optional branches in GGUF graph + "
-                  "CLI + C ABI v2 | ALL available ETH3D GT priors: rays + "
+                  "CLI + C ABI v3 | ALL available ETH3D GT priors: rays + "
                   "depth_along_ray + camera pose quats/trans + metric scale |",
                   "| pi3x | calibration (`intrinsics` / rays), z-depth maps, camera "
-                  "poses | native optional branches in GGUF graph + CLI + C ABI v2 "
+                  "poses | native optional branches in GGUF graph + CLI + C ABI v3 "
                   "| ALL available ETH3D GT priors: pixel intrinsics + z-depth + "
                   "camera poses |",
                   "| vggt-omega / pi4 / pi3 / vggt-1b / dust3r | no official "
@@ -688,7 +688,7 @@ def write_tables(fleet, out):
                   "--is-metric-scale` plus `--bin-list` `key=value` tokens; the C "
                   "ABI adds `mapggml_prior_inputs` and "
                   "`mapggml_run_frames_priors` / `mapggml_run_images_priors` "
-                  "(ABI v2).", "",
+                  "(ABI v3).", "",
                   "| Model | arm | pointmaps | z_depth | ATE | AUC@5 | rot° | "
                   "metric_scale |", "|---|---|---|---|---|---|---|---|"]
         pm_fmt = (("pointmaps_abs_rel", ".4f"),

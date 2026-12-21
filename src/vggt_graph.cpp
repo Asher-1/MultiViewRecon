@@ -4109,6 +4109,10 @@ log_info("mapanything: graph allocation done (pool %.1f MiB), "
     bool run_with_geom(const float* imgs, const GeometricInputs* geom,
                        VGGTOutputs& out) override {
         if (!graph) return false;
+        if (geom && geom->fov_x_deg != 0.0f) {
+            log_error("mapanything: fov_x is only supported for moge2/moge3");
+            return false;
+        }
         if (geom && geom->has_any() && geom_bits == 0) {
             log_error("mapanything: runtime built images-only; set "
                       "RuntimeOptions::geom_priors for prior inputs");
@@ -5856,6 +5860,10 @@ log_info("pi3x: graph allocation done, uploading static inputs");
     bool run_with_geom(const float* imgs, const GeometricInputs* geom,
                        VGGTOutputs& out) override {
         if (!graph) return false;
+        if (geom && geom->fov_x_deg != 0.0f) {
+            log_error("pi3x: fov_x is only supported for moge2/moge3");
+            return false;
+        }
         if (geom && geom->has_any() && geom_bits == 0) {
             log_error("pi3x: runtime built images-only; set "
                       "RuntimeOptions::geom_priors for prior inputs");
@@ -13131,8 +13139,65 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         return sh;
     }
 
+    // solve_optimal_shift (moge/utils/geometry_numpy.py) with a FIXED focal
+    // (official infer(fov_x=...)): minimize |focal * xy/(z+shift) - uv| over
+    // the scalar z shift. Same analytic damped-LM scheme as lm_shift, with
+    // the focal derivative term dropped:
+    //   r = focal*p - uv, p = xy/(z+shift), dr/dshift = -p * (focal*p)
+    //   g = sum(dr/dshift . r), H = sum(|dr/dshift|^2)
+    static double lm_shift_fixed(const std::vector<double>& u,
+                                 const std::vector<double>& v,
+                                 const std::vector<double>& x,
+                                 const std::vector<double>& y,
+                                 const std::vector<double>& z,
+                                 double focal) {
+        const size_t n = z.size();
+        if (n < 2) return 0.0;
+        auto cost = [&](double sh) {
+            double c = 0.0;
+            for (size_t i = 0; i < n; i++) {
+                const double d = z[i] + sh;
+                const double ex = focal * x[i] / d - u[i];
+                const double ey = focal * y[i] / d - v[i];
+                c += ex * ex + ey * ey;
+            }
+            return 0.5 * c;
+        };
+        double sh = 0.0;
+        double c = cost(sh);
+        double lambda = 1e-3;
+        for (int it = 0; it < 200; it++) {
+            double g = 0.0, H = 0.0;
+            for (size_t i = 0; i < n; i++) {
+                const double d = z[i] + sh;
+                const double p = 1.0 / d;
+                const double qx = focal * x[i] * p;
+                const double qy = focal * y[i] * p;
+                const double rx = qx - u[i];
+                const double ry = qy - v[i];
+                g -= p * (qx * rx + qy * ry);
+                H += p * p * (qx * qx + qy * qy);
+            }
+            if (!(H > 0.0)) break;
+            const double step = -g / (H + lambda * H);
+            if (std::fabs(step) < 1e-14 * (1.0 + std::fabs(sh))) break;
+            const double cn = cost(sh + step);
+            if (cn < c) {
+                const double rel = (c - cn) / std::max(c, 1e-30);
+                sh += step;
+                c = cn;
+                lambda = std::max(lambda * 0.1, 1e-12);
+                if (rel < 1e-14) break;
+            } else {
+                lambda *= 10.0;
+                if (lambda > 1e12) break;
+            }
+        }
+        return sh;
+    }
+
     // ---------- inference ----------
-    bool run(const float* imgs, VGGTOutputs& out) override {
+    bool run_impl(const float* imgs, double fov_x_deg, VGGTOutputs& out) {
         if (!graph) return false;
         const auto t0 = std::chrono::steady_clock::now();
         ggml_backend_tensor_set(in_images, imgs, 0,
@@ -13226,7 +13291,19 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
             }
         }
         double focal = 1.0, shift = 0.0;
-        if (u.size() >= 2) {
+        if (fov_x_deg > 0.0) {
+            // Official infer(fov_x=...): focal is fixed from the known
+            // horizontal FoV (relative to the half image diagonal), and only
+            // the z shift is solved (solve_optimal_shift with focal fixed).
+            // The official focal formula is
+            //   ar / sqrt(1 + ar^2) / tan(deg2rad(fov_x) / 2).
+            const double fov_rad =
+                fov_x_deg * 3.14159265358979323846 / 180.0;
+            focal = ar / std::sqrt(1.0 + ar * ar) /
+                    std::tan(fov_rad / 2.0);
+            if (u.size() >= 2)
+                shift = lm_shift_fixed(u, v, px, py, pz, focal);
+        } else if (u.size() >= 2) {
             shift = lm_shift(u, v, px, py, pz);
             double num = 0.0, den = 0.0;
             for (size_t i = 0; i < u.size(); i++) {
@@ -13306,6 +13383,27 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         out.out_h = Ho;
         out.out_w = Wo;
         return true;
+    }
+
+    bool run(const float* imgs, VGGTOutputs& out) override {
+        return run_impl(imgs, 0.0, out);
+    }
+
+    bool run_with_geom(const float* imgs, const GeometricInputs* geom,
+                       VGGTOutputs& out) override {
+        if (geom && (geom->has_pointer_priors() || geom->ignore_depth_scale ||
+                     geom->ignore_pose_scale)) {
+            log_error("%s: only the optional fov_x input is supported",
+                      arch_name());
+            return false;
+        }
+        const double fov = geom ? (double)geom->fov_x_deg : 0.0;
+        if (fov != 0.0 && !(fov > 0.0 && fov < 180.0)) {
+            log_error("%s: fov_x_deg must be in (0, 180) degrees, got %g",
+                      arch_name(), fov);
+            return false;
+        }
+        return run_impl(imgs, fov, out);
     }
 };
 

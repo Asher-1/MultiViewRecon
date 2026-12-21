@@ -79,8 +79,9 @@ selects the graph branches (0 = images-only, bit-identical to the previous
 images-only path). The CLI exposes `--rays/--intrinsics/--depth/--depth-z/
 --poses/--pose-quats/--pose-trans/--is-metric-scale/--ignore-depth-scale/
 --ignore-pose-scale` and the same keys as `key=value` tokens on `--bin-list` /
-`--serve` lines; the C ABI v2 adds `mapggml_prior_inputs` plus
-`mapggml_run_frames_priors` / `mapggml_run_images_priors`. The fleet bench's
+`--serve` lines; the C ABI v3 adds `mapggml_prior_inputs` plus
+`mapggml_run_frames_priors` / `mapggml_run_images_priors` (v2 introduced the
+prior entry points; v3 adds the MoGe `fov_x_deg` field). The fleet bench's
 `--prior auto` feeds all official priors to mapanything/pi3x, and both sides
 are parity-gated across CPU/CUDA/Vulkan x shipped tiers by
 `scripts/test_multimodal_parity.py` (18/18 PASS). On the identical 50 sets the
@@ -92,6 +93,15 @@ pointmaps 0.0354 -> 0.0117, depth 0.0290 -> 0.0062 (paired pointmap wins
 sets matches the C++ arm; full two-sided tables and the images-only ablation
 are in [benchmarks/charts/fleet/fleet_summary.md](benchmarks/charts/fleet/fleet_summary.md)
 and [benchmarks/results/fleet/README.md](benchmarks/results/fleet/README.md).
+
+**MoGe optional known-FoV input (2026-12-22):** MoGe-2 / MoGe-3 expose the
+official `infer(fov_x=...)` option as `--fov-x <deg>` (or `fov_x=<deg>` on
+`--bin-list` / `--serve` lines / `mapggml_prior_inputs.fov_x_deg` in C ABI
+v3): the horizontal FoV fixes the normalized focal
+(`fx = 0.5/tan(fov_x/2)`) and only the z shift is solved. Default (unset)
+estimates focal bit-identically to before. Two-sided official `--oracle`
+ETH3D parity: worst |delta| 0.00249 (moge2 f16) / 0.00197 (moge3 q8_0),
+fov_x delta <= 2.4e-6; see MODEL_CARDS §3.10-3.11.
 
 - **vggt-omega** — best accuracy across the board on the images-only
   same-input multi-view protocol (every metric); the 256-text variant also
@@ -233,6 +243,11 @@ default resolution, use cases and the official-protocol artifacts.
 ./build-cuda/bin/vggt-cli --model models/gguf/pi3x-f16.gguf \
   --bin frames.bin --H 336 --W 518 --S 2 --out-prefix /tmp/out \
   --intrinsics K.bin --depth z_depth.bin --poses c2w.bin --is-metric-scale 1
+
+# MoGe optional known horizontal FoV (official infer(fov_x=...)); the same
+# key works as fov_x=<deg> on --bin-list / --serve lines:
+./build-cuda/bin/vggt-cli --model models/gguf/moge2-f16.gguf \
+  --bin frames.bin --H 518 --W 518 --S 1 --out-prefix /tmp/out --fov-x 60
 ```
 
 Output files are dispatched by the GGUF architecture into **four contract
@@ -415,9 +430,11 @@ mapggml_result r;
 mapggml_run_images(ctx, views, n_views, &r);    // borrowed RGB8/RGBA8/... views
 // or the bit-exact parity path:
 // mapggml_run_frames(ctx, frames_f32, n, h, w, &r);
-// multimodal priors (mapanything / pi3x; ABI v2):
+// multimodal priors (mapanything / pi3x; ABI v3):
 // mapggml_prior_inputs pr = {...};
 // mapggml_run_frames_priors(ctx, frames_f32, n, h, w, &pr, &r);
+// MoGe-2/MoGe-3 only: pr.fov_x_deg = 60.0f;  // known horizontal FoV
+// (official infer(fov_x=...)); fov_x cannot be mixed with pointer priors.
 // r.pose / r.depth / r.local_points / r.points / r.mask / r.scale /
 // r.ray_directions / r.depth_along_ray / r.depth_z / r.intrinsics /
 // r.non_ambiguous_mask / r.non_ambiguous_mask_logits —
@@ -442,4 +459,6 @@ Integration notes:
 
 Contract test: `build-cpu/bin/test_capi <model.gguf>` (options NULL-safety,
 device enumeration, load-error path, frames-vs-image-view bit equality at
-the nominal resolution, and multi-run bit-identical stability).
+the nominal resolution, and multi-run bit-identical stability). MoGe known-FoV
+C ABI: `build-cpu/bin/test_moge_fov_capi <moge2|moge3>.gguf` (fixed-focal
+intrinsics formula, rejection paths, NULL-priors bit-identity).

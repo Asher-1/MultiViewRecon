@@ -30,6 +30,12 @@ PROTOCOL (identical to the torch baseline on both sides)
   original resolution exactly like the official `infer()`.
 * `apply_mask=False` (the official `infer_for_evaluation` contract): the C++
   CLI never masks points/depth with +inf, so nothing has to be undone here.
+* Optional oracle `fov_x` (official `infer(fov_x=...)`): when the harness
+  passes GT `intrinsics` (eval_baseline `--oracle`), this baseline computes
+  the same `fov_x = rad2deg(intrinsics_to_fov(K))` the official torch
+  baseline does and appends `fov_x=<deg>` to the serve request; the C++
+  CLI fixes focal from it and solves only the z shift. Without intrinsics
+  no token is sent and focal is estimated as before.
 
 ONE PROCESS PER SHAPE
 ---------------------
@@ -146,14 +152,15 @@ class Baseline(MGEBaselineInterface):
     @torch.inference_mode()
     def infer_for_evaluation(self, image: torch.FloatTensor,
                              intrinsics: Optional[torch.Tensor] = None):
-        return self._infer(image)
+        return self._infer(image, intrinsics)
 
     @torch.inference_mode()
     def infer(self, image: torch.FloatTensor,
               intrinsics: Optional[torch.Tensor] = None):
-        return self._infer(image)
+        return self._infer(image, intrinsics)
 
-    def _infer(self, image: torch.Tensor) -> Dict[str, torch.Tensor]:
+    def _infer(self, image: torch.Tensor,
+               intrinsics: Optional[torch.Tensor] = None) -> Dict[str, torch.Tensor]:
         # the official `infer()` drops the batch dim when the input was (3,H,W);
         # the harness feeds exactly that, and compute_metrics indexes the
         # predictions with the UNBATCHED gt mask, so match it.
@@ -174,7 +181,16 @@ class Baseline(MGEBaselineInterface):
         frames_path = tmp / "frames.bin"
         prefix = tmp / "out"
         enc.numpy().astype(np.float32).tofile(frames_path)
-        self._server.stdin.write(f"{frames_path} {prefix}\n")
+        fov_tok = ""
+        if intrinsics is not None:
+            # official baselines/moge.py: intr -> utils3d.pt.intrinsics_to_fov
+            # (focal_to_fov = 2*atan(0.5/focal)) -> rad2deg, passed as fov_x.
+            k = intrinsics.detach().float().cpu()
+            fov_x = torch.rad2deg(2.0 * torch.atan(0.5 / k[..., 0, 0]))
+            if fov_x.ndim > 0:
+                fov_x = fov_x.reshape(-1)[0]
+            fov_tok = f" fov_x={float(fov_x.item())!r}"
+        self._server.stdin.write(f"{frames_path} {prefix}{fov_tok}\n")
         self._server.stdin.flush()
         resp = self._server.stdout.readline().strip()
         if resp != "OK":

@@ -2,6 +2,39 @@
 
 All notable changes to MultiViewRecon will be documented in this file.
 
+## [Unreleased] — MoGe optional known-FoV input (infer(fov_x=...)) aligned; C ABI v3 (2026-12-22)
+
+### Added
+- **MoGe-2 / MoGe-3 optional known horizontal FoV** (official
+  `infer(fov_x=...)`): `GeometricInputs::fov_x_deg` (degrees, range (0, 180),
+  0 = estimate focal bit-identically to the previous path) + fixed-focal
+  `MoGe2Impl::lm_shift_fixed()` (official `solve_optimal_shift`); focal fixed
+  as `fx = 0.5/tan(fov_x/2)`, `fy = fx * aspect`. CLI `--fov-x <deg>` and
+  `fov_x=<deg>` tokens on `--bin-list` / `--serve` lines; rejected on other
+  architectures, out-of-range values and when mixed with pointer priors.
+- **C ABI v3**: `mapggml_prior_inputs.fov_x_deg` (`MAPGGML_CAPI_ABI_VERSION`
+  2 -> 3; v2 prior entry points unchanged). New `tests/test_moge_fov_capi.cpp`
+  + CMake target (PASS on CPU/CUDA/Vulkan with moge2-f16 and CUDA with
+  moge3-f16).
+- **Official harness `--oracle`**: `scripts/bench_moge_official.py --oracle`
+  (GT intrinsics -> `fov_x` on both sides);
+  `benchmarks/baselines/mapggml_cpp_moge2.py` forwards GT intrinsics as the
+  same `fov_x=<deg>` token the official baseline derives.
+- **Two-sided results** (`bench_moge_official.py --oracle`, ETH3D subset 10,
+  f16 / q8_0): worst |delta| 0.002493 / 0.000560 (moge2), 0.000314 / 0.001973
+  (moge3); fov_x deviation/mae delta <= 2.4e-6; default auto-focal gate re-run
+  6/6 PASS each (thresholds unchanged). Evidence:
+  `benchmarks/results/moge{2,3}/fov_x_oracle_2026-12-22.txt`,
+  `benchmarks/RESULTS.md` §44.
+
+### Changed
+- Docs synced: `README.md`, `models/MODEL_CARDS.md` (§3.10-3.11, §8),
+  `FEATURE_PARITY_AUDIT.md` (§5a/§5b, ABI v3), `AGENTS.md`,
+  `benchmarks/README.md`, `benchmarks/results/README.md`,
+  `benchmarks/results/fleet/README.md`, `benchmarks/RESULTS.md` §44,
+  `scripts/plot_fleet_comparison.py` ABI string; `run_mapggml.sh` forwards
+  `--fov-x`.
+
 ## [Unreleased] — C++ native multimodal geometric priors (mapanything / pi3x) + all-priors default fleet protocol (2026-12-21)
 
 ### Added

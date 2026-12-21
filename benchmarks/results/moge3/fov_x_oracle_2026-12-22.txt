@@ -1,0 +1,29 @@
+MoGe-3 optional known-FoV input (official infer(fov_x=...)) — two-sided parity
+Date: 2026-12-22
+
+Protocol: official MoGe harness eval_baseline --oracle (GT intrinsics ->
+fov_x on BOTH sides; official baselines/moge.py uses infer(fov_x=...), the
+C++ baseline sends the same fov_x=<deg> serve token). Benchmark ETH3D,
+--subset 10 (every 10th sample), resolution_level=9, refine_steps=0 (the
+shipped Stage-A tier on both sides), torch fp32 reference vs C++ build-cuda
+vggt-cli, shipped tiers f16 and q8_0.
+
+Commands:
+  python3 scripts/bench_moge_official.py --arch moge3 --side both \
+      --benchmarks ETH3D --subset 10 --oracle --tag oracle_eth3d_s10
+  python3 scripts/bench_moge_official.py --arch moge3 --side both \
+      --benchmarks ETH3D --subset 10 --oracle \
+      --gguf models/gguf/moge3-q8_0.gguf --tag oracle_eth3d_s10_q8_0
+
+Result (compare_oracle_eth3d_s10*.json, 32 metric rows per tier; worst row
+and the fov_x group):
+  tier  worst |delta|                                  fov_x deviation (torch / cpp / delta)   fov_x mae (torch / cpp / delta)
+  f16   depth_metric.delta1 0.000314 (0.917660/0.917346)  -2.4e-6 / 0.0 / +2.4e-6                 3.0e-6 / 1.8e-6 / -1.2e-6
+  q8_0  depth_metric.delta1 0.001973 (0.917660/0.915686)  -2.4e-6 / 0.0 / +2.4e-6                 3.0e-6 / 1.8e-6 / -1.2e-6
+
+Additional checks:
+- tests/test_moge_fov_capi (build-cuda, moge3-f16): PASS (same assertions
+  as the moge2 run; fov_x 60/90 deg intrinsics formula, rejection paths,
+  NULL-priors bit-identity).
+- Default auto-focal path (fov_x unset) re-gated 2026-12-22:
+  6/6 PASS (f16/q8_0 x CPU/CUDA/Vulkan), thresholds unchanged.

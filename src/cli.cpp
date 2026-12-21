@@ -51,7 +51,10 @@
 //     point map), .depth.bin, .mask.bin, .intrinsics.bin (normalized 3x3),
 //     .scale.bin (+ .normal.bin when the GGUF carries a normal head)
 //     --out-size h w resizes the head output to the ORIGINAL image size
-//     (the official model does exactly that; default = the input size)
+//     (the official model does exactly that; default = the input size);
+//     optional prior input --fov-x deg (official infer(fov_x=...): known
+//     horizontal FoV fixes focal, only z shift is solved; same key as the
+//     fov_x=deg token on --bin-list/--serve lines)
 // plus <prefix>.meta.json for every family.
 
 #include "backend.hpp"
@@ -63,6 +66,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -201,12 +205,14 @@ bool load_frames(const std::string& bin_f32, const std::string& bin_u8,
     return true;
 }
 
-// Optional geometric-prior files (multimodal models: mapanything / pi3x).
+// Optional geometric-prior files (multimodal models: mapanything / pi3x) and
+// the MoGe optional known-FoV scalar (fov_x_deg).
 struct PriorPaths {
     std::string rays, intrinsics, depth, depth_z, poses, pose_quats, pose_trans;
     int metric_scale = 1;
     bool ignore_depth_scale = false;
     bool ignore_pose_scale = false;
+    float fov_x_deg = 0.0f;
 
     unsigned bits() const {
         unsigned b = 0;
@@ -223,6 +229,21 @@ struct PriorData {
         pose_trans;
     std::vector<uint8_t> metric;
 };
+
+// MoGe optional known horizontal FoV in degrees: official infer(fov_x=...)
+// requires a strictly positive angle below 180 degrees.
+static bool parse_fov_x(const std::string& s, float* out, const char* what) {
+    char* end = nullptr;
+    const double v = std::strtod(s.c_str(), &end);
+    if (end == s.c_str() || *end != '\0' || !std::isfinite(v) ||
+        !(v > 0.0 && v < 180.0)) {
+        log_error("%s must be a finite number of degrees in (0, 180), got '%s'",
+                  what, s.c_str());
+        return false;
+    }
+    *out = (float)v;
+    return true;
+}
 
 static bool read_f32_exact(const std::string& path, size_t n,
                            std::vector<float>& dst) {
@@ -289,6 +310,7 @@ static bool load_prior_files(const PriorPaths& pp, int S, int H, int W,
     }
     g.ignore_depth_scale = pp.ignore_depth_scale;
     g.ignore_pose_scale = pp.ignore_pose_scale;
+    g.fov_x_deg = pp.fov_x_deg;
     return true;
 }
 
@@ -325,7 +347,9 @@ static bool split_prior_line(const std::string& line, std::string& fpath,
             pp.ignore_depth_scale = std::stoi(val) != 0;
         else if (key == "ignore_pose_scale")
             pp.ignore_pose_scale = std::stoi(val) != 0;
-        else {
+        else if (key == "fov_x") {
+            if (!parse_fov_x(val, &pp.fov_x_deg, "fov_x")) return false;
+        } else {
             log_error("unknown prior token '%s'", key.c_str());
             return false;
         }
@@ -386,6 +410,11 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
             prior_paths.metric_scale = std::stoi(next("--is-metric-scale")) != 0 ? 1 : 0;
         else if (a == "--ignore-depth-scale") prior_paths.ignore_depth_scale = true;
         else if (a == "--ignore-pose-scale") prior_paths.ignore_pose_scale = true;
+        else if (a == "--fov-x") {
+            if (!parse_fov_x(next("--fov-x"), &prior_paths.fov_x_deg,
+                             "--fov-x"))
+                return 1;
+        }
         else if (a == "--dump-dir") ropts.dump_dir = next("--dump-dir");
         else if (a == "--dot") ropts.dot_path = next("--dot");
         else if (a == "--timing") timing = true;
@@ -416,7 +445,8 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
                     "[--out-prefix p] "
                     "[--timing] [--warmup n] [--repeats n] [--threads n]\n"
                     "                [--f32-accuracy] [--cuda-tf32] [--vk-coopmat2] [--f16-act] [--tracking] "
-                    "[--query-frame n] [--out-size h w] [--bin-list list.txt] [--serve] "
+                    "[--query-frame n] [--out-size h w] [--fov-x deg] "
+                    "[--bin-list list.txt] [--serve] "
                     "[--rays f] [--intrinsics f] [--depth f] [--depth-z f] [--poses f] "
                     "[--pose-quats f --pose-trans f] [--is-metric-scale 0|1] "
                     "[--ignore-depth-scale] [--ignore-pose-scale] "
@@ -438,6 +468,13 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
     const double t0 = steady_ms();
     auto model = load_gguf(model_path);
     if (!model) return 1;
+    const bool fov_arch = model->meta.architecture == "moge2" ||
+                          model->meta.architecture == "moge3";
+    if (prior_paths.fov_x_deg != 0.0f && !fov_arch) {
+        log_error("--fov-x is only supported by moge2/moge3 (got '%s')",
+                  model->meta.architecture.c_str());
+        return 1;
+    }
     // pi3x depth-encoder branch: the official DINOv2 depth backbone's deep
     // residuals reach ~5e3 (verified against official torch), and the
     // Vulkan fp16 shader profile's rounding makes that stack diverge
@@ -680,6 +717,12 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
             std::string fpath, prefix;
             PriorPaths pp;
             if (!split_prior_line(line, fpath, prefix, pp)) return 1;
+            const bool has_fov = pp.fov_x_deg != 0.0f;
+            if (has_fov && !fov_arch) {
+                log_error("fov_x is only supported by moge2/moge3 (got '%s')",
+                          model->meta.architecture.c_str());
+                return 1;
+            }
             const unsigned bits = pp.bits();
             if (!ensure_runtime(bits)) return 1;
             std::ifstream ff(fpath, std::ios::binary);
@@ -697,9 +740,10 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
             }
             PriorData pd;
             GeometricInputs geom;
-            if (bits != 0 &&
+            if ((bits != 0 || has_fov) &&
                 !load_prior_files(pp, S, H, W, pd, geom)) return 1;
-            if (!rt->run(frames.data.data(), bits ? &geom : nullptr, out))
+            if (!rt->run(frames.data.data(),
+                         (bits != 0 || has_fov) ? &geom : nullptr, out))
                 return 1;
             write_outputs(out, prefix);
             done++;
@@ -730,6 +774,12 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
                 fflush(stdout);
                 continue;
             }
+            const bool has_fov = pp.fov_x_deg != 0.0f;
+            if (has_fov && !fov_arch) {
+                printf("ERR fov_x unsupported for this architecture\n");
+                fflush(stdout);
+                continue;
+            }
             const unsigned bits = pp.bits();
             if (!ensure_runtime(bits)) {
                 printf("ERR runtime build failed\n");
@@ -751,13 +801,14 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
             }
             PriorData pd;
             GeometricInputs geom;
-            if (bits != 0 &&
+            if ((bits != 0 || has_fov) &&
                 !load_prior_files(pp, S, H, W, pd, geom)) {
                 printf("ERR prior load failed\n");
                 fflush(stdout);
                 continue;
             }
-            if (!rt->run(frames.data.data(), bits ? &geom : nullptr, out)) {
+            if (!rt->run(frames.data.data(),
+                         (bits != 0 || has_fov) ? &geom : nullptr, out)) {
                 printf("ERR run failed\n");
                 fflush(stdout);
                 continue;
@@ -774,13 +825,16 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
     PriorData single_pd;
     GeometricInputs single_geom;
     const unsigned single_bits = prior_paths.bits();
+    const bool single_has_fov = prior_paths.fov_x_deg != 0.0f;
     if (!ensure_runtime(single_bits)) return 1;
-    if (single_bits != 0 &&
+    if ((single_bits != 0 || single_has_fov) &&
         !load_prior_files(prior_paths, S, H, W, single_pd, single_geom))
         return 1;
     auto run_once = [&]() {
         return rt->run(frames.data.data(),
-                       single_bits ? &single_geom : nullptr, out);
+                       (single_bits != 0 || single_has_fov) ? &single_geom
+                                                            : nullptr,
+                       out);
     };
 
     // Warmup iterations let ggml's CUDA graph replay engage: the CUDA backend

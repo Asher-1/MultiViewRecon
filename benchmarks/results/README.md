@@ -201,6 +201,12 @@ tables (recalibrated 2026-12-10; Vulkan NV_coopmat2 off by default):
 - `teaser_diag.json`, `cuda_attn_teaser_q8_cpu.json`, `cuda_dequant_*.json`,
   `vk000{8,9}_ab/` — teaser `metric_scale` root-cause probes and the 12-10
   Vulkan accuracy probes.
+- `fov_x_oracle_2026-12-22.txt` (in each of `moge2/` and `moge3/`) —
+  two-sided official `bench_moge_official.py --oracle` ETH3D subset-10 parity
+  for the optional known-FoV input (`infer(fov_x=...)`: GT intrinsics ->
+  fov_x on both sides); f16 / q8_0 worst |delta| 0.002493 / 0.000560
+  (moge2), 0.000314 / 0.001973 (moge3), fov_x deviation/mae delta <= 2.4e-6;
+  raw `{torch,cpp,compare}_oracle_eth3d_s10*.json` are gitignored on disk.
 - `moge3/`: `compare_full*.json`, `config_*.json`, `config_*.skipped.txt` —
   official MoGe harness (8 of 9 benchmarks, 5462 images) and its skipped-set
   records; `ab/` same-session moge2 controls; `vk0008..13_ab/` the 12-10..12

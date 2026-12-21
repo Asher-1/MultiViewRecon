@@ -30,7 +30,7 @@ extern "C" {
 
 /* Binary contract of this header. The implementation returns it; bump when
  * any struct layout or function signature changes. */
-#define MAPGGML_CAPI_ABI_VERSION 2
+#define MAPGGML_CAPI_ABI_VERSION 3
 MAPGGML_CAPI int mapggml_abi_version(void);
 
 /* ---- borrowed image view (layout-compatible with AICore's
@@ -52,13 +52,15 @@ typedef struct mapggml_image_view {
     mapggml_image_format format;
 } mapggml_image_view;
 
-/* ---- optional multimodal geometric priors (mapanything / pi3x) ----
+/* ---- optional geometric inputs (mapanything / pi3x priors, MoGe fov_x) ----
  * All buffers are borrowed for the duration of the call, flat row-major f32
  * in the official torch per-view layout (view first), matching the preprocessed
  * geometry width/height of the call (for mapggml_run_images: the model's
  * processed H/W, not the raw image dimensions). Every pointer is optional.
- * Supplying any prior requires the architecture to support it (mapanything or
- * pi3x); other architectures reject the call instead of ignoring the inputs. */
+ * Supplying any pointer prior requires the architecture to support it
+ * (mapanything or pi3x); MoGe-2 / MoGe-3 accept ONLY `fov_x_deg` and reject
+ * pointer priors; other architectures reject the call instead of ignoring
+ * the inputs. `fov_x_deg` cannot be combined with pointer priors. */
 typedef struct mapggml_prior_inputs {
     /* Camera-frame ray directions [n * H * W * 3] (unit or raw; normalized
      * internally like official preprocessing). Alternative to intrinsics. */
@@ -85,6 +87,13 @@ typedef struct mapggml_prior_inputs {
     /* Official mapanything infer() metric-scale ignore switches. */
     int32_t ignore_depth_scale;
     int32_t ignore_pose_scale;
+    /* MoGe-2 / MoGe-3 only: known horizontal camera field of view in
+     * degrees (official infer(fov_x=...)), strict range (0, 180). The host
+     * postprocess fixes focal from this FoV and solves only the z shift
+     * (same as the official infer); 0 disables the override (default:
+     * focal is estimated from the point map). Must be the only prior field
+     * supplied; other architectures reject it. */
+    float fov_x_deg;
 } mapggml_prior_inputs;
 
 /* ---- options (opaque, heap-allocated, value semantics; all setters are
@@ -126,8 +135,9 @@ MAPGGML_CAPI void mapggml_options_set_f32_accuracy(mapggml_options* opts,
 /* ---- context lifecycle ---- */
 
 /* Load a GGUF checkpoint. The architecture (vggt_omega / vggt / pi3 / pi3x /
- * mapanything / dust3r) is detected from the GGUF and dispatched internally:
- * ONE context type serves all six models. The checkpoint's mean/std travels
+ * mapanything / dust3r / pi4 / moge2 / moge3) is detected from the GGUF and
+ * dispatched internally: ONE context type serves all nine models. The
+ * checkpoint's mean/std travels
  * in the GGUF and is applied as the first graph op. NULL on failure (see
  * mapggml_last_error). opts may be NULL (all defaults). */
 MAPGGML_CAPI void* mapggml_load(const char* gguf_path,
@@ -158,8 +168,9 @@ typedef struct mapggml_result {
     int32_t height;         /* processed geometry (dense outputs) */
     int32_t width;
     const char* architecture; /* "vggt_omega" "vggt" "pi3" "pi3x"
-                                 "mapanything" "dust3r"; owned by the
-                                 context — valid until mapggml_ctx_free */
+                                 "mapanything" "dust3r" "moge2" "moge3";
+                                 owned by the context — valid until
+                                 mapggml_ctx_free */
     mapggml_timings timings;
 
     /* Camera outputs — three families:
@@ -240,9 +251,10 @@ MAPGGML_CAPI int mapggml_run_frames(void* ctx, const float* frames_f32,
                                     int n_views, int height, int width,
                                     mapggml_result* out);
 
-/* Multimodal inference entry points: identical to the two calls above but
- * with an optional mapggml_prior_inputs block (NULL preserves the images-only
- * behavior exactly). Supported architectures: mapanything and pi3x. */
+/* Optional-input inference entry points: identical to the two calls above
+ * but with an optional mapggml_prior_inputs block (NULL preserves the
+ * images-only behavior exactly). Pointer priors: mapanything and pi3x;
+ * MoGe-2 / MoGe-3 accept only fov_x_deg (see the struct docs). */
 MAPGGML_CAPI int mapggml_run_frames_priors(
     void* ctx, const float* frames_f32, int n_views, int height, int width,
     const mapggml_prior_inputs* priors, mapggml_result* out);

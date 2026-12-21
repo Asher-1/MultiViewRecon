@@ -38,9 +38,9 @@ public:
                       int w, const RuntimeOptions& opts) = 0;
     // One inference: imgs is (S,3,H,W) C-order f32 in [0,1].
     virtual bool run(const float* imgs, VGGTOutputs& out) = 0;
-    // Multimodal inference entry: geom carries optional prior inputs for
-    // builders that support them (mapanything / pi3x). The default rejects
-    // non-empty priors instead of silently ignoring them.
+    // Optional-input inference entry: geom carries the geometric priors for
+    // mapanything / pi3x and/or the optional MoGe fov_x. The default rejects
+    // non-empty inputs instead of silently ignoring them.
     virtual bool run_with_geom(const float* imgs, const GeometricInputs* geom,
                                VGGTOutputs& out) {
         if (geom && geom->has_any()) {

@@ -7322,3 +7322,71 @@ sessions. Raw JSONs:
   `scripts/test_multimodal_parity.py --arch <m> ...`,
   `benchmarks/bench_latency.py --tag all_priors ...`,
   `scripts/plot_fleet_comparison.py`.
+
+## 44. 2026-12-22 — MoGe optional known-FoV input (official `infer(fov_x=...)`) aligned
+
+### 44.1 Question and protocol
+
+An audit of every other model's official repository for multimodal variants found
+only one remaining optional geometric input: official MoGe-2/MoGe-3 `infer()`
+takes `fov_x` (known horizontal camera field of view in degrees; README
+"Optional ground-truth FOV input"). It is not a network conditioning branch:
+the host postprocess fixes the focal from `fov_x`
+(`focal = ar / sqrt(1 + ar^2) / tan(deg2rad(fov_x) / 2)`, i.e. normalized
+`fx = 0.5 / tan(fov_x / 2)`, `fy = fx * aspect`) and solves only the z shift
+with `solve_optimal_shift`; with `fov_x=None` focal and shift are both solved
+from the affine point map (the previous path). No other remaining model has an
+official geometric-prior input (VGGT-1B `query_points` is TrackHead tracking;
+VGGT-Omega's text-alignment head is an output; Pi4 `query_frame` is tracking;
+DUSt3R's Pow3R prior variant is a separate upstream project/checkpoint).
+
+### 44.2 C++ / CLI / C ABI alignment
+
+- **Core** (`src/vggt_graph.cpp/hpp`): `GeometricInputs::fov_x_deg` (range
+  `(0, 180)`; 0 = estimate focal, bit-identical to the previous path) and
+  `MoGe2Impl::lm_shift_fixed()` (fixed-focal analytic damped LM, same residual
+  as `solve_optimal_shift`). `MoGe2Impl::run_with_geom` accepts only
+  `fov_x_deg`, rejects pointer priors; MapAnything/Pi3X reject `fov_x_deg`.
+- **CLI**: `--fov-x <deg>` (single-shot) and the `fov_x=<deg>` token on
+  `--bin-list` / `--serve` lines; rejected on non-MoGe architectures. `--help`
+  updated.
+- **C ABI v3**: `mapggml_prior_inputs.fov_x_deg` (struct layout changed ->
+  `MAPGGML_CAPI_ABI_VERSION` 2 -> 3). MoGe-2/MoGe-3 accept only `fov_x_deg`;
+  out-of-range values, mixing with pointer priors and pointer priors on MoGe
+  are rejected with `last_error`. New `tests/test_moge_fov_capi.cpp`
+  (PASS on build-cpu / build-cuda / build-vulkan with moge2-f16 and
+  build-cuda with moge3-f16).
+- **Official harness**: `benchmarks/baselines/mapggml_cpp_moge2.py` forwards
+  GT intrinsics (eval_baseline `--oracle`) as `fov_x=<deg>`, matching official
+  `baselines/moge.py`; `scripts/bench_moge_official.py` gains `--oracle`
+  (default tag gains `_oracle`).
+
+### 44.3 Two-sided measurement (official MoGe harness, ETH3D subset 10)
+
+Commands: `scripts/bench_moge_official.py --arch {moge2,moge3} --side both
+--benchmarks ETH3D --subset 10 --oracle --tag oracle_eth3d_s10` (f16) and
+`--gguf models/gguf/<arch>-q8_0.gguf --tag oracle_eth3d_s10_q8_0` (q8_0).
+
+| model | tier | worst \|delta\| (metric) | fov_x deviation/mae delta |
+|---|---|---|---|
+| moge2 | f16 | 0.002493 (`depth_metric.delta1`: 0.930216 -> 0.927723) | +2.4e-6 / -1.2e-6 |
+| moge2 | q8_0 | 0.000560 (`depth_metric.delta1`: 0.930216 -> 0.929656) | +2.4e-6 / -1.2e-6 |
+| moge3 | f16 | 0.000314 (`depth_metric.delta1`: 0.917660 -> 0.917346) | +2.4e-6 / -1.2e-6 |
+| moge3 | q8_0 | 0.001973 (`depth_metric.delta1`: 0.917660 -> 0.915686) | +2.4e-6 / -1.2e-6 |
+
+36 (moge2) / 32 (moge3) metric rows per tier; the `fov_x` group itself is
+nearly exact (torch deviation -2.4e-6 vs cpp 0.0, mae 3.0e-6 vs 1.8e-6).
+Default auto-focal regression: `scripts/e2e_gate_matrix.sh moge2 "f16 q8_0"`
+and `... moge3 "f16 q8_0"` -> **6/6 PASS each** (thresholds unchanged).
+
+### 44.4 Artifacts and reproduction
+
+- Tracked summaries: `benchmarks/results/moge2/fov_x_oracle_2026-12-22.txt`,
+  `benchmarks/results/moge3/fov_x_oracle_2026-12-22.txt` (raw JSONs are
+  gitignored on disk: `*_oracle_eth3d_s10*.json`).
+- Reproduce: the two commands above; C ABI test
+  `build-cuda/bin/test_moge_fov_capi models/gguf/moge2-f16.gguf`.
+- Docs updated: `README.md`, `models/MODEL_CARDS.md` (§3.10-3.11, §8),
+  `FEATURE_PARITY_AUDIT.md` (§5a/§5b), `AGENTS.md`, `benchmarks/README.md`,
+  `benchmarks/results/README.md`, `benchmarks/results/fleet/README.md`,
+  `CHANGELOG.md`.

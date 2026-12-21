@@ -25,11 +25,13 @@
 
 namespace mapggml {
 
-// Optional geometric inputs for the multimodal models (mapanything, pi3x).
-// All buffers are flat row-major f32 in the official torch per-view layout
-// (view first). Every field is optional; nullptr / absent masks mean the
-// modality is not supplied. The runtime must have been built with the
-// matching RuntimeOptions::geom_priors bits set.
+// Optional geometric inputs: the multimodal models (mapanything, pi3x) take
+// pointer-based priors, and the monocular MoGe-2/MoGe-3 builders accept the
+// official optional known horizontal FoV (`fov_x_deg`). All pointer buffers
+// are flat row-major f32 in the official torch per-view layout (view first).
+// Every field is optional; nullptr / absent masks mean the modality is not
+// supplied. mapanything/pi3x require the matching RuntimeOptions::geom_priors
+// bits at runtime build time.
 struct GeometricInputs {
     // Camera-frame ray directions {S,H,W,3} (unit or unnormalized; official
     // preprocessing unit-normalizes them). Alternative to `intrinsics`.
@@ -63,11 +65,22 @@ struct GeometricInputs {
     // modality itself is active.
     bool ignore_depth_scale = false;
     bool ignore_pose_scale = false;
+    // MoGe-2 / MoGe-3 only: known horizontal camera field of view in degrees
+    // (official infer(fov_x=...), valid range (0, 180)). When set, the host
+    // postprocess fixes focal from fov_x and solves only the z shift, exactly
+    // like the official infer(); 0 = estimate focal from the point map (the
+    // default, bit-identical to the previous path). Other architectures
+    // reject it; it cannot be combined with the pointer priors above.
+    float fov_x_deg = 0.0f;
 
-    bool has_any() const {
+    bool has_pointer_priors() const {
         return rays || intrinsics || depth || depth_z || pose_quats ||
                pose_trans || poses || is_metric_scale || use_rays ||
                use_depth || use_poses;
+    }
+    bool has_any() const {
+        return has_pointer_priors() || ignore_depth_scale ||
+               ignore_pose_scale || fov_x_deg != 0.0f;
     }
 };
 

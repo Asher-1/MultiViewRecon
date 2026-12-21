@@ -81,8 +81,9 @@ official geometric-encoder tensor (mapanything 896 tensors: `ray_dirs_encoder`
 `RuntimeOptions::geom_priors` bits select the graph branches (0 = images-only,
 bit-identical to the previous images-only path); CLI flags `--rays/--intrinsics/
 --depth/--depth-z/--poses/--pose-quats/--pose-trans/--is-metric-scale` + same
-`key=value` tokens on `--bin-list`/`--serve`; C ABI v2 adds
-`mapggml_prior_inputs` and `mapggml_run_*_priors`; output contract adds
+`key=value` tokens on `--bin-list`/`--serve`; C ABI v3 adds
+`mapggml_prior_inputs` and `mapggml_run_*_priors` (v2 entry points; v3 adds
+MoGe `fov_x_deg`); output contract adds
 `.ray_directions.bin`, `.depth_along_ray.bin`, `.depth_z.bin`,
 `.non_ambiguous_mask*.bin`, mapanything `.intrinsics.bin` (mapanything
 `.local_points.bin` = metric `pts3d_cam`, `.depth.bin` = camera-z). Two-sided
@@ -276,7 +277,13 @@ random-walk covisibility sampler (seed 777, covisibility >= 0.025):
 - Both use the same official metric functions (`get_all_info_for_metric_computation`
   + `mapanything.utils.metrics`). MoGe-2 / MoGe-3 are monocular and use the
   official MoGe harness (`--mg moge2` / `--mg moge3`) instead — see
-  [../models/MODEL_CARDS.md](../models/MODEL_CARDS.md) §3.10-3.11.
+  [../models/MODEL_CARDS.md](../models/MODEL_CARDS.md) §3.10-3.11. Both
+  MoGe models also support the official optional known-FoV input
+  (`infer(fov_x=...)`: CLI `--fov-x` / `fov_x=` token / C ABI v3
+  `mapggml_prior_inputs.fov_x_deg`); two-sided `bench_moge_official.py
+  --oracle` ETH3D subset-10 parity is recorded in
+  `results/moge{2,3}/fov_x_oracle_2026-12-22.txt` (worst |delta| <= 0.00249,
+  fov_x delta <= 2.4e-6).
 
 Local cache — every committed result in this repo was produced from it. The
 repo keeps only the archives and the metadata (`data/map-anything-benchmarking/`,
@@ -316,6 +323,9 @@ python3 scripts/bench_multiview_torch.py --arch mapanything --prior all \
 python3 scripts/test_multimodal_parity.py --arch <arch> \
     --cli build-cuda/bin/vggt-cli --gguf models/gguf/<model>-<tier>.gguf \
     --quant <tier> --out-dir /tmp/mm_parity
+# MoGe optional known-FoV two-sided oracle parity (GT intrinsics -> fov_x on both sides)
+python3 scripts/bench_moge_official.py --arch moge2 --side both \
+    --benchmarks ETH3D --subset 10 --oracle --tag oracle_eth3d_s10
 python3 scripts/diag_mapanything_multiview.py \
     --out benchmarks/results/fleet/mapanything_rootcause.json
 # 130-set 2-view parity accuracy (torch f32 vs cpp)

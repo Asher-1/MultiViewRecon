@@ -138,9 +138,10 @@ feed the prior-capable models all available official priors by default.
   --pose-trans --is-metric-scale --ignore-depth-scale --ignore-pose-scale`
   (plus the same keys as `key=value` tokens on `--bin-list` / `--serve`
   lines); the runtime is (re)built lazily per required prior bitmask.
-- **C ABI v2**: `mapggml_prior_inputs`, `mapggml_run_frames_priors`,
+- **C ABI v3**: `mapggml_prior_inputs`, `mapggml_run_frames_priors`,
   `mapggml_run_images_priors` and the result extras above; v1 entry points keep
-  the images-only behavior.
+  the images-only behavior. (v2 introduced the prior entry points; v3 adds
+  `fov_x_deg` for the MoGe optional known-FoV input, 2026-12-22.)
 - **S=16 memory fix**: mapanything f16 all-priors' DPT 3x3 conv im2col is now
   chunked along the batch axis when a single im2col would exceed 4 GiB (pool
   15068.7 -> 7812.1 MiB; per-view results bit-identical to non-chunked) so the
