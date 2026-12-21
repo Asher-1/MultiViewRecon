@@ -101,6 +101,11 @@ All notable changes to MultiViewRecon will be documented in this file.
   `FEATURE_PARITY_AUDIT.md`, `benchmarks/RESULTS.md` §43, generated charts /
   reports and model cards (updated GGUF sizes 2.64/1.58/1.15 GB mapanything,
   2.78/1.53/1.20 GB pi3x).
+- **HuggingFace `Asher-1/multi_view_recon`**: the 6 mapanything / pi3x GGUF
+  files were replaced in place by the multimodal geometric-prior versions
+  (`mapanything-{f16,q8_0,q5_K}.gguf`, `pi3x-{f16,q8_0,q6_K}.gguf`; same
+  filenames, new sizes) and the model-card README was re-synced to the
+  2026-12-21 `models/MODEL_CARDS.md` via `scripts/sync_hf_model_card.py`.
 
 ## [Unreleased] — TDX-style ETH3D multi-view becomes the fleet accuracy protocol; MapAnything multi-view root cause (2026-12-17)
 

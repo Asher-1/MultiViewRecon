@@ -14,7 +14,9 @@
 > (the hub repo has 34 files: 32 GGUFs = these 29 + 3 `loopmap-*` GGUFs of the
 > sibling `loopmap-ggml` project, README, .gitattributes; 25 -> 27 GGUFs when
 > moge2's two files were published on 2026-12-08, 27 -> 29 when moge3's two
-> were published the same day). The local `gguf/` directory also carries two
+> were published the same day; on 2026-12-21 the 6 mapanything / pi3x GGUFs
+> were replaced in place on the hub by the multimodal geometric-prior versions
+> — same filenames, new sizes in §1.3). The local `gguf/` directory also carries two
 > f32 dev probes (`moge2-f32.gguf`, `moge3-f32.gguf`, not shipped, not on the
 > hub — §4).
 >
@@ -1634,6 +1636,10 @@ PYTHONPATH=<repo> python3 scripts/compare_official_demo.py \
   0.0186). Scripts: `scripts/bench_multiview_fleet.py --prior auto`,
   `scripts/bench_multiview_torch.py --prior all|none`,
   `scripts/test_multimodal_parity.py`; docs/charts/reports regenerated.
+  HuggingFace `Asher-1/multi_view_recon`: the 6 mapanything / pi3x GGUFs were
+  replaced in place by the multimodal versions (2026-12-21) and the
+  model-card README was re-synced to this document
+  (`scripts/sync_hf_model_card.py`).
 - **2026-12-17 multi-view protocol**: the cross-model accuracy ranking now
   uses **TDX-style ETH3D multi-view** (views 2/4/8/16, 50 sets = 1 per
   (scene,count) pair, official MapAnything ETH3DWAI sampler, same official

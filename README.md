@@ -386,7 +386,8 @@ identical final outputs, proving this is not a quantization issue.
   and the horizontal comparison;
 - [models/MODEL_CARDS.md](models/MODEL_CARDS.md) — all nine models in one
   document: ckpt, GGUF tiers and sizes, official-protocol accuracy, latency,
-  gate status and figures (mirrored as the HuggingFace model-card README);
+  gate status and figures (mirrored as the HuggingFace model-card README via
+  `scripts/sync_hf_model_card.py`);
 - [AGENTS.md](AGENTS.md) — extension guide for adding new models
   (ten-step checklist, iron rules, pitfalls);
 - [benchmarks/RESULTS.md](benchmarks/RESULTS.md) — historical optimization
