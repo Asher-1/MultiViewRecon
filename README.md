@@ -17,7 +17,7 @@ submodules):
 | [facebook/map-anything](https://github.com/facebookresearch/map-anything) | `mapanything` | unified (N-view, AAT) + official multimodal priors | rays/depth_along_ray/pose/metric-scale inputs, rays, non-ambiguous mask, recovered intrinsics, metric scale |
 | [naver/DUSt3R](https://github.com/naver/dust3r) | `dust3r` | pair-wise ancestor | two pointmaps in view1's frame, conf, depth (no pose head) |
 | [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-2-vitl`) | `moge2` | **monocular** | metric pointmap, depth, validity mask, intrinsics, metric scale (no pose, S=1) |
-| [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-3-vitl`) | `moge3` | **monocular** + normal head | moge2's contract **+ `.normal.bin`**; Stage A = `refine_steps=0` (the Sparse3DUNet refiner is NOT converted) |
+| [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-3-vitl`) | `moge3` | **monocular** + normal head + 3-step Sparse3DUNet refiner | moge2's contract **+ `.normal.bin`**; 3-step sparse 3D refiner on by default (`refine_steps=3`, 86 `ref.*` tensors); per-step `.logz_in_step{k}.bin` / `.out_logz_step{k}.bin` / `.logz_refined_step{k}.bin` dumps |
 
 ggml is pinned as a git submodule at v0.27.0 (`third_party/ggml` @
 `a05c992`); each model's official source is attached under
@@ -134,19 +134,24 @@ fov_x delta <= 2.4e-6; see MODEL_CARDS §3.10-3.11.
   41.3 / 40.2 ms; CPU **1.21 s f16 / 1.22 s q8_0 vs 1.58 s torch fp32 (1.31x /
   1.30x, matched session 2026-12-15)** — CPU was closed by the direct-3x3-conv
   + explicit-AVX2 SGEMM levers (RESULTS.md §41).
-- **moge3** — MoGe-2's contract **plus a normal map**, at `refine_steps=0`
-  (Stage A: the Sparse3DUNet depth refiner is NOT converted, so the point map
-  is the un-refined one — see
-  [MoGe-3_EVALUATION.md](MoGe-3_EVALUATION.md) for the stage B/C path).
-  Evaluated on the official harness with the **moge3** suite
-  (`--mg moge3`, `configs/eval/moge3.json`) — see
+- **moge3** — MoGe-2's contract **plus a normal map** and the shipped
+  **3-step Sparse3DUNet sparse-3D refiner** (Stage B/C done 2026-12-22;
+  `refine_steps=3`, 86 `ref.*` tensors, 700-tensor GGUF; per-step refiner
+  dumps written by the CLI; see [MoGe-3_EVALUATION.md](MoGe-3_EVALUATION.md)
+  sixth status update). Evaluated on the official harness with the **moge3** suite
+  (`--mg moge3`, `configs/eval/moge3.json`) — refiner two-sided parity
+  re-run 2026-12-22 on ETH3D subset 10 (f16 worst |delta| 0.00688, q8_0
+  0.07103 fov_x; 32 metric rows per tier) — see
   [benchmarks/charts/moge3/moge3_report.md](benchmarks/charts/moge3/moge3_report.md).
-  Same-session 518x518 S=1 (2026-12-12 shipped-binary session): CUDA 39.3 ms
-  f16 / 37.2 ms q8_0 vs 55.34 ms official torch fp32 (**1.41x / 1.49x**);
-  Vulkan 47.2 / 46.1 ms; CPU **1.37 s f16 / 1.37 s q8_0 vs 1.75 s torch fp32
-  (1.28x / 1.28x, matched session 2026-12-15)**. The normal head still costs
-  the cpp side more than torch (the cpp ConvStack head is ~2.8x the torch
-  head's cost, 12-08 reading) — CUDA ratios trail moge2's 1.53x / 1.66x.
+  Same-session 518x518 S=1 with the 3-step refiner (2026-12-22): CUDA 91.7 ms
+  f16 / 89.0 ms q8_0 vs 137.65 ms official torch fp32 3-step (**1.50x /
+  1.55x**); Vulkan 179.9 / 178.2 ms; CPU 5.18 s / 5.45 s (the official refiner
+  is flex_gemm/CUDA-only, so no torch CPU arm). Refiner-only gate 6/6 PASS on
+  the 3-step torch refiner reference (f16/q8_0 x CPU/CUDA/Vulkan); five
+  native-aspect reconstruction comparisons re-run with refine_steps=3 on both
+  sides. The historical Stage-A numbers (CUDA 39.3 / 37.2 ms vs torch 55.34 =
+  1.41x / 1.49x; CPU 1.37 s; full 141-row official run) remain in the report
+  and model card as the refine_steps=0 tier.
 
 Every model's f16, q8_0 and K tier passes the quantization x backend gate
 matrix on CPU/CUDA/Vulkan — **69/69 PASS on 2026-12-15** on the shipped
@@ -157,9 +162,12 @@ log `benchmarks/results/gate_matrix_fleet_2026-12-15.log` is a `.log`
 (`.gitignore` excludes it); the tracked per-arch copies for the two monocular
 models are
 [benchmarks/results/moge2/gate_matrix_moge2_2026-12-15.txt](benchmarks/results/moge2/gate_matrix_moge2_2026-12-15.txt)
-and
+and the moge3 Stage-A log
 [benchmarks/results/moge3/gate_matrix_moge3_2026-12-15.txt](benchmarks/results/moge3/gate_matrix_moge3_2026-12-15.txt)
 (11-28/12-08 history in [benchmarks/results/gate_matrix.md](benchmarks/results/gate_matrix.md)).
+The shipped moge3 refiner tier was re-gated **6/6 PASS on 2026-12-22**
+(including the per-step refiner-only rows, floored on the measured floors):
+[benchmarks/results/moge3/gate_matrix_moge3_2026-12-22.txt](benchmarks/results/moge3/gate_matrix_moge3_2026-12-22.txt).
 Each model ships ONE measured K tier (q6_K for omega/pi3x/dust3r, q5_K for
 pi3/mapanything; none below q8_0 for pi4/vggt-1b/moge2/moge3). No f32 GGUF is
 shipped by any model (all retired 2026-11-28; `moge2-f32.gguf` / `moge3-f32.gguf`

@@ -389,7 +389,14 @@ def main() -> None:
 
     lat = {}
     lstem = GGUF_FILE.get(arch, stem)
-    for p in sorted(res.glob(f"latency_{lstem}_*.json")):
+    lat_files = sorted(res.glob(f"latency_{lstem}_*.json"))
+    if arch == "moge3":
+        # shipped tier: prefer the 3-step refiner-tagged latency runs over
+        # the historical Stage-A files (both would collide on the same bars)
+        refi = [p for p in lat_files if "_refiner_" in p.name]
+        if refi:
+            lat_files = refi
+    for p in lat_files:
         if "_tracking" in p.stem or "_f16act" in p.stem:
             # pi4 optional tiers (tracking heads / --f16-act encoder island)
             # are separate latency rows, not the default bar: sorted-glob order
@@ -412,7 +419,13 @@ def main() -> None:
             b = {"CUDA0": "CUDA", "Vulkan0": "Vulkan"}.get(b, b)
             lat.setdefault(b, {})[q] = _stat_ms(e, args.stat)
     torch_refs = {}
-    for p in sorted(res.glob("bench_torch_*.json")):
+    torch_files = sorted(res.glob("bench_torch_*.json"))
+    if arch == "moge3":
+        ref3 = [p for p in torch_files
+                if p.stem == "bench_torch_moge3_cuda_ref3"]
+        if ref3:
+            torch_files = ref3
+    for p in torch_files:
         if "superseded" in p.stem:
             # An audit artifact, not a live arm. Observed 2026-12-09: the
             # moge3 CPU arm was re-measured against the OFFICIAL moge-src module
@@ -424,7 +437,8 @@ def main() -> None:
             continue
         r = load_json(p)
         lbl = p.stem.replace("bench_torch_", "").replace(arch, "").strip("_")
-        lbl = (lbl.replace("cuda_tracking", "fp32 CUDA + tracking")
+        lbl = (lbl.replace("cuda_ref3", "fp32 CUDA (3-step refiner)")
+                  .replace("cuda_tracking", "fp32 CUDA + tracking")
                   .replace("cuda_tf32", "fp32+TF32 CUDA")
                   .replace("cuda", "fp32 CUDA")
                   .replace("cpu", "fp32 CPU").strip("_")) or "fp32 CUDA"

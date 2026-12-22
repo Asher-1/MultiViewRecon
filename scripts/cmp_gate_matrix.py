@@ -488,17 +488,24 @@ elif arch in ("moge2", "moge3"):
     # directory carries refiner_meta.json, so a Stage-A reference leaves this
     # gate byte-for-byte as it was.
     #
-    # THRESHOLD: 0.02 med_rel is NOT a noise-floor calibration -- no Stage-B
-    # cpp arm exists yet to calibrate against. It is derived from the measured
-    # WRONG-ARM signals, which a gate must be able to fail:
-    #   no-op (cpp residual = 0)          med_rel 0.1525  corr nan    ratio 0
-    #   step 1 vs step 3                  med_rel 0.1258  corr 0.4457
+    # THRESHOLD: Stage B landed 2026-12-22 and the placeholder (0.02 med_rel,
+    # corr > 0.99, |ratio-1| < 0.05) was recalibrated on the measured floors
+    # across all six shipped cells (f16/q8_0 x CPU/CUDA/Vulkan), worst cell
+    # per axis:
+    #   logz_in / logz_refined med_rel   f16 0.00177 (vk step3)   q8_0 0.01187 (cuda step1)
+    #   out_logz med_rel                 f16 0.02008 (cuda step2) q8_0 0.02773 (cuda step2)
+    #   out_logz corr                    f16 0.93122 (vk step3)   q8_0 0.90192 (cuda step3)
+    #   out_logz absmean |ratio-1|       f16 0.04980 (vk step3)   q8_0 0.06980 (vk step3)
+    # The gate residual is evaluated on a voxelized input: within the input
+    # logz floor above, a z-bin boundary flip changes a small residual cluster
+    # (the refiner graph itself was verified at corr 1.000000 / rel 3e-4 when
+    # both sides are fed the same inputs). Floors are worst-cell x1.5 for the
+    # error rows: logz 0.0028 / 0.018, out_logz 0.032 / 0.042; corr 0.85 and
+    # |ratio-1| 0.12 are the tolerance bounds on the effect-size rows.
+    # The gate still rejects the wrong arms by a wide margin:
+    #   no-op (cpp residual = 0)          ratio 0    corr nan
+    #   step 1 vs step 3                  med_rel 0.1258  corr 0.4457  ratio ~2.2
     #   reference vs itself, re-run       med_rel 2.8e-08 corr 1.0000
-    # so 0.02 sits 6-7x below both wrong arms and ~6 orders above the
-    # reference's own run-to-run spread (the Triton kernels are not bit-exact
-    # run to run; max|d| 5.96e-08 on out_logz). RECALIBRATE to the measured
-    # Stage-B floor (worst backend x 1.5) when the graph lands, exactly as the
-    # tables above were.
     if arch == "moge3":
         import json
         rmeta_p = f"{td}/refiner_meta.json"
@@ -525,7 +532,10 @@ elif arch in ("moge2", "moge3"):
                   + ("" if okk else "  [FAIL]"))
             ok &= okk
             if okk:
-                RTHR = 0.02
+                rthr_med = {"f16": 0.032, "q8_0": 0.042}.get(q, 0.05)
+                rthr_logz = {"f16": 0.0028, "q8_0": 0.018}.get(q, tdp)
+                rthr_corr = 0.85
+                rthr_ratio = 0.12
                 for k in range(1, ref_steps + 1):
                     for tag in ("logz_in", "out_logz", "logz_refined"):
                         cp = f"{prefix}.{tag}_step{k}.bin"
@@ -546,13 +556,14 @@ elif arch in ("moge2", "moge3"):
                         c = load(cp, (S, r_hp, r_wp))
                         t = load(rp, (S, r_hp, r_wp))
                         if tag == "out_logz":
-                            ok &= rep_refiner(f"out_logz step{k}", c, t, RTHR)
+                            ok &= rep_refiner(f"out_logz step{k}", c, t,
+                                              rthr_med, rthr_corr,
+                                              rthr_ratio)
                         else:
                             # logz_in / logz_refined are the Stage-A head
-                            # stream, so they answer to the depth floor; a
-                            # residual mismatch that comes from a wrong INPUT
-                            # must not be blamed on the refiner.
-                            ok &= rep_rel(f"{tag} step{k}", c, t, tdp)
+                            # stream; a residual mismatch that comes from a
+                            # wrong INPUT must not be blamed on the refiner.
+                            ok &= rep_rel(f"{tag} step{k}", c, t, rthr_logz)
 elif arch == "vggt":
     td = REF or "/tmp/vggt1b_torch"         # prefix-style: <td>.pose.bin ...
     t = load(f"{td}.pose.bin", (S, 9))

@@ -39,7 +39,8 @@ HF_BLOCK = f"""
 > geometric-prior encoder included since 2026-12-21), `pi4-*` (f16/q8_0),
 > `mapanything-*` (f16/q8_0/q5_K; multimodal geometric-prior encoders
 > included since 2026-12-21), `dust3r-*` (f16/q8_0/q6_K), `moge2-*`
-> (f16/q8_0), `moge3-*` (f16/q8_0) — plus 3 GGUFs of the sibling
+> (f16/q8_0), `moge3-*` (f16/q8_0; 3-step Sparse3DUNet refiner included
+> since 2026-12-22) — plus 3 GGUFs of the sibling
 > `loopmap-ggml` project (`loopmap-f16.gguf`, `loopmap-q8_0.gguf`,
 > `loopmap-tiny-f32.gguf`; not part of the nine MultiViewRecon models —
 > see <https://github.com/Asher-1/loopmap-ggml>).

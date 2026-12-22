@@ -1,0 +1,42 @@
+MoGe-3 Stage B/C refiner — speed comparison (same session, 518x518 S=1)
+Date: 2026-12-22
+
+Protocol: fp32 torch reference (real moge/model/v3.py, refine_steps=3,
+SPCONV TF32 off, flex_gemm shim, warmup 3 / repeats 10, infer() end-to-end
+with sync) vs C++ vggt-cli (models/gguf/moge3-{f16,q8_0}.gguf, 700 tensors,
+warmup 5 / repeats 20 on GPU, warmup 2 / repeats 5 on CPU, inference_total
+= Stage-A graph + 3-step refiner + final coordinate resize; host postprocess
+excluded for both CLI and torch timing conventions as in prior moge runs).
+
+torch CUDA fp32 3-step: p50 137.65 ms, min 136.39, mean 137.96 (370.3M params)
+  (same-session refine_steps=0 torch p50 was 50.58 ms -> refiner adds ~87 ms on torch)
+
+cpp CUDA (build-cuda):
+  f16  p50 91.71 ms  p95 95.86  speedup 1.50x
+       breakdown: graph_compute 36.65  refiner_total 52.73 (slots 2.55, fill 1.24, upload 0.00, graph_b 41.16, resize 2.99, get 0.55)
+  q8_0 p50 89.03 ms  p95 93.93  speedup 1.55x
+       breakdown: graph_compute 34.20  refiner_total 54.49 (slots 2.46, fill 1.25, upload 0.00, graph_b 45.45, resize 2.02, get 0.55)
+
+cpp Vulkan (build-vulkan):
+  f16  p50 179.93 ms  p95 183.76  breakdown: graph_compute 45.22 refiner_total 127.20 (slots 13.78, fill 15.47, upload 9.46, graph_b 81.38)
+  q8_0 p50 178.16 ms  p95 182.84  breakdown: graph_compute 43.31 refiner_total 139.22 (slots 12.03, fill 18.16, upload 10.68, graph_b 92.12)
+
+cpp CPU (build-cpu):
+  f16  p50 5178.5 ms  breakdown: graph_compute 1664 refiner_total 3929 (graph_b 3826)
+  q8_0 p50 5453.0 ms  breakdown: graph_compute 1658 refiner_total 3829 (graph_b 3758)
+
+Optimizations that landed for Stage B/C:
+- CUDA: device-side index build (bins -> first-touch pool levels -> fill all
+  graph-B indices/features; per-level pool counts for the true mean divisor)
+  cuts refiner_slots/fill/upload to ~3-5 ms total per inference; F16-native
+  refiner weights on f16 tier; pinned host index uploads; standalone CUDA
+  conv0 kernel + per-level count fields added to 0002-ggml-cuda.patch.
+- Vulkan: level-0 conv neighbor indices on device (patch 0014 conv0 kernel,
+  1.4 MB z-bin upload instead of 27.8 MB index upload), F16-native refiner
+  weights, and q8_0 refiner weight dequant staging to F32 at load so the
+  sparse convs run the F16 tensor-core path instead of quantizing the 27x
+  im2col every conv.
+- CPU q8_0: refiner block-quant weights dequantized to F32 at load (generic
+  F32 SGEMM path) ~2x faster than the Q8_0-weight path.
+- The graph-B output on the GPU index path is bit-identical to the host
+  index path (cmp of all step dumps / final outputs).

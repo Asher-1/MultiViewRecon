@@ -4,7 +4,7 @@
 #   supported: vggt-omega (512/416/text), vggt-1b, pi3, pi3x, mapanything,
 #              dust3r, pi4 (4D geometry + metric scale + tracking),
 #              moge2 (MoGe-2 monocular point map + intrinsics + metric scale),
-#              moge3 (MoGe-3 monocular + normal map; Stage A = refine_steps=0)
+#              moge3 (MoGe-3 monocular + normal map + 3-step Sparse3DUNet depth refiner)
 #
 # MODEL SELECTION GUIDE (accuracy measured on the TDX-style ETH3D multi-view
 # protocol, views 2/4/8/16, 50 sets, seed 777; the 130-set 2-view official
@@ -35,9 +35,11 @@
 #               builder rejects S != 1) and the resolution is fixed at 518
 #               (37x37 patch grid = the trained pos_embed size).
 #   moge3       MoGe-3 (vitl): the same monocular contract as moge2 PLUS an
-#               L2-normalized normal map (.normal.bin). Ships the Stage-A
-#               tier (refine_steps=0): the Sparse3DUNet depth refiner is NOT
-#               converted -- see MoGe-3_EVALUATION.md for the stage B/C path.
+#               L2-normalized normal map (.normal.bin) and the Sparse3DUNet
+#               depth refiner (Stage B/C: refine_steps=3, 700 tensors in the
+#               default GGUF). The historical Stage-A tier is still reachable
+#               with convert_moge3_to_gguf.py --no-refiner (refine_steps=0).
+#               See MoGe-3_EVALUATION.md for the full Stage B/C record.
 #
 # Subcommands:
 #   demo    download -> convert -> build -> infer, end to end (newcomers:
@@ -507,16 +509,20 @@ gen_torch_ref() {  # $1=family $2=ref $3=frames $4=res $5=S
       run env PYTHONPATH="${pypath}." python3 "$CPP/scripts/spy_torch_moge2.py" \
           "$frames" "$res" "$res" "$s" "$ref";;
     moge3)
-      # Same mechanism as moge2. The spy deliberately builds the vendored v2
-      # MoGeModel FROM the v3 checkpoint: moge-src's v3.py imports flex_gemm
-      # (Triton) at module scope, which is irrelevant at refine_steps=0 and
-      # unavailable on macOS, and the two forwards are equivalent there. It
-      # also overrides remap_output='exp', which the v3 model_config omits
-      # because v3 hard-codes it.
+      # Shipped tier = 3-step Sparse3DUNet refiner. The real moge/model/v3.py
+      # refiner is a flex_gemm (Triton, CUDA) graph, so unlike the other
+      # families this reference needs the CUDA torch + flex_gemm interpreter
+      # (MAPGGML_MOGE_PY / MAPGGML_PYTHON; same recipe as regen_gate_refs.sh).
+      # spy_torch_moge3_refiner.py applies the Triton reverse-cumprod shim
+      # (scripts/moge_flexgemm_shim.py) and writes refiner_meta.json, which
+      # switches on the per-step refiner rows in cmp_gate_matrix.py.
       check_submodules moge-src
       check_submodules mapanything-src
-      run env PYTHONPATH="${pypath}." python3 "$CPP/scripts/spy_torch_moge3.py" \
-          "$frames" "$res" "$res" "$s" "$ref";;
+      local pym="${MAPGGML_MOGE_PY:-${MAPGGML_PYTHON:-$HOME/.venvs/moge-cuda/bin/python3}}"
+      [[ -x "$pym" ]] || die "moge3 refiner reference needs a CUDA torch + flex_gemm interpreter; set MAPGGML_MOGE_PY (tried $pym)"
+      run env PYTHONPATH="$CPP/third_party/moge-src:$CPP/scripts${MAPGGML_PYTHONPATH:+:$MAPGGML_PYTHONPATH}" \
+          "$pym" "$CPP/scripts/spy_torch_moge3_refiner.py" \
+          "$frames" "$res" "$res" "$s" "$ref" 3;;
     vggt)
       # official sources come from the vggt-src git submodule (same mechanism
       # as vggt-omega-src / pi3-src; see .gitmodules)
@@ -601,7 +607,7 @@ EOF
     mapanything) ref="/tmp/mapggml/ref/mapanything";;  # <ref>/pose_raw.bin ...
     dust3r)      ref="/tmp/mapggml/ref/dust3r";;       # <ref>/pts3d_view1.bin ...
     moge2)       ref="/tmp/mapggml/ref/moge2";;        # <ref>/local_points.bin ...
-    moge3)       ref="/tmp/mapggml/ref/moge3";;        # <ref>/local_points.bin ...
+    moge3)       ref="/tmp/mapggml/ref/moge3_refin3";; # 3-step refiner ref (+refiner_meta.json)
     vggt)        ref="/tmp/mapggml/ref/vggt-1b";;      # <ref>.pose.bin ...
     *) die "no gate path for family: $family";;
   esac
@@ -613,7 +619,7 @@ EOF
     mapanything) [[ -f "$ref/pose_raw.bin" ]] && have_ref=1;;
     dust3r)      [[ -f "$ref/pts3d_view1.bin" ]] && have_ref=1;;
     moge2)       [[ -f "$ref/local_points.bin" ]] && have_ref=1;;
-    moge3)       [[ -f "$ref/local_points.bin" ]] && have_ref=1;;
+    moge3)       [[ -f "$ref/refiner_meta.json" && -f "$ref/local_points.bin" ]] && have_ref=1;;
     vggt)        [[ -f "${ref}.pose.bin" ]] && have_ref=1;;
   esac
   if [[ $have_ref -eq 0 || $REGEN_REF -eq 1 ]]; then

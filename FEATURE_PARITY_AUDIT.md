@@ -109,23 +109,25 @@ recovery. Output contract family #4 (`.local_points` / `.depth` / `.mask` /
 Weight variants: `Ruicheng/moge-2-vitl` converted in f16 / q8_0 (0.70 / 0.41 GB,
 576 tensors: 147 quantized Linear + 429 float conv/GN/LN/embeddings).
 
-## 5b. moge3 (Ruicheng/moge-3-vitl) — Stage A (`refine_steps=0`)
+## 5b. moge3 (Ruicheng/moge-3-vitl) — shipped 3-step refiner (Stage B/C)
 
-Monocular family, added 2026-12-08. `MoGe3Impl : MoGe2Impl` inherits the whole
-MoGe-2 graph and adds:
+Monocular family, added 2026-12-08; Stage B/C (3-step Sparse3DUNet refiner)
+completed 2026-12-22. `MoGe3Impl : MoGe2Impl` inherits the whole MoGe-2 graph
+and adds:
 
 | Official feature | Official location | C++ status |
 |---|---|---|
-| `MoGeModel(MoGeModelV2)` override of `forward` (the refine loop) | `moge/model/v3.py` | ⚠️ `refine_steps = 0` only (Stage A): all 86 `refiner.*` tensors are dropped by `convert_moge3_to_gguf.py`; the builder REFUSES a refiner-capable GGUF instead of silently running the un-refined graph. Stage B/C not implemented — see `MoGe-3_EVALUATION.md` §8 |
-| normal head (third ConvStack over the same neck outputs) | `moge/model/v3.py` | ✅ built when `moge3.has_normal_head` is set; `.normal.bin` = `F.normalize(dim=-1)` zeroed outside the mask; gate normal med_rel 0.00004-0.00134, cosine >= 0.99997 |
+| `MoGeModel(MoGeModelV2)` override of `forward` (the refine loop) | `moge/model/v3.py` | ✅ **Stage B/C (2026-12-22)**: `refine_steps=3` shipped default; all 86 `refiner.*` tensors converted (`ref.*`, 5-D submanifold kernels flattened to `(Co,27*Ci)`); metadata-driven structure (5 levels, channels 32..512, block counts, z resolution 256, norm eps/pool/up/act tags validated); per-step re-voxelize (z=round(logz*256), actual z-span tables, no 1024 cap) -> Sparse3DUNet (submanifold 3x3x3 = 27-way im2col GEMM, mean pool by per-cell count, nearest upsample, encoder_feature concat 1026ch -> `encoder_fuse` 512 + `fuse_proj`) -> `logz += out_logz`; final bilinear coord resize (align_corners=False, antialias=False) + exp remap. CUDA device-side index build (bins/pool/fill; per-level counts added to 0002-ggml-cuda.patch); Vulkan device conv0 + host index build; CPU host index build. Per-step `.logz_in_step{k}` / `.out_logz_step{k}` / `.logz_refined_step{k}` dumps; refiner-only gate 6/6 PASS vs `/tmp/mapggml/ref/moge3_refin3`; end-to-end gate 6/6 PASS; official ETH3D subset10 two-sided parity (f16 worst delta 0.00688, q8_0 0.07103 fov_x); native-aspect recon re-run. Evidence: `MoGe-3_EVALUATION.md` status update 6, `benchmarks/results/moge3/gate_moge3_refiner_calibration_2026-12-22.txt`, `official_refiner_eth3d_s10_2026-12-22.txt`, `refiner_speed_2026-12-22.txt` |
+| normal head (third ConvStack over the same neck outputs) | `moge/model/v3.py` | ✅ built when `moge3.has_normal_head` is set; `.normal.bin` = `F.normalize(dim=-1)` zeroed outside the mask; gate normal med_rel 0.00006-0.00134, cosine >= 0.99997 (refiner leaves mask/normal unchanged) |
 | `points[...,2] > 0` folded into the mask | `v3.py` | ✅ `strict_mask_gate()` (moge2's shipped tier keeps it off — its archives are calibrated to that) |
-| interpreter / eval shim (`flex_gemm` is imported at module scope even at `refine_steps=0`) | — | ✅ `scripts/moge_env.py` + `scripts/moge_flexgemm_shim.py`; official harness run with `--arch moge3` |
+| interpreter / eval shim (`flex_gemm` is imported at module scope; its Triton kernels run at refine_steps>0) | — | ✅ `scripts/moge_env.py` + `scripts/moge_flexgemm_shim.py` (installed by `scripts/moge_official_torch_refiner.py` / spy scripts; repairs the Triton 3.2.0 reverse-cumprod bug at 3-tap collapse, no-op on 3.7.1); gate ref generated with CUDA torch + flex_gemm via `regen_gate_refs.sh` (`/tmp/mapggml/ref/moge3_refin3`) |
 | optional known horizontal FoV prior (`infer(fov_x=...)`) | `v3.py` `infer()` (inherits v2 logic) | ✅ inherited from `MoGe2Impl` (`--fov-x` / `fov_x=` / C ABI v3 `fov_x_deg`); two-sided `--oracle` ETH3D subset10 worst \|delta\| f16 / q8_0 = 0.000314 / 0.001973, fov_x delta <= 2.4e-6; evidence `benchmarks/results/moge3/fov_x_oracle_2026-12-22.txt` |
 
-Weight variants: `Ruicheng/moge-3-vitl` in f16 / q8_0 (0.72 / 0.43 GB,
-614 tensors: 147 quantized Linear + 467 float conv/GN/LN/embeddings). A
-local f32 dev probe (`moge3-f32.gguf`, not shipped) reproduces the official
-fp32 reference to med_rel ~3e-6 (`RESULTS.md` §41.4).
+Weight variants: `Ruicheng/moge-3-vitl` in f16 / q8_0 (0.79 / 0.47 GB,
+700 tensors: 86 refiner tensors, 614 Stage-A tensors; f16 = 180 F16 + 520 F32,
+q8_0 = 178 Q8_0 + 522 F32). `--no-refiner` reproduces the historical Stage-A
+file byte-for-byte (715,467,904 B, 614 tensors, `refine_steps=0`). A local f32
+dev probe (`moge3-f32.gguf`, 700 tensors, not shipped, not on the hub).
 
 ## 6. Cross-model metric comparison (TDX-style ETH3D multi-view, 2/4/8/16 views, 50 sets; 130-set 2-view parity reference)
 
@@ -229,15 +231,19 @@ Conclusions (answering "which model has the best metrics"):
    pi4) is 57/57 PASS with the thresholds unchanged (+ 3/3 for the
    mapanything q5_K tier added later that day) —
    `benchmarks/results/gate_matrix.md` (2026-11-28 section).
-10. **Monocular family + two more models (2026-12-08/09, current 2026-12-15)**:
-   MoGe-2 (§5a) and MoGe-3 Stage A (§5b) add the fourth output contract
+10. **Monocular family + two more models (2026-12-08/09, current 2026-12-15; moge3 refiner 2026-12-22)**:
+   MoGe-2 (§5a) and MoGe-3 (§5b; Stage A on 12-09, Stage B/C 3-step refiner
+   2026-12-22) add the fourth output contract
    (`.local_points/.depth/.mask/.intrinsics/.scale`, plus moge3 `.normal`).
    The fleet gate is **69/69 PASS on 2026-12-15** on the shipped ggml 0.27.0
-   binaries (9 archs; 63/63 on 12-08, 69/69 on 12-09); Vulkan NV_coopmat2 is
+   binaries (9 archs; 63/63 on 12-08, 69/69 on 12-09) and the shipped moge3
+   refiner tier re-gates **6/6 PASS on 2026-12-22** with per-step refiner-only
+   rows; Vulkan NV_coopmat2 is
    off by default since 2026-12-10 (RESULTS §14.8); the MoGe CPU gap was
    closed on 2026-12-15 by a direct 3x3 F32 conv + explicit AVX2 SGEMM
    (RESULTS §41); the patch stack is four per-backend patches
-   (`0001`-`0004`, `third_party/ggml-patches/README.md`).
+   (`0001`-`0004`, `third_party/ggml-patches/README.md`; 0002 gained the
+   MoGe refiner standalone conv0 kernel + per-level pool counts on 2026-12-22).
 
 ## 8. Known unimplemented list (by priority)
 
@@ -246,4 +252,3 @@ Conclusions (answering "which model has the best metrics"):
 | TrackHead + CLI query-point interface | vggt-1b | 2-3 person-days | One of the official four heads (the point-tracking demo's core selling point) |
 | >2-view global alignment optimizer | dust3r | 3-5 person-days | Low (see §5 for the reasoning) |
 | MASt3R model as a whole | new model, M6 | same scale as M5 | matching/dense-correspondence capability |
-| MoGe-3 Stage B/C: Sparse3DUNet depth refiner (86 `refiner.*` tensors) | moge3 | open — five gating items in `MoGe-3_EVALUATION.md` §8 | the fine-detail gain that motivates MoGe-3 (Stage A ships the un-refined point map) |

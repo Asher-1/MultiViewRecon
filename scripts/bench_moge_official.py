@@ -15,9 +15,7 @@ benchmarks/baselines/mapggml_cpp_moge2.py for the details)
 * metric suite / benchmark set / torch baseline version all come from `--arch`:
     moge2 -> `--mg moge2`, `configs/eval/moge2.json` (10 sets), `--version v2`
     moge3 -> `--mg moge3`, `configs/eval/moge3.json` (9 sets),  `--version v3`
-             `--refine_steps 0` (the shipped Stage-A tier; the refiner is not
-             in the GGUF, so any non-zero value would compare against a model
-             the cpp side does not implement)
+             `--refine_steps 3` (the shipped Sparse3DUNet refiner tier)
   The two suites are NOT interchangeable: `moge3` swaps `points_local_moge2`
   for the high-frequency `depth_local`/`points_local` groups and reports
   boundary F1 at radius 1 only.
@@ -69,6 +67,9 @@ CPP = REPO
 MOGE_SRC = CPP / "third_party" / "moge-src"
 EVAL_SCRIPT = MOGE_SRC / "moge" / "scripts" / "eval_baseline.py"
 TORCH_BASELINE = MOGE_SRC / "baselines" / "moge.py"
+# Torch baseline wrapper that installs the flex_gemm Triton shim before v3's
+# refiner kernels can run (idempotent self-check; a no-op on Triton 3.7.1).
+TORCH_REFINER_BASELINE = CPP / "scripts" / "moge_official_torch_refiner.py"
 CPP_BASELINE = CPP / "benchmarks" / "baselines" / "mapggml_cpp_moge2.py"
 DATA_ROOT = REPO / "data" / "eval"
 
@@ -79,7 +80,7 @@ ARCH = {
               "refine_steps": None, "flex_gemm": False,
               "gguf": "moge2-f16.gguf"},
     "moge3": {"config": "moge3", "mg": "moge3", "version": "v3",
-              "refine_steps": 0, "flex_gemm": True,
+              "refine_steps": 3, "flex_gemm": True,
               "gguf": "moge3-f16.gguf"},
 }
 
@@ -111,8 +112,11 @@ def build_config(subset, benchmarks, config_name):
 
 
 def run_side(side, args, cfg_path, out_path, log_path, spec, py, shim):
+    torch_baseline = TORCH_BASELINE
+    if side == "torch" and spec.get("refine_steps", 0) > 0:
+        torch_baseline = TORCH_REFINER_BASELINE
     cmd = [py, str(EVAL_SCRIPT),
-           "--baseline", str(TORCH_BASELINE if side == "torch"
+           "--baseline", str(torch_baseline if side == "torch"
                              else CPP_BASELINE),
            "--config", str(cfg_path),
            "--output", str(out_path),
@@ -142,6 +146,7 @@ def run_side(side, args, cfg_path, out_path, log_path, spec, py, shim):
             cmd += ["--f32-accuracy"]
     env = dict(os.environ)
     parts = [str(MOGE_SRC)] + ([shim] if shim else []) + \
+            [str(CPP / "scripts")] + \
             ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
     env["PYTHONPATH"] = ":".join(parts)
     env.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")

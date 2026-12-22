@@ -1,0 +1,30 @@
+{
+ "harness": "torch-official-moge3-refiner",
+ "module": "official",
+ "device": "cuda",
+ "weight_dtype": "fp32",
+ "refine_steps": 3,
+ "H": 518,
+ "W": 518,
+ "S": 1,
+ "tracking": false,
+ "warmup": 3,
+ "repeats": 10,
+ "params_M": 370.3,
+ "infer_ms_p50": 137.65,
+ "infer_ms_p95": 140.88,
+ "infer_ms_min": 136.39,
+ "infer_ms_mean": 137.96,
+ "times_ms": [
+  136.87,
+  137.65,
+  136.39,
+  137.12,
+  138.7,
+  140.88,
+  137.15,
+  139.05,
+  137.4,
+  138.35
+ ]
+}

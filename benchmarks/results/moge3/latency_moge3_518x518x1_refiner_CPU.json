@@ -1,0 +1,133 @@
+{
+  "cli": "build-cpu/bin/vggt-cli",
+  "model": "moge3",
+  "H": 518,
+  "W": 518,
+  "S": 1,
+  "repeats": 5,
+  "warmup": 2,
+  "tracking": false,
+  "f16_act": false,
+  "entries": {
+    "f16": {
+      "backend": "CPU",
+      "inference_ms": {
+        "p50": 5178.52,
+        "p95": 5593.21,
+        "mean": 5280.51
+      },
+      "stage_ms": {
+        "stage1_backbone": 0.0,
+        "stage2_aggregator": 0.0,
+        "stage3_heads": 0.0
+      },
+      "iterations_ms": [
+        5121.74,
+        5177.78,
+        5178.52,
+        5331.28,
+        5593.21
+      ],
+      "samples": [
+        {
+          "backend": "CPU",
+          "S": 1,
+          "H": 518,
+          "W": 518,
+          "image_size": 512,
+          "resize_mode": "balanced",
+          "timing_ms": {
+            "load_model": 566.32,
+            "preprocess": 1.92,
+            "build_graphs": 791.44,
+            "graph_compute": 1664.44,
+            "inference_total": 5593.21,
+            "input_upload": 0.18,
+            "refiner_build_b": 0.0,
+            "refiner_fill": 51.4,
+            "refiner_get": 0.66,
+            "refiner_graph_b": 3826.05,
+            "refiner_resize": 5.09,
+            "refiner_slots": 14.91,
+            "refiner_total": 3928.59,
+            "refiner_upload": 27.02,
+            "write_outputs": 14.52,
+            "end_to_end": 38322.84,
+            "warmup": 2.0,
+            "repeats": 5.0,
+            "inference_p50": 5178.52,
+            "inference_p95": 5593.21,
+            "inference_mean": 5280.51,
+            "iterations_ms": [
+              5121.74,
+              5177.78,
+              5178.52,
+              5331.28,
+              5593.21
+            ]
+          }
+        }
+      ]
+    },
+    "q8_0": {
+      "backend": "CPU",
+      "inference_ms": {
+        "p50": 5452.96,
+        "p95": 5486.99,
+        "mean": 5439.66
+      },
+      "stage_ms": {
+        "stage1_backbone": 0.0,
+        "stage2_aggregator": 0.0,
+        "stage3_heads": 0.0
+      },
+      "iterations_ms": [
+        5470.75,
+        5428.66,
+        5358.94,
+        5452.96,
+        5486.99
+      ],
+      "samples": [
+        {
+          "backend": "CPU",
+          "S": 1,
+          "H": 518,
+          "W": 518,
+          "image_size": 512,
+          "resize_mode": "balanced",
+          "timing_ms": {
+            "load_model": 363.07,
+            "preprocess": 2.07,
+            "build_graphs": 567.04,
+            "graph_compute": 1657.96,
+            "inference_total": 5486.99,
+            "input_upload": 0.37,
+            "refiner_build_b": 0.0,
+            "refiner_fill": 26.03,
+            "refiner_get": 0.43,
+            "refiner_graph_b": 3758.06,
+            "refiner_resize": 3.51,
+            "refiner_slots": 15.37,
+            "refiner_total": 3828.66,
+            "refiner_upload": 21.8,
+            "write_outputs": 13.41,
+            "end_to_end": 39295.39,
+            "warmup": 2.0,
+            "repeats": 5.0,
+            "inference_p50": 5452.96,
+            "inference_p95": 5486.99,
+            "inference_mean": 5439.66,
+            "iterations_ms": [
+              5470.75,
+              5428.66,
+              5358.94,
+              5452.96,
+              5486.99
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

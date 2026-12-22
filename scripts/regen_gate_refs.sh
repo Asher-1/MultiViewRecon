@@ -89,6 +89,25 @@ log moge3
 "$PY" scripts/spy_torch_moge3.py /tmp/frames518_s1.bin 518 518 1 \
   "/tmp/mapggml/ref/moge3${SUF}" > "/tmp/regen_moge3${SUF}.log" 2>&1 \
   && echo MOGE3_OK || echo MOGE3_FAIL
+
+# MoGe-3 refiner reference (the shipped tier: 3 refinement steps). This
+# CANNOT run on the CPU system torch: the real moge/model/v3.py refiner is a
+# flex_gemm (Triton, CUDA) graph. Use the CUDA interpreter with flex_gemm
+# regardless of MAPGGML_REF_DEVICE; spy_torch_moge3_refiner.py applies the
+# Triton reverse-cumprod shim and writes refiner_meta.json, which switches on
+# the per-step refiner rows in cmp_gate_matrix.py. e2e_gate_matrix.sh points
+# REFS[moge3] at this directory.
+REFPY="${MAPGGML_MOGE_PY:-${MAPGGML_PYTHON:-$HOME/.venvs/moge-cuda/bin/python3}}"
+if [[ -x "$REFPY" ]]; then
+  log "moge3 refiner (3 steps, flex_gemm CUDA)"
+  PYTHONPATH="$PWD/third_party/moge-src:$PWD/scripts${PYTHONPATH:+:$PYTHONPATH}" \
+    "$REFPY" scripts/spy_torch_moge3_refiner.py /tmp/frames518_s1.bin 518 518 1 \
+    "/tmp/mapggml/ref/moge3_refin3${SUF}" 3 \
+    > "/tmp/regen_moge3_refin3${SUF}.log" 2>&1 \
+    && echo MOGE3_REFIN3_OK || echo MOGE3_REFIN3_FAIL
+else
+  echo MOGE3_REFIN3_SKIP "(no CUDA torch+flex_gemm interpreter at $REFPY)"
+fi
 echo "REGEN_DONE (device=${MAPGGML_REF_DEVICE:-cpu} suffix='${SUF}')"
 # A CUDA run writes the refs but does NOT re-gate anything. Gate against them
 # explicitly, e.g. for moge3:

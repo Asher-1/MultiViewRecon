@@ -192,12 +192,24 @@ Both ship f16 / q8_0 only (no K tier) and are gated with their own threshold
 tables (recalibrated 2026-12-10; Vulkan NV_coopmat2 off by default):
 
 - `gate_matrix_moge{2,3}_2026-12-*.txt` — tracked per-arch gate logs; the
-  current cells are in the `2026-12-15` files (moge2 6/6, moge3 6/6; fleet
-  69/69).
+  Stage-A cells are in the `2026-12-15` files (moge2 6/6, moge3 6/6; fleet
+  69/69); the shipped moge3 3-step refiner tier is
+  `moge3/gate_matrix_moge3_2026-12-22.txt` (6/6 PASS incl. per-step refiner
+  rows; calibration `gate_moge3_refiner_calibration_2026-12-22.txt`).
 - `latency_moge{2,3}_518x518x1_{CPU,CUDA0,Vulkan0}.json` +
   `bench_torch_moge{2,3}_{cpu,cuda}.json` — 2026-12-12 shipped-binary
   sessions (the CPU JSONs predate the 12-15 levers; the matched 2026-12-15
   CPU session lives in `../cpu_moge_direct_2026-12-15/raw/`).
+- `moge3/` refiner tier (2026-12-22):
+  `latency_moge3_518x518x1_refiner_{CPU,CUDA0,Vulkan0}.json` +
+  `bench_torch_moge3_cuda_ref3.json` (real v3, refine_steps=3, shim +
+  SPCONV TF32 off) — same-session speed summary in
+  `refiner_speed_2026-12-22.txt`; official ETH3D subset10 two-sided parity
+  `compare_refiner_eth3d_s10{,_q8_0}.json` + summary
+  `official_refiner_eth3d_s10_2026-12-22.txt` (raw JSONs on disk); the
+  3-step torch gate reference is `/tmp/mapggml/ref/moge3_refin3` (generated
+  by `scripts/regen_gate_refs.sh`, `spy_torch_moge3_refiner.py`, CUDA
+  torch + flex_gemm).
 - `teaser_diag.json`, `cuda_attn_teaser_q8_cpu.json`, `cuda_dequant_*.json`,
   `vk000{8,9}_ab/` — teaser `metric_scale` root-cause probes and the 12-10
   Vulkan accuracy probes.
@@ -208,9 +220,10 @@ tables (recalibrated 2026-12-10; Vulkan NV_coopmat2 off by default):
   (moge2), 0.000314 / 0.001973 (moge3), fov_x deviation/mae delta <= 2.4e-6;
   raw `{torch,cpp,compare}_oracle_eth3d_s10*.json` are gitignored on disk.
 - `moge3/`: `compare_full*.json`, `config_*.json`, `config_*.skipped.txt` —
-  official MoGe harness (8 of 9 benchmarks, 5462 images) and its skipped-set
-  records; `ab/` same-session moge2 controls; `vk0008..13_ab/` the 12-10..12
-  Vulkan/CPU lever evidence; `fovdiag/` the `fov_x` decomposition.
+  official MoGe harness (8 of 9 benchmarks, 5462 images, Stage-A
+  refine_steps=0) and its skipped-set records; `ab/` same-session moge2
+  controls; `vk0008..13_ab/` the 12-10..12 Vulkan/CPU lever evidence;
+  `fovdiag/` the `fov_x` decomposition.
 - `moge2/` note: the official-harness / probe JSONs (`torch_full.json`,
   `cpp_full.json`, `compare_full.json`, `fov_diag.json`, `ab/*.json`) are not
   present in this checkout, so `moge2_report.md` carries only the gate /

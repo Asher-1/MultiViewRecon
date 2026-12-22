@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
-"""Official torch MoGe-3 steady-state latency for the SHIPPED Stage-A tier
-(refine_steps=0), i.e. the reference arm of the same-session comparison.
+"""Official torch MoGe-3 steady-state latency for the SHIPPED tier.
+
+Default: the 3-step Sparse3DUNet refiner (`refine_steps=3`), i.e. the real
+`moge.model.v3` path. `--refine-steps 0` reproduces the original Stage-A
+(refine_steps=0) measurement.
 
 Mirrors scripts/bench_torch_moge2.py: fp32 weights, `infer()` only, warmup 3 /
 repeats 10, p50 reported, and the SAME num_tokens / use_fp16=False contract
-the gate reference uses.
+the gate reference uses. For refine_steps>0 the interpreter needs flex_gemm
+(Triton, CUDA): run it under the moge-cuda venv
+(`~/.venvs/moge-cuda/bin/python3 scripts/bench_torch_moge3.py ...`), which
+loads the real v3 module with the Triton reverse-cumprod shim installed and
+SPCONV TF32 pinned off (same reference contract as spy_torch_moge3_refiner.py).
 
-The model is built from the v3 checkpoint through v2's module, because
-moge-src's v3.py imports flex_gemm (Triton) at module scope -- irrelevant at
-refine_steps=0, unavailable on macOS, and not installed in the default env. v2's
-infer() IS the refine_steps=0 forward, and moge-src's v2 already carries the
-`normal_head` ConvStack, so it loads all 607 checkpoint tensors minus the 86
-refiner ones. remap_output is forced to 'exp' because v3 hard-codes it and its
-model_config omits the key.
+For refine_steps=0 the model is built from the v3 checkpoint through v2's
+module, because moge-src's v3.py imports flex_gemm at module scope --
+irrelevant at refine_steps=0, unavailable on macOS, and not installed in the
+default env. v2's infer() IS the refine_steps=0 forward, and moge-src's v2
+already carries the `normal_head` ConvStack, so it loads all 607 checkpoint
+tensors minus the 86 refiner ones. remap_output is forced to 'exp' because v3
+hard-codes it and its model_config omits the key.
 
 `--module` selects WHICH v2 copy. It defaults to `official`
 (`third_party/moge-src`), which is what the official baseline
@@ -80,6 +87,9 @@ _ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"],
                  help="the CPU arm exists so a CPU-vs-CPU ratio can be "
                       "computed; a CUDA number may never be divided by a CPU "
                       "one")
+_ap.add_argument("--refine-steps", type=int, default=3,
+                 help="Sparse3DUNet refinement steps (default 3 = shipped "
+                      "tier; 0 = historical Stage-A arm)")
 _ap.add_argument("--warmup", type=int, default=None,
                  help="default 3 on cuda, 1 on cpu (the repo convention)")
 _ap.add_argument("--repeats", type=int, default=None,
@@ -95,8 +105,17 @@ CKPT = os.environ.get("MOGE3_CKPT",
 
 if _a.module == "official":
     sys.path.insert(0, os.path.join(ROOT, "third_party", "moge-src"))
-    from moge.model.v2 import MoGeModel  # noqa: E402
+    if _a.refine_steps > 0:
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import moge_flexgemm_shim  # noqa: E402,F401  (must precede v3)
+        import flex_gemm.config as _fgcfg  # noqa: E402
+        _fgcfg.SPCONV_ALLOW_TF32 = False
+        from moge.model.v3 import MoGeModel  # noqa: E402
+    else:
+        from moge.model.v2 import MoGeModel  # noqa: E402
 else:
+    if _a.refine_steps > 0:
+        raise SystemExit("--module vendored only carries Stage A (refine_steps=0)")
     sys.path.insert(0, os.path.join(ROOT, "third_party", "mapanything-src"))
     from mapanything.models.external.moge.models.v2 import MoGeModel  # noqa: E402
 
@@ -112,15 +131,20 @@ pin_fp32(f"bench_torch_moge3: --module {_a.module} latency arm must be fp32")
 
 dev = torch.device(_a.device)
 ck = torch.load(CKPT, map_location="cpu", weights_only=True)
-mc = dict(ck["model_config"])
-mc.pop("refiner", None)
-mc.pop("refiner_depth_resolution", None)
-mc["remap_output"] = "exp"
-model = MoGeModel(**mc)
-missing, unexpected = model.load_state_dict(ck["model"], strict=False)
-assert not missing, f"checkpoint is missing weights the model needs: {missing}"
-assert all(k.startswith("refiner.") for k in unexpected), \
-    f"unexpected non-refiner keys: {[k for k in unexpected if not k.startswith('refiner.')]}"
+if _a.refine_steps > 0:
+    model = MoGeModel(**ck["model_config"])
+    missing, unexpected = model.load_state_dict(ck["model"], strict=True)
+    assert not missing and not unexpected, (missing, unexpected)
+else:
+    mc = dict(ck["model_config"])
+    mc.pop("refiner", None)
+    mc.pop("refiner_depth_resolution", None)
+    mc["remap_output"] = "exp"
+    model = MoGeModel(**mc)
+    missing, unexpected = model.load_state_dict(ck["model"], strict=False)
+    assert not missing, f"checkpoint is missing weights the model needs: {missing}"
+    assert all(k.startswith("refiner.") for k in unexpected), \
+        f"unexpected non-refiner keys: {[k for k in unexpected if not k.startswith('refiner.')]}"
 model = model.to(dev).eval()
 torch.set_grad_enabled(False)
 
@@ -138,13 +162,16 @@ def sync():
 
 
 def one():
-    # MUST match scripts/spy_torch_moge3.py (the gate reference): the default
-    # resolution_level=9 resolves to num_tokens=3600 and RESIZES the image,
-    # which is a different model run than the cpp CLI's fixed 518x518 / 37x37
-    # grid. use_fp16=False too -- the cpp f16 tier is a weight dtype, not an
-    # autocast island, and the gate reference is the fp32 arm.
-    model.infer(x, num_tokens=(H // 14) * (W // 14), resolution_level=9,
-                force_projection=True, apply_mask=False, use_fp16=False)
+    # MUST match scripts/spy_torch_moge3[_refiner].py (the gate reference):
+    # the default resolution_level=9 resolves to num_tokens=3600 and RESIZES
+    # the image, which is a different model run than the cpp CLI's fixed
+    # 518x518 / 37x37 grid. use_fp16=False too -- the cpp f16 tier is a weight
+    # dtype, not an autocast island, and the gate reference is the fp32 arm.
+    kw = dict(num_tokens=(H // 14) * (W // 14), resolution_level=9,
+              force_projection=True, apply_mask=False, use_fp16=False)
+    if _a.refine_steps > 0:
+        kw["refine_steps"] = _a.refine_steps
+    model.infer(x, **kw)
 
 
 for _ in range(WARMUP):
@@ -165,11 +192,12 @@ p95 = ts_sorted[min(len(ts_sorted) - 1, int(len(ts_sorted) * 0.95))]
 nparam = sum(p.numel() for p in model.parameters()) / 1e6
 
 res = {
-    "harness": "torch-official-moge3-stageA",
+    "harness": ("torch-official-moge3-refiner" if _a.refine_steps > 0
+                else "torch-official-moge3-stageA"),
     "module": _a.module,
     "device": _a.device,
     "weight_dtype": "fp32",
-    "refine_steps": 0,
+    "refine_steps": _a.refine_steps,
     "H": H, "W": W, "S": 1,
     "tracking": False,
     "warmup": WARMUP, "repeats": REPEATS,

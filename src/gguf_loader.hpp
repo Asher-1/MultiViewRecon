@@ -66,10 +66,25 @@ struct VGGTMeta {
     std::vector<int> moge_tokens_range;          // {min,max} num_tokens
     std::string moge_remap_output;               // linear|sinh|exp|sinh_exp
     bool moge_has_normal_head = false;
-    // Refine steps the GGUF was converted for. 0 = the shipped Stage-A tier
-    // (convert_moge3_to_gguf.py drops every refiner.* tensor); moge2 GGUFs
-    // carry no refiner at all, so 0 is right for them too.
+    // Refine steps the GGUF was converted for. 0 = the Stage-A tier
+    // (convert_moge3_to_gguf.py --no-refiner drops every refiner.* tensor);
+    // moge2 GGUFs carry no refiner at all, so 0 is right for them too.
     int moge_refine_steps = 0;
+    // MoGe-3 Sparse3DUNet refiner metadata (written by the converter when
+    // has_refiner; every structural constant is read from the GGUF).
+    bool moge_has_refiner = false;
+    int moge_refiner_depth_resolution = 0;
+    int moge_refiner_in_channels = 0, moge_refiner_out_channels = 0,
+        moge_refiner_encoder_channels = 0, moge_refiner_encoder_downsample = 0,
+        moge_refiner_bottleneck_blocks = 0, moge_refiner_kernel_volume = 0,
+        moge_refiner_resblock_norms = 0;
+    float moge_refiner_norm_eps = 0.0f;
+    std::vector<int> moge_refiner_model_channels;
+    std::vector<int> moge_refiner_downsample_factors;
+    std::vector<int> moge_refiner_encoder_blocks_per_level;
+    std::vector<int> moge_refiner_decoder_blocks_per_level;
+    std::string moge_refiner_pool_reduce, moge_refiner_upsample_mode,
+        moge_refiner_resblock_skip, moge_refiner_fuse_activation;
     MoGeStack moge_neck, moge_points_head, moge_mask_head, moge_normal_head;
 };
 

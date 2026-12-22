@@ -16,7 +16,9 @@
 > moge2's two files were published on 2026-12-08, 27 -> 29 when moge3's two
 > were published the same day; on 2026-12-21 the 6 mapanything / pi3x GGUFs
 > were replaced in place on the hub by the multimodal geometric-prior versions
-> — same filenames, new sizes in §1.3). The local `gguf/` directory also carries two
+> — same filenames, new sizes in §1.3; on 2026-12-22 the 2 moge3 GGUFs were
+> replaced in place on the hub by the Stage B/C refiner-capable files — same
+> filenames, 700 tensors, new sizes in §3.11). The local `gguf/` directory also carries two
 > f32 dev probes (`moge2-f32.gguf`, `moge3-f32.gguf`, not shipped, not on the
 > hub — §4).
 >
@@ -29,12 +31,15 @@
 > official MoGe harness 2026-12-08; moge3 official MoGe harness 2026-12-09),
 > gate matrix 2026-12-15 (69/69 fleet PASS on the shipped ggml 0.27.0 binaries;
 > moge2/moge3 thresholds recalibrated 2026-12-10 after Vulkan NV_coopmat2
-> became default-off), CUDA / Vulkan latency 2026-11-27 (mapanything 2026-11-28;
-> mapanything/pi3x prior-mode latency 2026-12-21; moge2/moge3 2026-12-12
-> shipped-binary session), CPU latency 2026-11-28 (fleet; moge2/moge3
-> 2026-12-15 matched session after the direct-conv + AVX2-SGEMM CPU levers);
+> became default-off; moge3 Stage B/C refiner 6/6 PASS 2026-12-22 with the
+> refiner-only gate rows recalibrated on the same date), CUDA / Vulkan latency 2026-11-27 (mapanything 2026-11-28;
+> mapanything/pi3x prior-mode latency 2026-12-21; moge2 2026-12-12
+> shipped-binary session; moge3 3-step refiner 2026-12-22), CPU latency 2026-11-28 (fleet; moge2
+> 2026-12-15 matched session after the direct-conv + AVX2-SGEMM CPU levers;
+> moge3 3-step refiner 2026-12-22);
 > MoGe optional known-FoV (`fov_x`) two-sided oracle parity 2026-12-22
-> (§3.10-3.11).**
+> (§3.10-3.11); moge3 refiner official-harness ETH3D subset10 parity and
+> native-aspect reconstruction comparison both re-run 2026-12-22 (§3.11).**
 > Every legacy 130-set 2-view parity accuracy number was re-measured with the
 > official protocol on the current binary; the 2026-12-21 default-arm
 > multi-view numbers and C++/torch all-priors controls were measured on the
@@ -415,13 +420,13 @@ Reading of the speed table (shared desktop load present; mapanything's CUDA/Vulk
 | Smallest metric-scale model | **pi4-q8_0** | 0.89 GB, metric scale 0.208 (parity) / 0.202 (multi-view), 171 ms CUDA (1.07x torch) |
 | Best metric scale + rays/masks | **mapanything-q8_0** | default all-priors arm: AUC@5 98.3 / ATE 0.0092 / metric_scale 0.036 (best real metric head; oracle priors); images-only ablation metric_scale 0.163 / AUC@5 55.4; 130 ms CUDA images-only (1.91x torch); 1.58 GB |
 | mapanything size tier | **mapanything-q5_K** | 1.15 GB (73% of q8_0 / 44% of f16); all-priors AUC@5 97.7 vs f16 98.3, metric_scale 0.0356 vs 0.0357; images-only multi-view AUC@5 53.7 vs f16 55.4 |
-| Smallest GGUF / fastest CPU | **moge2-q8_0** | 0.41 GB (smallest shipped file), CPU 1.22 s vs 1.58 s torch = 1.30x (matched 2026-12-15 session); then **moge3-q8_0** 0.43 GB / 1.37 s, **dust3r-q6_K** 0.60 GB / 4.17 s (fleet 11-28) — moge2/moge3 are monocular S=1 |
+| Smallest GGUF / fastest CPU | **moge2-q8_0** | 0.41 GB (smallest shipped file), CPU 1.22 s vs 1.58 s torch = 1.30x (matched 2026-12-15 session); then **moge3-q8_0** 0.47 GB / 5.2 s CPU with the 3-step refiner (2026-12-22), **dust3r-q6_K** 0.60 GB / 4.17 s (fleet 11-28) — moge2/moge3 are monocular S=1 |
 | Fastest absolute CUDA latency | **omega-q8_0** (74.1 ms, and the most accurate model) then **dust3r-q8_0** (77.8 ms) / **pi3-q8_0** (115.5 ms, fastest N-view after omega) | see §1.3 (monocular moge2 is faster — 31.5 ms CUDA q8_0 — but S=1 only) |
-| Single-image metric depth / pointmap (+ normals) | **moge2-q8_0** / **moge3-q8_0** | monocular S=1: 0.41 / 0.43 GB, CUDA 31.5 / 37.2 ms p50, CPU 1.22 / 1.37 s; moge3 adds `.normal.bin` (Stage A, refiner not converted) |
+| Single-image metric depth / pointmap (+ normals) | **moge2-q8_0** / **moge3-q8_0** | monocular S=1: 0.41 / 0.47 GB; CUDA 31.5 / 89.0 ms p50 (moge3 = 3-step Sparse3DUNet refiner, 2026-12-22), CPU 1.22 / 5.45 s; moge3 adds `.normal.bin` and the 3-step sparse refiner (1.55x faster than official torch 3-step on CUDA) |
 | Reproduce the paper's 416 numbers | **416-reproduce-f16** | official reproduction ckpt |
 | Low-res inputs / text-alignment research | **256-text-f16** | 256-resolution ckpt (C++ builds the TextAlignmentHead branch and emits `.text_embedding.bin`) |
 | Two-view pointmaps / family-ancestor research | **dust3r-f16** | pair-wise (S=2), no pose head, most quant-robust |
-| No GPU | **moge2-q8_0** (1.22 s), then **moge3-q8_0** (1.37 s), then dust3r-q8_0 / q6_K (4.12 / 4.17 s) | fastest CPU tiers — moge2/moge3 are monocular S=1; dust3r is the smallest multi-view option |
+| No GPU | **moge2-q8_0** (1.22 s), then dust3r-q8_0 / q6_K (4.12 / 4.17 s), then **moge3-q8_0** (5.45 s with 3-step refiner) | fastest CPU tiers — moge2/moge3 are monocular S=1; dust3r is the smallest multi-view option |
 
 ## 3. The model cards
 
@@ -1344,22 +1349,39 @@ f16 is within 0.1% of torch on every depth / cloud metric
 
 ![moge2 local_points heatmap](../benchmarks/charts/moge2/pose_error_heatmap.png)
 
-### 3.11 moge3 (Ruicheng/moge-3-vitl — MONOCULAR + normal map, **Stage A**)
+### 3.11 moge3 (Ruicheng/moge-3-vitl — MONOCULAR + normal map + **3-step Sparse3DUNet refiner**)
 
-- **ckpt**: `pytorch/moge3/model.pt` (1.4 GB, 607 tensors, official
+- **ckpt**: `pytorch/moge3/model.pt` (1.4 GB, 693 tensors, official
   `Ruicheng/moge-3-vitl`)
 - **Paradigm**: upstream `moge/model/v3.py` is `class MoGeModel(MoGeModelV2)` and
-  overrides `forward` ONLY to insert the refine loop, so everything `MoGe2Impl`
+  overrides `forward` only to insert the refine loop, so everything `MoGe2Impl`
   already builds is inherited unchanged. The delta is (a) a **normal head** —
   a third ConvStack over the same neck outputs, which `moge-2-vitl` does not
-  have — and (b) a `Sparse3DUNet` depth refiner.
-- **SHIPPED TIER = Stage A (`refine_steps=0`)**. The refiner is **NOT**
-  converted: `convert_moge3_to_gguf.py` drops all 86 `refiner.*` tensors and
-  writes `moge3.refine_steps = 0`, so this model produces the **un-refined**
-  point map. `refine_steps=0` is a legitimate upstream inference mode, but the
-  fine-detail gain that motivates MoGe-3 is absent — see
-  [`MoGe-3_EVALUATION.md`](../MoGe-3_EVALUATION.md) for the stage B/C path and
-  the five items that must be verified before it starts.
+  have — and (b) a `Sparse3DUNet` sparse-3D depth refiner (Stage B single step /
+  Stage C loop).
+- **SHIPPED TIER = 3-step refiner (`refine_steps=3`)** (Stage B/C done
+  2026-12-22). `convert_moge3_to_gguf.py` converts all 86 `refiner.*` tensors
+  (20 five-D submanifold kernels flattened to `(Co,27*Ci)`, matching flex_gemm's
+  `weight.flatten(1,-2)`) and writes `moge3.has_refiner=true`,
+  `moge3.refine_steps=3` plus every Sparse3DUNet structural constant.
+  `--no-refiner` reproduces the historical Stage-A file byte-for-byte
+  (715,467,904 B, 614 tensors, `refine_steps=0`), and `--refine-steps N` stamps
+  another step count. Each step re-voxelizes logz at the points-head resolution
+  (`592x592` for a 518 input, `z = round(logz * 256)`), runs the Sparse3DUNet
+  (5 levels, channels 32..512, submanifold 3x3x3 convs, mean pool, nearest
+  upsample, encoder feature at bottleneck, conditioner fused via `encoder_fuse`
+  + `fuse_proj`), and updates `logz += out_logz`; the final coordinate map is
+  bilinearly resized (`align_corners=False, antialias=False`) and remapped
+  (`exp`). Mask and normal head outputs are Stage-A heads and are not modified
+  by the refiner. The refiner runs end to end in C++: CUDA uses device-side
+  index build (bins -> first-touch pooled levels -> fill of every graph-B index
+  / feature input; per-level pool counts added to `0002-ggml-cuda.patch`), CPU
+  and Vulkan use the host index build with a device level-0 conv0 kernel on
+  Vulkan; f16 refiner weights stay F16 on GPU; q8_0 refiner weights are
+  dequantized to F32 at load on CUDA/CPU/Vulkan so sparse convs take the F16
+  tensor-core path; the z-bin tables size to the actual span (no artificial
+  1024-bin cap — official `resolution_level=9` runs at 960x960 head resolution
+  where spans > 1024 occur).
 - **Default resolution**: 518 (patch 14, 37x37 grid); **monocular — S must be 1**
   (the builder hard-fails otherwise). `--out-size <H> <W>` resizes the head
   output to the ORIGINAL image size, as in the official `infer()`.
@@ -1369,97 +1391,88 @@ f16 is within 0.1% of torch on every depth / cloud metric
   outside the mask). **No pose** (`meta.json` records `layout.pose = "none"`).
   moge3 additionally folds the official `points[...,2] > 0` gate into the mask
   (`strict_mask_gate()`), which moge2's shipped tier does not.
+  With `refine_steps>0` the CLI also writes per-step refiner dumps at the
+  points-head resolution: `.logz_in_step{k}.bin`, `.out_logz_step{k}.bin`,
+  `.logz_refined_step{k}.bin` (and `meta.json` records `refine_steps`).
 - **Optional known-FoV input**: inherited from `MoGe2Impl` (`--fov-x` /
   `fov_x=` token / C ABI v3 `fov_x_deg`, official `infer(fov_x=...)`);
   two-sided `--oracle` ETH3D subset10 worst |delta| f16 / q8_0 = 0.000314 /
-  0.001973, fov_x delta <= 2.4e-6; default auto-focal gate 6/6 PASS. Evidence:
-  `benchmarks/results/moge3/fov_x_oracle_2026-12-22.txt`.
-- **GGUF**: f16 0.72 GB / q8_0 0.43 GB (614 tensors: 147 F16 + 467 F32 in
-  f16; 147 Q8_0 + 467 F32 in q8_0). **No K tier** — q8_0 is the size tier. Both
-  files are on HuggingFace `Asher-1/multi_view_recon` (`moge3-f16.gguf`,
-  `moge3-q8_0.gguf`, published 2026-12-08 via `scripts/upload_gguf_to_hf.py`).
-- **Gate** (2026-12-15, **6/6 PASS**; `benchmarks/results/moge3/gate_matrix_moge3_2026-12-15.txt`,
-  fleet log `benchmarks/results/gate_matrix_fleet_2026-12-15.log` = 69/69 on the
-  shipped ggml 0.27.0 binaries):
+  0.001973, fov_x delta <= 2.4e-6 (measured at `refine_steps=0`; the refiner
+  path uses the same optional input); default auto-focal gate 6/6 PASS.
+  Evidence: `benchmarks/results/moge3/fov_x_oracle_2026-12-22.txt`.
+- **GGUF**: f16 0.79 GB / q8_0 0.47 GB (700 tensors: 86 refiner tensors added;
+  f16 = 180 F16 + 520 F32, q8_0 = 178 Q8_0 + 522 F32). **No K tier** — q8_0 is
+  the size tier. Both files are on HuggingFace `Asher-1/multi_view_recon`
+  (`moge3-f16.gguf`, `moge3-q8_0.gguf`, refreshed with the refiner tier
+  2026-12-22 via `scripts/upload_gguf_to_hf.py`). A local `moge3-f32.gguf`
+  dev probe (700 tensors) also carries the refiner but is not shipped.
+- **Gate** (2026-12-22, **6/6 PASS**, shipped refiner tier;
+  `benchmarks/results/moge3/gate_matrix_moge3_2026-12-22.txt`):
 
 | quant | backend | local_points med_rel | depth med_rel | mask disagree | intrinsics fx rel | scale rel | normal med_rel |
 |---|---|---|---|---|---|---|---|
-| f16 | CPU | 0.00033 | 0.00035 | 0.000019 | 0.000041 | 0.000235 | 0.00004 |
-| f16 | CUDA | 0.00113 | 0.00137 | 0.000060 | 0.000327 | 0.000375 | 0.00016 |
-| f16 | Vulkan | 0.00044 | 0.00039 | 0.000142 | 0.000075 | 0.001221 | 0.00026 |
-| q8_0 | CPU | 0.00640 | 0.00746 | 0.000347 | 0.002480 | 0.002130 | 0.00094 |
-| q8_0 | CUDA | 0.00283 | 0.00292 | 0.000578 | 0.004376 | 0.004415 | 0.00134 |
-| q8_0 | Vulkan | 0.00249 | 0.00268 | 0.000581 | 0.003644 | 0.002857 | 0.00134 |
+| f16 | CPU | 0.000430 | 0.000540 | 0.000026 | 0.000236 | 0.000236 | 0.000060 |
+| f16 | CUDA | 0.001310 | 0.001550 | 0.000060 | 0.000404 | 0.000376 | 0.000160 |
+| f16 | Vulkan | 0.001140 | 0.001240 | 0.000142 | 0.000355 | 0.001221 | 0.000260 |
+| q8_0 | CPU | 0.005740 | 0.007010 | 0.000347 | 0.002449 | 0.002130 | 0.000950 |
+| q8_0 | CUDA | 0.003260 | 0.002410 | 0.000578 | 0.004071 | 0.004415 | 0.001340 |
+| q8_0 | Vulkan | 0.002640 | 0.002580 | 0.000581 | 0.003441 | 0.002857 | 0.001340 |
 
-  **moge3 has its OWN thresholds**, recalibrated 2026-12-10 to its own noise
-  floor (worst cell x1.5, `cmp_gate_matrix.py`): f16 (local_points 0.0017 /
-  depth 0.0021 / mask 0.00017 / intrinsics 0.0005 / scale 0.0019, normal
-  0.00032), q8_0 (0.0096 / 0.0112 / 0.0009 / 0.0066 / 0.0067, normal 0.0020).
-  The 2026-12-08 table (and its conclusion that the 0.00683 Vulkan f16 floor
-  was a checkpoint property) was FALSIFIED on 2026-12-10: NV_coopmat2 rounds
-  its operands to fp16 regardless of the weight dtype, so an f32 GGUF hits the
-  same shader; with NV_coopmat2 **off by default since 2026-12-10**
-  (`BackendOptions::vk_coopmat2`, RESULTS §14.8) that same Vulkan f16 cell
-  moves 0.00683 -> 0.00044 (15x, BELOW CUDA's 0.00113). The old f32-GGUF
-  control did not discriminate because it hit the same coopmat2 shader. The
-  recalibrated thresholds now have power over that path: a `--vk-coopmat2`
-  control arm fails the f16 rows by 4-20x (lp 0.00683 vs 0.0017, depth
-  0.00613 vs 0.0021, scale 0.006113 vs 0.0019), while the shipped default
-  passes with >= 1.5x margin. The 12-15 fleet re-gate moved only CPU last
-  digits (CUDA/Vulkan cells byte-identical to 12-12).
-- **Speed — SAME-SESSION comparison** (518x518, S=1; 2026-12-12 shipped-binary
-  session, warmup 5 / repeats 30 on every arm, torch and cpp alternating inside
-  each round; CPU row re-measured 2026-12-15, warmup 1 / repeats 5, matched
-  session). Only same-session RATIOS are meaningful:
+  **Refiner-only gate rows** (enabled whenever the torch reference dir carries
+  `refiner_meta.json`; per-step `logz_in`, `out_logz`, `logz_refined` at
+  592x592): worst-cell floors recalibrated 2026-12-22 to worst backend x1.5:
+  `logz` 0.0028 (f16) / 0.018 (q8_0), `out_logz` med_rel 0.032 / 0.042,
+  corr > 0.85, |absmean ratio-1| < 0.12. Worst cells: f16 CUDA out_logz med_rel
+  0.02007 / corr 0.9467 / ratio dev 0.0274; f16 Vulkan corr 0.9312 / ratio dev
+  0.0498; q8_0 CUDA med_rel 0.02773 / corr 0.9019; logz med_rel 0.00177 (f16
+  Vulkan) / 0.01187 (q8_0 CUDA). Wrong arms still fail: a 1-step GGUF (declares
+  1 vs ref 3) fails the step count and end-to-end rows; an all-zero residual
+  fails ratio/corr; the torch step1-vs-step3 pair is med_rel 0.1258 / corr
+  0.4457 / ratio ~2.2. When fed identical inputs (cpp head coords + cpp encoder
+  feature + cpp step logz), the CUDA and Vulkan refiner graphs match official
+  torch to rel 2.8-3.8e-4, corr 1.000000, med_rel <= 4e-5 on all 3 steps;
+  the gate differences are dominated by z-bin boundary flips from each tier's
+  own Stage-A logz difference. Calibration evidence:
+  `benchmarks/results/moge3/gate_moge3_refiner_calibration_2026-12-22.txt`.
+  Stage-A **end-to-end thresholds remain**: f16 (local_points 0.0017 / depth
+  0.0021 / mask 0.00017 / intrinsics 0.0005 / scale 0.0019, normal 0.00032),
+  q8_0 (0.0096 / 0.0112 / 0.0009 / 0.0066 / 0.0067, normal 0.0020), recalibrated
+  2026-12-10 after NV_coopmat2 was disabled by default (`--vk-coopmat2` fails
+  the f16 rows by 4-20x while the default passes with >= 1.5x margin).
+- **Speed — SAME-SESSION comparison** (518x518, S=1, shipped 3-step refiner;
+  2026-12-22, cpp warmup 5 / repeats 20 GPU and 2 / 5 CPU; torch real v3
+  `refine_steps=3` via `bench_torch_moge3.py --refine-steps 3` warmup 3 / repeats
+  10, fp32, flex_gemm shim + SPCONV TF32 off):
 
-| backend | model | cpp f16 (p50) | cpp q8_0 (p50) | torch fp32 (p50) | f16 ratio | q8_0 ratio |
+| backend | model | cpp f16 (p50) | cpp q8_0 (p50) | torch fp32 3-step (p50) | f16 ratio | q8_0 ratio |
 |---|---|---|---|---|---|---|
-| CUDA | **moge3** | **39.3 ms** | **37.2 ms** | **55.34 ms** | **1.41x** | **1.49x** |
-| Vulkan | **moge3** | **47.2 ms** | **46.1 ms** | — | — | — |
-| CPU | **moge3** | **1365.7 ms** | **1369.6 ms** | **1748.07 ms** | **1.28x** | **1.28x** |
+| CUDA | **moge3** | **91.7 ms** | **89.0 ms** | **137.65 ms** | **1.50x** | **1.55x** |
+| Vulkan | **moge3** | **179.9 ms** | **178.2 ms** | — | — | — |
+| CPU | **moge3** | **5178.5 ms** | **5453.0 ms** | — (refiner is flex_gemm/CUDA-only) | — | — |
 
-  The 12-08 session table this replaces (moge3 CUDA 38.0 / 35.4 vs torch 39.95 =
-  1.05x / 1.13x, with a moge2 control at 32.7 / 30.1 = 1.16x / 1.26x; Vulkan
-  89.5 / 88.2 with moge2 control 74.9 / 74.5; CPU 2601.8 / 2573.9 = 0.85x /
-  0.86x vs torch 2223.7) is superseded: the torch arm was re-run in the 12-12
-  session, and the 12-12 CPU gap was then closed on 2026-12-15 by the direct
-  3x3 F32 conv + explicit AVX2 SGEMM microkernel (`0004-ggml-cpu.patch`,
-  RESULTS §41): CPU f16 moved 2601.8 -> 1365.7 ms, f16/q8_0 now both **1.28x
-  faster than official torch fp32** (min 1326.8 / 1330.3 vs torch min 1707.3
-  ms). All three backends are now faster than the official PyTorch baseline
-  for both MoGe models and both shipped tiers. The normal head still costs the
-  cpp side more than torch (12-08 reading: +5.3 ms vs +1.92 ms; the cpp
-  ConvStack head is ~2.8x the torch head's cost) — an optimization target.
-- **Official MoGe harness** (`scripts/bench_moge_official.py --arch moge3`,
-  2026-12-09): the **moge3** suite (`--mg moge3`) over
-  `configs/eval/moge3.json` — 8 of its 9 benchmarks, 5462 images (Synth4K has
-  no local `data/eval/Synth4K`; both sides see the same 8 sets, so this is a
-  data gap and not a protocol difference). Both sides run the official
-  `moge/scripts/eval_baseline.py` at `resolution_level=9` (3600 base tokens —
-  `num_tokens_range` 1200..3600, identical to moge-2-vitl), the official
-  `round()` patch grid, `apply_mask=False`, and **`refine_steps=0` on the torch
-  side** so the reference is the model the GGUF actually implements. Results
-  (CUDA, both shipped tiers; the q8_0 arm re-runs only the cpp side and merges
-  against the unchanged `torch_full.json`, since the torch reference is
-  quant-independent):
-
-| tier | rows | median \|Δ\| | p95 \|Δ\| | worst \|Δ\| | rows > 1e-2 |
-|---|---|---|---|---|---|
-| f16 | 141 | 7.18e-5 | 8.16e-3 | 0.06500 (Sintel `fov_x` deviation) | **6** |
-| q8_0 | 141 | 1.05e-4 | 2.69e-2 | 0.10878 (Spring `fov_x` deviation) | **15** |
-
-  **Every f16 row over 1e-2 is `fov_x`** (3 deviation + 3 mae) — the same
-  chaotic-metric family moge2 shows, where the host-side focal/shift solve
-  amplifies input noise. At q8_0, 14 of 15 are `fov_x`; the one exception is
-  `KITTI / depth_metric / delta1` (torch 0.56495, cpp f16 0.56217, cpp q8_0
-  0.54951), which degrades monotonically and is consistent with the
-  global-`metric_scale` amplification of RESULTS §12.7 — a mechanism-consistent
-  reading, not a proven root cause (no per-sample diagnostic was run for
-  moge3). moge2's own q8_0 full run measured median 1.40e-4 / max 0.12514 / 19
-  rows over 1e-2, so moge3's q8_0 tier is in the same band and marginally
-  tighter. A `--subset 20` smoke run also flagged one
-  `iBims-1 depth_metric delta1` row at -0.0174 that did NOT survive the full
-  run, i.e. it was subset noise.
+  Same-session torch Stage-A (refine_steps=0) p50 was 50.58 ms, so the 3-step
+  refiner adds ~87 ms on torch vs ~52-54 ms in C++ (`refiner_total`; graph_b
+  41.2/45.5 ms, device index build slots+fill ~3.8 ms on CUDA; Vulkan graph_b
+  ~85 ms, host index build+upload ~45 ms; CPU refiner ~3.7-3.8 s). Detailed
+  breakdown: `benchmarks/results/moge3/refiner_speed_2026-12-22.txt`.
+  The historical 2026-12-15 Stage-A speed rows (CUDA 39.3 / 37.2 ms vs torch
+  55.34 = 1.41x / 1.49x; Vulkan 47.2 / 46.1; CPU 1365.7 / 1369.6 vs 1748.07 =
+  1.28x / 1.28x) stay in `latency_moge3_518x518x1_{CPU,CUDA0,Vulkan0}.json`.
+- **Official MoGe harness** (`scripts/bench_moge_official.py --arch moge3`):
+  two tiers are recorded.
+  (a) **2026-12-09 full suite at Stage A (`refine_steps=0`)**: 141 metric rows
+  (8 of 9 benchmarks, 5462 images; Synth4K has no local data): f16 median
+  |Δ| 7.18e-5 / worst 0.06500 (Sintel fov_x deviation); q8_0 median 1.05e-4 /
+  worst 0.10878 (Spring fov_x deviation); every f16 row over 1e-2 is `fov_x`.
+  (b) **2026-12-22 shipped refiner parity (`refine_steps=3` on BOTH sides,
+  torch real v3 with flex_gemm shim, ETH3D `--subset 10`, 32 metric rows per
+  tier, resolution_level=9 -> 960x960 head with >1024 z bins)**: f16 median
+  |Δ| 4.98e-5 / worst 0.00688 (fov_x mae, torch 3.37868 vs cpp 3.38556 / 0
+  rows > 1e-2; ETH3D depth_metric delta1 0.883461 vs 0.883242); q8_0 median
+  1.38e-4 / worst 0.07103 (fov_x deviation; depth_metric delta1 0.883461 vs
+  0.880908; points_metric delta1 0.975047 vs 0.974549).
+  Evidence: `benchmarks/results/moge3/compare_refiner_eth3d_s10*.json` +
+  `official_refiner_eth3d_s10_2026-12-22.txt`; historical `compare_full*.json`.
 - **The normal head cannot be covered by the official harness, by construction.**
   The `normal` metric group needs `pred['normal']` AND `gt['normal']`; no entry
   in `configs/eval/moge3.json` sets a `normal` GT filename, and the official
@@ -1468,30 +1481,30 @@ f16 is within 0.1% of torch on every depth / cloud metric
   gate matrix above and by the reconstruction comparison below — not by the
   official metric table.
 - **Real-scene reconstruction** (`scripts/compare_reconstruction_moge.py
-  --arch moge3`): 5 configurations — teaser 518, NYUv2 518 square, NYUv2
-  native 624x464, ETH3D native 2048x1365, KITTI native 1242x375 — each with
-  depth / mask / point-cloud / **normal** figures plus a metrics table (current
-  report values, re-run 2026-12-10). f16 depth med_rel 0.00017-0.00303 and
-  normal med_rel 0.00041-0.00266 (normal cosine >= 0.999997); q8_0 depth
-  0.00029-0.02298 and normal 0.00212-0.00908 (cosine >= 0.999971). The teaser
-  q8_0 cell (depth 0.02298) is the same `metric_scale`-amplified
-  input-dependent effect documented for moge2 in RESULTS §12.7, at a smaller
-  magnitude than moge2's 0.0656.
+  --arch moge3`, re-run 2026-12-22 with `refine_steps=3` on both sides and the
+  Triton shim/SPCONV TF32 pin): 5 configurations — teaser 518, NYUv2 518
+  square, NYUv2 native 624x464, ETH3D native 2048x1365, KITTI native 1242x375
+  (the native non-square cases run at 960-class head resolutions and exercise
+  z spans > 1024) — each with depth / mask / point-cloud / **normal** figures
+  plus a metrics table. f16 depth med_rel 0.00023-0.00319, points 0.00023-
+  0.00362, normal 0.00041-0.00265 (cosine >= 0.999997); q8_0 depth 0.00045-
+  0.02322, points 0.00043-0.02534, normal 0.00217-0.00908 (cosine >= 0.999971).
+  The teaser q8_0 cell (depth 0.02322) matches the historical Stage-A reading
+  (0.02298) — the same metric_scale-amplified input-dependent effect documented
+  for moge2 in RESULTS §12.7, not a refiner regression.
 - **Charts + report**: `benchmarks/charts/moge3/` (4 statistical charts, 20
   reconstruction figures, `moge3_report.md` assembled by
-  `scripts/gen_moge3_report.py`).
+  `scripts/gen_moge3_report.py`, refreshed 2026-12-22 with the refiner gate
+  rows / refiner latency / official refiner parity / reconstruction tables).
 - **Interpreter note**: the moge3 reference needs `flex_gemm` (Triton), because
-  `moge/model/v3.py` imports it at MODULE scope even at `refine_steps=0`. No
-  interpreter here has CUDA torch + `utils3d_moge` + `flex_gemm` together, so
-  `scripts/moge_env.py` resolves one and symlinks the pure-python
-  `utils3d_moge` / `pipeline` packages into a shim dir. Both sides of a run use
-  the SAME interpreter, so `compute_metrics` executes identical code on both
-  arms. The v3 path therefore runs under torch 2.7.1+cu126 while moge2's runs
-  under torch 2.6.0+cu124 — a cross-version difference that measured 2.8e-8 max
-  on a shared subset in an earlier session.
-- **Still NOT done**: Stage B/C (the `Sparse3DUNet` refiner). See
-  [`MoGe-3_EVALUATION.md`](../MoGe-3_EVALUATION.md) §8 for the five items that
-  gate it.
+  `moge/model/v3.py` imports it at MODULE scope; for `refine_steps>0` its
+  submanifold convs also run Triton kernels, so the flex_gemm Triton shim
+  (`scripts/moge_flexgemm_shim.py`) is installed by the torch-baseline wrapper
+  (`scripts/moge_official_torch_refiner.py`) and by the spy/bench scripts
+  (self-checking; a no-op on Triton 3.7.1, repairs the 3-tap collapse on
+  Triton 3.2.0). The official gate reference is generated with CUDA torch +
+  flex_gemm even when `MAPGGML_REF_DEVICE=cpu` (see `regen_gate_refs.sh`): the
+  refiner reference cannot run on CPU torch.
 
 ## 4. Quantization formats and the gate
 
@@ -1555,7 +1568,9 @@ f16 is within 0.1% of torch on every depth / cloud metric
   depth 0.00314 -> 0.00172, pi3x f16 CUDA local_points 0.01321 -> 0.00414,
   pi4 q8_0 CUDA scale 0.00468 -> 0.00808); the per-card gate paragraphs keep
   the dated values of their calibration session, the 12-15 log is the
-  authority. moge2/moge3 thresholds were recalibrated 2026-12-10 after
+  authority. The shipped moge3 refiner tier re-gated **6/6 PASS on 2026-12-22**
+  (`moge3/gate_matrix_moge3_2026-12-22.txt`, per-step refiner-only rows
+  included); the other eight architectures were not re-run on that date. moge2/moge3 thresholds were recalibrated 2026-12-10 after
   Vulkan NV_coopmat2 became off-by-default (RESULTS §14.8; the Vulkan f16
   cell of moge3 moved 0.00683 -> 0.00044, below CUDA's, and `--vk-coopmat2`
   control arms now fail those rows by 4-20x). The three thinnest 11-28 margins
@@ -1636,7 +1651,7 @@ PYTHONPATH=<repo> python3 scripts/compare_official_demo.py \
 | MoGe optional known-FoV (`fov_x`) two-sided oracle parity | `benchmarks/results/moge{2,3}/fov_x_oracle_2026-12-22.txt` (raw JSONs gitignored on disk) |
 | MapAnything root-cause controls (GT rays, nested prefixes, order/context/pairs, per-view) | `benchmarks/results/fleet/mapanything_rootcause.json` (`scripts/diag_mapanything_multiview.py`) |
 | Omega 13-set matrix (512 / 416-reproduce / 256-text) | `benchmarks/results/eval_eth3d_matrix.md` + `vggt-omega/eval_eth3d_*.md` |
-| Gate logs | current fleet log `benchmarks/results/gate_matrix_fleet_2026-12-15.log` (69/69 on the shipped 0.27.0 binaries; `.log` files are gitignored) + tracked per-arch `moge2/gate_matrix_moge2_2026-12-15.txt`, `moge3/gate_matrix_moge3_2026-12-15.txt`; 12-12 archive `ggml_upgrade_0270/gate_shipped_fleet_0270.log`; historical `gate_matrix.md` (11-28 tables), `gate_matrix_fleet_2026-11-28.log`, `gate_matrix_fleet_2026-11-27.log`, `<model>/gate_matrix_log_2026-11-28.txt`, `<model>/gate_matrix_log_2026-11-27.txt`, `mapanything/gate_matrix_log_mapanything_q5_K_2026-11-28.txt` (separate q5_K run, appended to the 11-28 log) |
+| Gate logs | current fleet log `benchmarks/results/gate_matrix_fleet_2026-12-15.log` (69/69 on the shipped 0.27.0 binaries; `.log` files are gitignored) + tracked per-arch `moge2/gate_matrix_moge2_2026-12-15.txt`, `moge3/gate_matrix_moge3_2026-12-15.txt` (Stage-A) and `moge3/gate_matrix_moge3_2026-12-22.txt` (shipped 3-step refiner tier, 6/6); 12-12 archive `ggml_upgrade_0270/gate_shipped_fleet_0270.log`; historical `gate_matrix.md` (11-28 tables), `gate_matrix_fleet_2026-11-28.log`, `gate_matrix_fleet_2026-11-27.log`, `<model>/gate_matrix_log_2026-11-28.txt`, `<model>/gate_matrix_log_2026-11-27.txt`, `mapanything/gate_matrix_log_mapanything_q5_K_2026-11-28.txt` (separate q5_K run, appended to the 11-28 log) |
 | Latency / torch baselines | `benchmarks/results/<model>/latency_*.json`, `bench_torch_*.json`, `vggt-omega/pytorch_baseline_*.json` |
 | K-tier verdicts | `benchmarks/results/FLEET_QUANT_CONFIRMATION.md` |
 | Charts + illustrated per-model reports | `benchmarks/charts/<model>/` (`<model>_report.md`, `recon_comparison.md`), `benchmarks/charts/fleet/` |

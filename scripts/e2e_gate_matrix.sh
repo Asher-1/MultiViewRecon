@@ -78,8 +78,12 @@ a[:n].tofile(f"/tmp/frames{r}_s1.bin")
 # /tmp/mapggml/ref/pi4 which holds the launcher's teaser-frame ref).
 # pi4_kart_trk = the bf16-autocast spy WITH tracking (geometry dumps are
 # ref-vs-ref identical to pi4_kart within med 1e-4; it adds tracks_2d/
-# trk_visibility/trk_conf/dynamic_mask/tracks_3d for the p2s8 gate)
-declare -A REFS=([pi4]=/tmp/mapggml/ref/pi4_kart_trk [moge2]=/tmp/mapggml/ref/moge2 [moge3]=/tmp/mapggml/ref/moge3)
+# trk_visibility/trk_conf/dynamic_mask/tracks_3d for the p2s8 gate).
+# moge3: the shipped GGUF carries the 3-step Sparse3DUNet refiner
+# (has_refiner=true, refine_steps=3), so the ref is the refiner-aware 3-step
+# dump (spy_torch_moge3_refiner -> refiner_meta.json enables the per-step
+# refiner rows in cmp_gate_matrix.py). Regenerate with regen_gate_refs.sh.
+declare -A REFS=([pi4]=/tmp/mapggml/ref/pi4_kart_trk [moge2]=/tmp/mapggml/ref/moge2 [moge3]=/tmp/mapggml/ref/moge3_refin3)
 ARCHS=(${1:-vggt_omega pi3 pi3x mapanything vggt dust3r pi4 moge2 moge3})
 # QUANTS is a filter: each arch runs the quants it still ships (q6_K =
 # omega/pi3x/dust3r, q5_K = pi3/mapanything; f32 is no longer shipped by any

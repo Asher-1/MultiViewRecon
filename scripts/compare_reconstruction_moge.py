@@ -152,10 +152,16 @@ def run_torch(image, arch, num_tokens=None):
 
     moge3 uses the REAL `moge.model.v3` (not the vendored v2 the gate spy
     falls back to): the interpreter resolved by `ensure_interpreter` has
-    `flex_gemm`, so the official class imports, and `refine_steps=0` is the
-    exact Stage-A forward the GGUF implements.
+    `flex_gemm`, so the official class imports and runs the shipped 3-step
+    Sparse3DUNet refiner (Triton reverse-cumprod shim installed, SPCONV TF32
+    pinned off, torch fp32 pinned for parity with the fp32 reference).
     """
     if arch == "moge3":
+        import moge_flexgemm_shim  # noqa: F401  (must precede v3 kernels)
+        import flex_gemm.config as fgcfg
+        fgcfg.SPCONV_ALLOW_TF32 = False
+        from pin_fp32 import pin_fp32
+        pin_fp32("compare_reconstruction_moge: moGe3 torch reference must be fp32")
         from moge.model.v3 import MoGeModel
     else:
         from moge.model.v2 import MoGeModel
@@ -169,10 +175,8 @@ def run_torch(image, arch, num_tokens=None):
                   resolution_level=9, force_projection=True,
                   apply_mask=False, use_fp16=False)
     if arch == "moge3":
-        # Stage A: the refiner is not in the GGUF, so the reference must not
-        # use it either — otherwise the comparison measures a model the cpp
-        # side does not implement.
-        kwargs["refine_steps"] = 0
+        # shipped tier: the same 3-step refiner the GGUF carries.
+        kwargs["refine_steps"] = 3
     with torch.no_grad():
         out = m.infer(image.to(dev), **kwargs)
     normal = out.get("normal")
@@ -402,7 +406,7 @@ def main():
           "- torch: official `moge.model."
           + ("v3" if args.arch == "moge3" else "v2")
           + ".MoGeModel` (fp32, apply_mask=False"
-          + (", refine_steps=0" if args.arch == "moge3" else "") + ")",
+          + (", refine_steps=3" if args.arch == "moge3" else "") + ")",
           "- cpp: `vggt-cli` (`src/vggt_graph.cpp::"
           + ("MoGe3Impl" if args.arch == "moge3" else "MoGe2Impl") + "`)",
           "- all deltas are vs the torch reference", ""]

@@ -1,0 +1,2 @@
+arch=moge3 config=moge3
+skipped (no local data/eval/<name>): Synth4K

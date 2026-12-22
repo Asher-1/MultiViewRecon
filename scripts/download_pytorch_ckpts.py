@@ -49,8 +49,10 @@ CKPTS = [
     # moge-3 (Ruicheng; MoGeModelV2 + a Sparse3DUNet depth refiner, and the
     # normal head that moge-2-vitl lacks). Same model.pt layout as moge-2 --
     # state_dict under "model", architecture under "model_config" -- plus a
-    # "refiner" config block. The shipped Stage-A tier runs refine_steps=0, so
-    # the refiner weights are DROPPED by the converter, not converted.
+    # "refiner" config block. The shipped tier includes the 3-step Sparse3DUNet
+    # refiner (86 refiner.* tensors, validate_sequence/has_refiner=true,
+    # refine_steps=3); convert_moge3_to_gguf.py --no-refiner still reproduces
+    # the historical Stage-A file (refine_steps=0).
     ("moge3/model.pt",                  "Ruicheng/moge-3-vitl", "model.pt"),
 ]
 

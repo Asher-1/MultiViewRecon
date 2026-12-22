@@ -36,6 +36,16 @@ std::string get_str(const gguf_context* g, const char* key, const char* def) {
     return id >= 0 ? std::string(gguf_get_val_str(g, id)) : std::string(def);
 }
 
+float get_f32(const gguf_context* g, const char* key, float def) {
+    const int64_t id = gguf_find_key(g, key);
+    if (id < 0) return def;
+    switch (gguf_get_kv_type(g, id)) {
+        case GGUF_TYPE_FLOAT32: return gguf_get_val_f32(g, id);
+        case GGUF_TYPE_FLOAT64: return (float)gguf_get_val_f64(g, id);
+        default: return def;
+    }
+}
+
 // Reads an INT32/UINT32 array key; false when the key is absent, not an
 // array, or empty (callers that require it hard-fail instead of defaulting).
 bool get_i32_array(const gguf_context* g, const char* key,
@@ -187,6 +197,72 @@ bool parse_meta(const gguf_context* g, VGGTMeta& m) {
         // Stage marker written by convert_moge3_to_gguf.py. moge2 GGUFs have
         // no refiner at all, so 0 is the correct value for them too.
         m.moge_refine_steps = get_i32(g, (P + "refine_steps").c_str(), 0);
+        m.moge_has_refiner = get_bool(g, (P + "has_refiner").c_str(), false);
+        m.moge_refiner_depth_resolution =
+            get_i32(g, (P + "refiner_depth_resolution").c_str(), 0);
+        if (m.moge_has_refiner) {
+            m.moge_refiner_in_channels =
+                get_i32(g, (P + "refiner.in_channels").c_str(), 0);
+            m.moge_refiner_out_channels =
+                get_i32(g, (P + "refiner.out_channels").c_str(), 0);
+            m.moge_refiner_encoder_channels =
+                get_i32(g, (P + "refiner.encoder_channels").c_str(), 0);
+            m.moge_refiner_encoder_downsample =
+                get_i32(g, (P + "refiner.encoder_downsample").c_str(), 0);
+            m.moge_refiner_bottleneck_blocks =
+                get_i32(g, (P + "refiner.bottleneck_blocks").c_str(), -1);
+            m.moge_refiner_kernel_volume =
+                get_i32(g, (P + "refiner.kernel_volume").c_str(), 0);
+            m.moge_refiner_resblock_norms =
+                get_i32(g, (P + "refiner.resblock_norms").c_str(), 0);
+            m.moge_refiner_norm_eps =
+                get_f32(g, (P + "refiner.norm_eps").c_str(), -1.0f);
+            m.moge_refiner_pool_reduce =
+                get_str(g, (P + "refiner.pool_reduce").c_str(), "");
+            m.moge_refiner_upsample_mode =
+                get_str(g, (P + "refiner.upsample_mode").c_str(), "");
+            m.moge_refiner_resblock_skip =
+                get_str(g, (P + "refiner.resblock_skip").c_str(), "");
+            m.moge_refiner_fuse_activation =
+                get_str(g, (P + "refiner.fuse_activation").c_str(), "");
+            bool rok = get_i32_array(g, (P + "refiner.model_channels").c_str(),
+                                     m.moge_refiner_model_channels);
+            rok = get_i32_array(g, (P + "refiner.downsample_factors").c_str(),
+                                m.moge_refiner_downsample_factors) && rok;
+            rok = get_i32_array(
+                      g, (P + "refiner.encoder_blocks_per_level").c_str(),
+                      m.moge_refiner_encoder_blocks_per_level) && rok;
+            rok = get_i32_array(
+                      g, (P + "refiner.decoder_blocks_per_level").c_str(),
+                      m.moge_refiner_decoder_blocks_per_level) && rok;
+            const int n_lv = (int)m.moge_refiner_model_channels.size();
+            if (!rok || n_lv < 1 ||
+                (int)m.moge_refiner_downsample_factors.size() != n_lv - 1 ||
+                (int)m.moge_refiner_encoder_blocks_per_level.size() != n_lv ||
+                (int)m.moge_refiner_decoder_blocks_per_level.size() != n_lv - 1 ||
+                m.moge_refiner_in_channels <= 0 ||
+                m.moge_refiner_out_channels <= 0 ||
+                m.moge_refiner_encoder_channels <= 0 ||
+                m.moge_refiner_encoder_downsample <= 0 ||
+                m.moge_refiner_depth_resolution <= 0 ||
+                m.moge_refiner_bottleneck_blocks < 0 ||
+                m.moge_refiner_kernel_volume != 27 ||
+                m.moge_refiner_resblock_norms != 1 ||
+                !(m.moge_refiner_norm_eps > 0.0f) ||
+                m.moge_refiner_pool_reduce != "mean" ||
+                m.moge_refiner_upsample_mode != "nearest" ||
+                m.moge_refiner_resblock_skip != "identity" ||
+                m.moge_refiner_fuse_activation != "silu") {
+                log_error("%s: incomplete or unsupported refiner metadata",
+                          A);
+                return false;
+            }
+        }
+        if (m.moge_refine_steps > 0 && !m.moge_has_refiner) {
+            log_error("%s: refine_steps=%d but has_refiner is false", A,
+                      m.moge_refine_steps);
+            return false;
+        }
 
         bool ok = get_i32_array(g, (P + "intermediate_layers").c_str(),
                                 m.moge_intermediate_layers);

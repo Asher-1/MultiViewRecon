@@ -31,7 +31,9 @@
      (OPT-IN via `MAPGGML_F16_GEMM_ACC32`, pitfall #49), im2col adjacent-iow
      (BIT-EXACT, pitfall #50), k==s==2 convt-GEMM (NOT bit-exact, pitfall
      #50), the 0.27.0 repoint hunks (pitfall #73), per-node device timestamps
-     (`%globaltimer`, instrumentation);
+     (`%globaltimer`, instrumentation), standalone refiner level-0 conv0 index
+     kernel and optional per-level pool counts (`pool_cnt_lvl`, NULL = legacy
+     pi4 shared-count behavior; used by MoGe-3);
    - `0003-ggml-vulkan.patch` — every Vulkan lever: norm/group-norm F16,
      get_rows vec narrow-row, im2col F16 src, the pi4 refiner (conv0 device
      idx, bins, pool chain, fill, fused sync, coopmat2 fused row-gather GEMM,
@@ -161,6 +163,13 @@ src/cli.cpp             arch-agnostic: read inputs -> builder.build -> compute -
     `.conf.bin` = 1+exp, `.scale.bin` = exp);
   - dust3r family: no pose (pair-wise; both pointmaps in view1's frame),
     `.local_points.bin`, `.conf.bin`, `.depth.bin`, `.points.bin`.
+  - moge3 with `refine_steps>0` additionally writes per-step
+    `.logz_in_step{k}.bin` / `.out_logz_step{k}.bin` /
+    `.logz_refined_step{k}.bin` at the points-head resolution (592x592 for
+    518 input), `meta.json` `refine_steps`, and `VGGTOutputs::{refiner_logz_in,
+    refiner_out_logz, refiner_logz_refined, refiner_steps, refiner_h,
+    refiner_w}`; with `refine_steps==0` nothing is written and the Stage-A file
+    set is unchanged.
   A new model must fall into one of these families or explicitly extend
   ModelOutputs + the cli write-out branch. Token-consuming models (decoders
   built on top of the backbone tokens, e.g. QuerySplat) do not need a dump
@@ -1962,6 +1971,42 @@ source of truth).
     z-depth on BOTH sides (comparing a depth_along_ray tensor against a
     z-depth reference once gave a bogus AbsRel 0.077 vs the true 0.0186).
 
+95. **MoGe-3 Stage B/C sparse refiner: four field-proven traps** (2026-12-22,
+    `MoGe-3_EVALUATION.md` sixth status update). (a) **Do NOT inherit pi4's
+    hard 1024-bin z-domain cap**: at the official `resolution_level=9`
+    (3600 base tokens) the points-head resolution is 960x960 (~921k voxels)
+    and real frames have z spans > 1024 (a 1042-bin span aborted the official
+    ETH3D subset with `refiner z span 1042 exceeds the 1024-bin table cap`).
+    Size the host direct-address tables to the actual span (`r_da_pitch`
+    growth) and grow the CUDA device `da_slot` allocation to the zdom needed
+    (host computes the exact nearbyintf(logz*256) extremes before the kernels
+    - no >1024 constant); official validation must include the 960-class
+    head resolutions. (b) **Pool `mean` divides by the per-cell contributor
+    count** (flex_gemm `index_segment_reduce(mean)` = segment length, min 1 /
+    max 8), NOT by 8 and NOT by a count shared across levels. Pi4's host
+    `pool_cnt` and its CUDA/Vulkan device fill kernels replicate a single
+    shared `pool_cnt` overwrite quirk; reusing the device fill blindly gives
+    wrong `pool_inv` for MoGe-3. The MoGe host path computes counts per level
+    from the 8 member probes; on the CUDA device path 0002-ggml-cuda.patch now
+    carries optional `pool_cnt_lvl[4]` (NULL = pi4's legacy shared behavior,
+    byte-identical; non-NULL = true per-level counts) and the MoGe refiner's
+    device and host index paths were verified BIT-IDENTICAL to each other and
+    to the official torch refiner (rel 3e-4, corr 1.000000 when fed identical
+    head/feature/logz inputs). (c) **The refiner-only residual gate is
+    evaluated on a voxelized input**, so a tier's Stage-A logz difference
+    within its own floor flips z-bin boundaries and moves small residual
+    clusters (step3 corr 0.93-0.99 on GPU tiers vs 0.9998 on CPU f16) even
+    though the refiner graph itself is exact on identical inputs. Calibrate
+    the refiner `logz` and `out_logz` floors on the measured worst-cell x1.5
+    across all shipped cells (and verify the wrong arms still fail: step1 vs
+    step3 corr 0.4457 / med_rel 0.1258; no-op ratio 0), never against a
+    guessed constant. (d) **The flex_gemm Triton shim must be installed in
+    the official-harness torch process too** (not only in the spy):
+    `scripts/moge_official_torch_refiner.py` imports
+    `moge_flexgemm_shim` before `baselines.moge` -> `moge.model.v3`, and the
+    gate ref regeneration uses a CUDA torch + flex_gemm interpreter even when
+    `MAPGGML_REF_DEVICE=cpu` (the torch refiner cannot run on CPU).
+
 ## 5. Debugging methodology (proven localization chain)
 
 ```
@@ -2056,6 +2101,19 @@ all of the above ─────────────────────
 > Current GGUF sizes: mapanything 2.64/1.58/1.15 GB (f16/q8_0/q5_K), pi3x
 > 2.78/1.53/1.20 GB (f16/q8_0/q6_K). Details: RESULTS §43, MODEL_CARDS
 > §1.2b, `benchmarks/results/fleet/README.md`.
+>
+> **2026-12-22 MoGe-3 Stage B/C update**: the moge3 row below describes the
+> Stage-A (`refine_steps=0`) tier. The shipped moge3 GGUFs (f16 0.79 GB, q8_0
+> 0.47 GB; 700 tensors, `has_refiner=true`, `refine_steps=3`) now include the
+> 3-step Sparse3DUNet refiner: gate **6/6 PASS** including per-step refiner-only
+> rows (`gate_matrix_moge3_2026-12-22.txt`; calibration
+> `gate_moge3_refiner_calibration_2026-12-22.txt`); same-session speed CUDA
+> 91.7 ms f16 / 89.0 ms q8_0 vs 137.65 ms official torch 3-step (**1.50x /
+> 1.55x**), Vulkan 179.9 / 178.2 ms, CPU 5.18 / 5.45 s; official ETH3D subset10
+> two-sided parity (f16 worst |delta| 0.00688, 32 rows) + 5 native-aspect
+> reconstruction comparisons re-run with refine_steps=3 on both sides. Details:
+> `MoGe-3_EVALUATION.md` sixth status update, `models/MODEL_CARDS.md` §3.11,
+> `benchmarks/results/moge3/{refiner_speed,official_refiner_eth3d_s10}_2026-12-22.txt`.
 
 | Model | gate | official bench | paper protocol | recon/charts | speed vs official |
 |---|---|---|---|---|---|

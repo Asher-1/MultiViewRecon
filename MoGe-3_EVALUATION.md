@@ -1,9 +1,14 @@
-# MoGe-3 integration — evaluation (no code written)
+# MoGe-3 integration — evaluation
 
 > Patch numbers cited below are pre-2026-12-15 ids; they resolve through
-> `third_party/ggml-patches/README.md`. Current state (2026-12-15): fleet gate
-> 69/69 PASS on the shipped ggml 0.27.0 binaries; see `models/MODEL_CARDS.md`
-> §3.11 for the current gate / speed / reconstruction numbers.
+> `third_party/ggml-patches/README.md`. Current state (2026-12-22): **Stage A
+> and Stage B/C are both DONE and shipped** — the 3-step Sparse3DUNet refiner
+> is implemented in C++ (CUDA device index build, Vulkan device conv0 + host
+> index build, CPU host), converted into the default GGUFs (700 tensors,
+> `has_refiner=true`, `refine_steps=3`), gated 6/6 PASS including per-step
+> refiner-only rows, verified two-sided on the official ETH3D subset 10 and
+> the 5 native-aspect reconstruction comparisons; see the sixth status update
+> below and `models/MODEL_CARDS.md` §3.11 for current numbers.
 
 > **STATUS UPDATE (2026-12-08, later the same day): Stage A is DONE and
 > shipped.** `convert_moge3_to_gguf.py` + `MoGe3Impl` + the normal head +
@@ -296,6 +301,73 @@
 > being trustworthy, the weights being convertible, the gate being able to
 > fail, and the dump contract existing on both sides — four preconditions,
 > none of them the graph itself.
+
+> **SIXTH STATUS UPDATE (2026-12-22): Stage B/C is DONE and shipped.**
+>
+> - **Converter / GGUFs** — `convert_moge3_to_gguf.py` (already refiner-capable)
+>   now ships the default tier: 86 `refiner.*` -> `ref.*` tensors (20 5-D
+>   submanifold kernels flattened `(Co,27*Ci)`), 700 tensors, `has_refiner=true`,
+>   `refine_steps=3`, all Sparse3DUNet structural constants in `moge3.refiner.*`;
+>   `models/gguf/moge3-{f16,q8_0}.gguf` are 0.79 / 0.47 GB (f16 = 180 F16 +
+>   520 F32; q8_0 = 178 Q8_0 + 522 F32). `--no-refiner` reproduces the old
+>   Stage-A file byte-for-byte (715,467,904 B, 614 tensors).
+> - **C++ runtime (`src/vggt_graph.cpp`, `MoGe2Impl` with `MoGe3Impl` gate)** —
+>   metadata-driven refiner at the points-head resolution: graph A exposes
+>   `out_points_head` {rW,rH,3,1} and `out_ref_feat` (slot-major transpose of
+>   the 1026ch encoder feature concat uv); each of the 3 steps voxelizes
+>   `z=round(logz*256)` (actual span; no 1024-bin cap — official
+>   `resolution_level=9` runs 960x960 head with spans >1024), runs the
+>   Sparse3DUNet graph B (submanifold conv as 27-way im2col GEMM, residual
+>   blocks silu(LN)->conv->silu->conv+x, mean pool with per-cell count,
+>   nearest-upsample, encoder_feature -> encoder_fuse -> fuse_proj, out_proj)
+>   and adds the residual to logz; a tiny resize graph bilinearly resizes the
+>   final coords to (Wo,Ho) before the existing remap/host pipeline. New
+>   `VGGTOutputs` dumps are written by the CLI. Stage-A (`refine_steps=0`)
+>   takes none of this code path.
+> - **Device/backend paths** — CUDA uses the patch-0009 device index build
+>   (bins -> deterministic first-touch pool -> fill all graph-B inputs and
+>   features; per-level pool counts added to `0002-ggml-cuda.patch` as an
+>   optional `pool_cnt_lvl` field, NULL preserves pi4's legacy shared-count
+>   behavior) with pinned host fallback (`MAPGGML_NO_GPU_IDX=1`) — the two
+>   index paths are bit-identical; Vulkan uses the existing patch-0014 conv0
+>   kernel plus host index build; CPU uses host build. f16 refiner weights stay
+>   F16 on GPU (`f16_native_prefixes`), q8_0 refiner weights are dequantized to
+>   F32 at load on CUDA/CPU/Vulkan.
+> - **Gate** — `bash scripts/e2e_gate_matrix.sh moge3 "f16 q8_0"` against
+>   `/tmp/mapggml/ref/moge3_refin3` (3-step torch refiner ref): **6/6 PASS**,
+>   end-to-end + step-count + per-step `logz_in/out_logz/logz_refined` rows.
+>   Placeholder thresholds recalibrated to measured worst-cell x1.5: logz med
+>   0.0028/0.018, out_logz med_rel 0.032/0.042, corr 0.85, |ratio-1| 0.12
+>   (worst cells: logz 0.00177 f16 vk / 0.01187 q8 cuda; out_logz med 0.02007
+>   f16 cuda / 0.02773 q8 cuda; corr 0.9312 f16 vk / 0.9019 q8 cuda; ratio dev
+>   0.0684 q8 vk). Wrong arms still fail (1-step GGUF fails step count +
+>   end-to-end; zero residual fails ratio/corr; torch step1-vs-step3 corr
+>   0.4457 / med_rel 0.1258). With identical inputs (cpp head + cpp feature +
+>   cpp logz) the CUDA/Vulkan refiner graphs match official torch to rel
+>   2.8-3.8e-4, corr 1.000000 — the gate residual differences are the input
+>   logz voxel-boundary sensitivity, bounded by the logz rows. Evidence:
+>   `benchmarks/results/moge3/gate_moge3_refiner_calibration_2026-12-22.txt`.
+> - **Official harness** — `--refine_steps 3` now the arch protocol;
+>   `scripts/moge_official_torch_refiner.py` installs the flex_gemm Triton shim
+>   for the torch arm. Two-sided ETH3D subset10 parity (960x960 head): f16
+>   worst |delta| 0.00688 (32 rows; median 4.98e-5), q8_0 worst 0.07103
+>   (fov_x deviation; depth_metric delta1 0.88346 vs 0.88091). Evidence:
+>   `benchmarks/results/moge3/official_refiner_eth3d_s10_2026-12-22.txt`.
+> - **Reconstruction** — 5 native-aspect comparisons re-run with
+>   `refine_steps=3` on both sides (triton shim + SPCONV TF32 pin): f16 depth
+>   med_rel 0.00023-0.00319, q8_0 0.00045-0.02322 (teaser q8_0 unchanged from
+>   Stage-A). Figures/tables in `benchmarks/charts/moge3/recon_comparison*.md`.
+> - **Speed** (same session, 518x518, warmup/repeats in
+>   `benchmarks/results/moge3/refiner_speed_2026-12-22.txt`): CUDA f16
+>   91.7 ms / q8_0 89.0 ms vs torch ref3 137.65 ms = **1.50x / 1.55x** (torch
+>   refiner adds ~87 ms; C++ refiner_total 52.7/54.5 ms: graph_b 41.2/45.5,
+>   device index build 3.8 ms, resize 2-3 ms); Vulkan 179.9/178.2 ms (graph_b
+>   ~85 ms; no coopmat2 fused submconv under production options); CPU
+>   5.18/5.45 s (host index + F32 SGEMM graph_b; ~2x faster q8_0 after load-time
+>   dequant staging).
+> - **Docs/tests** — `MoGe-3_EVALUATION.md` (this update), `models/MODEL_CARDS.md`
+>   §3.11, `README.md`, `FEATURE_PARITY_AUDIT.md`, `AGENTS.md` (pitfall #95),
+>   report/charts regenerated.
 
 Date: 2026-12-08. Scope: decide whether and how to add
 `Ruicheng/moge-3-vitl` / `Ruicheng/moge-3-vitg` to the registry. This document

@@ -22,10 +22,11 @@ solver root-cause (`diag_moge2_fov.py`), the teaser q8_0 `metric_scale`
 decomposition (`diag_moge2_teaser.py`), and the scale-head quantization probe
 (`diag_moge2_shead.py`). None of them was re-run for moge3, so a shared
 generator would either print moge2's numbers under a moge3 heading or need
-conditionals around every paragraph. moge3's own story is the normal head, the
-`refine_steps=0` staging, and the Vulkan NV_coopmat2 accuracy story (the
-2026-12-08 "checkpoint property" reading was falsified on 2026-12-10;
-RESULTS.md 14.8 — AGENTS.md pitfall #51 is superseded).
+conditionals around every paragraph. moge3's own story is the normal head,
+the shipped 3-step Sparse3DUNet refiner (Stage B/C: conversion + C++
+CUDA/Vulkan/CPU implementation + recalibrated refiner-only gate rows), and the
+Vulkan NV_coopmat2 accuracy story (the 2026-12-08 "checkpoint property"
+reading was falsified on 2026-12-10; RESULTS.md 14.8).
 """
 import json
 import re
@@ -87,7 +88,15 @@ def latency_rows():
     rows = []
     for model, pattern in (("moge3", RES.glob("latency_moge3_*.json")),
                            ("moge2", RES.glob("ab/latency_moge2_*.json"))):
-        for p in sorted(pattern):
+        files = sorted(pattern)
+        if model == "moge3":
+            # Prefer the shipped refiner-tagged latency runs over the historical
+            # Stage-A files (otherwise both sets would overwrite each other in
+            # the same chart table).
+            refi = [p for p in files if "_refiner_" in p.name]
+            if refi:
+                files = refi
+        for p in files:
             d = json.loads(p.read_text())
             if int(d.get("S", 2)) != 1:
                 continue  # the monocular baseline is S=1; skip any S-sweep file
@@ -106,8 +115,16 @@ def torch_rows():
     torch arm is worse than no ratio at all.
     """
     rows = []
-    for p in sorted(RES.glob("bench_torch_*_*.json")):
-        m = re.match(r"bench_torch_(\w+?)_(cuda|cpu)\b", p.stem)
+    files = sorted(RES.glob("bench_torch_*_*.json"))
+    ref3 = [p for p in files if p.stem == "bench_torch_moge3_cuda_ref3"]
+    if ref3:
+        # shipped tier: keep only the 3-step refiner torch arm, not the
+        # historical Stage-A files (which would collide under the same key).
+        files = [p for p in files
+                 if not (p.stem.startswith("bench_torch_moge3_")
+                         and p.stem != "bench_torch_moge3_cuda_ref3")]
+    for p in files:
+        m = re.match(r"bench_torch_(\w+?)_(cuda|cpu)(?:_|$)", p.stem)
         if not m:
             continue
         d = json.loads(p.read_text())
@@ -117,10 +134,12 @@ def torch_rows():
 
 
 def official_section(L):
-    # `subset20` is the smoke run. Once a `full` tag exists it is redundant
-    # noise in the report, so it is only used as a fallback when no full run
-    # has been done yet.
-    tags = [t for t in ("full", "full_q8_0")
+    # `subset20` is the smoke run. The refiner tags are the shipped 3-step
+    # tier (ETH3D subset 10, both sides refine_steps=3); full/full_q8_0 are
+    # the historical Stage-A (refine_steps=0) full-suite runs, kept for
+    # continuity.
+    tags = [t for t in ("refiner_eth3d_s10", "refiner_eth3d_s10_q8_0",
+                        "full", "full_q8_0")
             if (RES / f"compare_{t}.json").exists()]
     if not tags and (RES / "compare_subset20.json").exists():
         tags = ["subset20"]
@@ -137,7 +156,20 @@ def official_section(L):
         med = deltas[len(deltas) // 2]
         worst = max(rows, key=lambda r: r["abs_delta"])
         over = [r for r in rows if r["abs_delta"] > 1e-2]
-        if tag == "full_q8_0":
+        is_ref = tag.startswith("refiner")
+        if tag == "refiner_eth3d_s10":
+            drv = ("Driver: `scripts/bench_moge_official.py --arch moge3 "
+                   "--side both --subset 10 --benchmarks ETH3D --tag "
+                   "refiner_eth3d_s10` (torch baseline wrapper "
+                   "`scripts/moge_official_torch_refiner.py` installs the "
+                   "flex_gemm Triton shim).")
+        elif tag == "refiner_eth3d_s10_q8_0":
+            drv = ("Driver: `scripts/bench_moge_official.py --arch moge3 "
+                   "--side cpp --subset 10 --benchmarks ETH3D --gguf "
+                   "models/gguf/moge3-q8_0.gguf --tag refiner_eth3d_s10_q8_0`, "
+                   "then `--merge-only` against the copied torch arm (torch "
+                   "is quant-independent).")
+        elif tag == "full_q8_0":
             drv = ("Driver: `scripts/bench_moge_official.py --arch moge3 "
                    "--side cpp --gguf models/gguf/moge3-q8_0.gguf --tag "
                    "full_q8_0`, then `--merge-only --tag full_q8_0` against "
@@ -148,6 +180,14 @@ def official_section(L):
         else:
             drv = (f"Driver: `scripts/bench_moge_official.py --arch moge3 "
                    f"--side both{' --subset 20' if tag == 'subset20' else ''}`.")
+        proto_ref = (
+            "`refine_steps=3` on BOTH sides (torch runs the real "
+            "`moge.model.v3` with the flex_gemm Triton shim and SPCONV TF32 "
+            "pinned off; the C++ GGUF carries the 86 refiner tensors, 700 "
+            "tensors / has_refiner=true / refine_steps=3)"
+            if is_ref else
+            "`refine_steps=0` (historical Stage-A tier: refiner not yet in the "
+            "GGUF)")
         L += [f"## Official MoGe eval (`--mg moge3`, tag `{tag}`)", "",
               drv,
               "",
@@ -155,9 +195,8 @@ def official_section(L):
               "the same protocol: `resolution_level=9` (3600 base tokens, "
               "`num_tokens_range` 1200..3600 — identical to moge-2-vitl), the "
               "official `round()` patch grid, `apply_mask=False`, and "
-              "`refine_steps=0` on the torch side so the reference is the same "
-              "model the GGUF implements. The torch side is quant-independent, "
-              "so a `full_q8_0` tag re-runs only the cpp arm.", "",
+              f"{proto_ref}. The torch side is quant-independent, so a "
+              "`_q8_0` tag re-runs only the cpp arm.", "",
               "> **The normal head is NOT covered here, and cannot be.** The "
               "`normal` metric group needs `pred['normal']` AND `gt['normal']`; "
               "no entry in `configs/eval/moge3.json` sets a `normal` GT "
@@ -220,6 +259,46 @@ def gate_section(L):
         L.append(f"| {q} | {b} | " + " | ".join(cells) + " |")
     L += ["", "Cells read `measured / threshold`, both taken from the gate "
           "log's own output; every cell is PASS.", ""]
+    # Stage-B/c refiner-only rows (out_logz), worst over the 3 steps per cell
+    rtxt = logs[-1].read_text().splitlines()
+    rcells = {}
+    cur = None
+    for line in rtxt:
+        mm = re.match(r"== moge3 (\S+) (build-\S+) ==", line)
+        if mm:
+            cur = (mm.group(1), mm.group(2).replace("build-", ""))
+            rcells[cur] = {"logz": 0.0, "med": 0.0, "corr": 1.0,
+                           "rdev": 0.0, "steps": 0}
+        if cur is None:
+            continue
+        c = rcells[cur]
+        if "logz_in step" in line or "logz_refined step" in line:
+            m2 = re.search(r"max [\d.e+-]+\s+med_rel ([\d.e+-]+)", line)
+            if m2:
+                c["logz"] = max(c["logz"], float(m2.group(1)))
+        if "out_logz step" in line:
+            m2 = re.search(
+                r"corr ([\d.-]+)\s+absmean cpp/ref ([\d.-]+)\s+"
+                r"max [\d.e+-]+\s+med_rel ([\d.e+-]+)", line)
+            if m2:
+                c["steps"] += 1
+                c["corr"] = min(c["corr"], float(m2.group(1)))
+                c["rdev"] = max(c["rdev"], abs(float(m2.group(2)) - 1.0))
+                c["med"] = max(c["med"], float(m2.group(3)))
+    if any(c["steps"] > 0 for c in rcells.values()):
+        L += ["Refiner-only rows (per-step `out_logz`, worst over the 3 "
+              "steps; `logz` = worst `logz_in`/`logz_refined` med_rel):", "",
+              "| quant | backend | steps | logz med_rel | out_logz med_rel | "
+              "corr min | max |ratio-1| |",
+              "| --- | --- | --- | --- | --- | --- | --- |"]
+        for (q, b), c in sorted(rcells.items()):
+            if c["steps"] == 0:
+                continue
+            L.append(f"| {q} | {b} | {c['steps']} | {c['logz']:.5f} | "
+                     f"{c['med']:.5f} | {c['corr']:.6f} | {c['rdev']:.5f} |")
+        L += ["", "Calibration / wrong-arm rejection: "
+              "`benchmarks/results/moge3/"
+              "gate_moge3_refiner_calibration_2026-12-22.txt`.", ""]
 
 
 def latency_section(L):
@@ -228,15 +307,18 @@ def latency_section(L):
     if not cpp:
         return
     L += ["## Latency (same session, 518x518 S=1)", "",
-          "The `moge3` rows come from the 2026-12-12 shipped-binary "
-          "(ggml 0.27.0) sessions: warmup 5 / repeats 30 on every arm, torch "
-          "and cpp alternating inside each round. Only ratios measured in the "
-          "SAME session are meaningful; absolute milliseconds are not "
-          "comparable across sessions.", "",
+          "The `moge3` rows come from the shipped 3-step refiner tier "
+          "(`latency_moge3_*_refiner_*.json`; warmup 5 / repeats 20 on GPU, "
+          "warmup 2 / repeats 5 on CPU) with the same-session torch arm "
+          "`bench_torch_moge3_cuda_ref3.json` (real v3, refine_steps=3, "
+          "warmup 3 / repeats 10). `inference_total` covers Stage-A graph + "
+          "3-step refiner + final coordinate resize. The official torch "
+          "refiner is flex_gemm/CUDA-only, so no torch CPU arm exists for "
+          "the refiner tier (the CPU rows are cpp-only).", "",
           "The `moge2` rows are same-session controls from "
           "`benchmarks/results/moge3/ab/` (see its README), NOT moge2's shipped "
-          "numbers and NOT from the 2026-12-12 session — they exist so the "
-          "moge2-vs-moge3 delta here is like-for-like.", "",
+          "numbers — they exist so the moge2-vs-moge3 delta here is "
+          "like-for-like.", "",
           "| model | backend | quant | p50 ms |", "| --- | --- | --- | --- |"]
     for model, b, q, ms in cpp:
         L.append(f"| {model} | {b} | {q} | {ms:.1f} |")
@@ -275,6 +357,7 @@ def latency_section(L):
         L.append("")
 
     # ---- 2026-12-15 matched CPU session (direct 3x3 conv + AVX2 SGEMM) ----
+    # historical Stage-A (refine_steps=0) arm; kept for continuity.
     mf = (CPP / "benchmarks" / "results" / "cpu_moge_direct_2026-12-15"
           / "raw" / "matched_final_results.json")
     if mf.exists():
@@ -288,14 +371,14 @@ def latency_section(L):
             t = pm("final_moge3_torch_")
             fc = pm("final_moge3_cpp_f16_")
             qc = pm("final_moge3_cpp_q8_0_")
-            L += ["", "**CPU closure (2026-12-15, matched session).** The CPU "
-                  "rows above predate two CPU levers in `0004-ggml-cpu.patch` "
-                  "— a direct 3x3 F32 conv with fused replicate pad + bias "
-                  "(-296 ms on moge3 f16) and an explicit AVX2 4x3 F32 SGEMM "
-                  "microkernel (**bit-exact**) — which close the CPU gap "
-                  "(RESULTS.md §41; raw `benchmarks/results/"
-                  "cpu_moge_direct_2026-12-15/raw/matched_final_results.json`, "
-                  "warmup 1 / repeats 5, alternating arms, 2 rounds):", "",
+            L += ["", "**Stage-A CPU closure (2026-12-15, matched session, "
+                  "historical refine_steps=0 arm).** These CPU rows predate "
+                  "the 3-step refiner tier and two CPU levers in "
+                  "`0004-ggml-cpu.patch` — a direct 3x3 F32 conv with fused "
+                  "replicate pad + bias and an explicit AVX2 4x3 F32 SGEMM "
+                  "microkernel (bit-exact) (RESULTS.md §41; raw "
+                  "`benchmarks/results/cpu_moge_direct_2026-12-15/raw/"
+                  "matched_final_results.json`):", "",
                   "| cpp CPU vs torch fp32 CPU (p50 mean of the 2 rounds) | ms | speedup |",
                   "| --- | --- | --- |",
                   f"| torch fp32 | {t:.2f} | — |",
@@ -318,16 +401,23 @@ def recon_section(L):
 def main():
     CHARTS.mkdir(parents=True, exist_ok=True)
     L = ["# MoGe-3 (Ruicheng/moge-3-vitl) — MultiViewRecon model report", "",
-         "Monocular family, **Stage A**: the DINOv2 ViT-L/14 encoder + ConvStack "
-         "neck/heads + host-side intrinsics recovery of MoGe-2, **plus the "
-         "normal head**, at `refine_steps=0`. Output contract has **no pose**.",
-         "",
-         "> **The refiner is not in this model.** `convert_moge3_to_gguf.py` "
-         "drops all 86 `refiner.*` tensors and writes `moge3.refine_steps = 0`, "
-         "so the point map is the UN-refined one. `refine_steps=0` is a "
-         "legitimate upstream inference mode, but the fine-detail gain that "
-         "motivates MoGe-3 is absent. See `MoGe-3_EVALUATION.md` for the stage "
-         "B/C path and the five items that gate it.", ""]
+         "Monocular family: the DINOv2 ViT-L/14 encoder + ConvStack neck/heads "
+         "+ host-side intrinsics recovery of MoGe-2, **plus the normal head** "
+         "and the **3-step Sparse3DUNet sparse-3D refiner** (Stage B/C, "
+         "shipped: `refine_steps=3`, 86 `ref.*` tensors in the GGUF, 700 "
+         "tensors total). Output contract has **no pose**.", "",
+         "> **Stage B/C is implemented and aligned (2026-12-22).** The refiner "
+         "runs at the points-head resolution (592x592 for a 518x518 input, "
+         "z-binned at 1/256 log-depth) in CUDA (device-side index build), "
+         "Vulkan (device conv0 + host index build) and CPU (host); it is "
+         "verified by the per-step refiner-only gate rows (6/6 PASS), a "
+         "two-sided ETH3D official-harness parity check, the updated "
+         "native-aspect reconstruction comparisons, and the same-session "
+         "speed comparison. Details: `MoGe-3_EVALUATION.md` sixth status "
+         "update, "
+         "`benchmarks/results/moge3/refiner_speed_2026-12-22.txt`, "
+         "`gate_moge3_refiner_calibration_2026-12-22.txt`, "
+         "`official_refiner_eth3d_s10_2026-12-22.txt`.", ""]
 
     official_section(L)
     gate_section(L)
@@ -365,12 +455,12 @@ def main():
           "its own threshold table rather than inheriting moge2's.", ""]
 
     L += ["## Not done", "",
-          "- **Stage B/C (the Sparse3DUNet refiner).** Not started; the five "
-          "open questions in `MoGe-3_EVALUATION.md` §8 must be answered first.",
           "- **A paper-protocol eval.** MoGe defines no protocol beyond the "
           "official harness used above, so there is nothing extra to run.",
           "- **An `f32` shipped tier.** No model in this repo ships an f32 "
-          "GGUF; f32 was used only as a diagnostic.", ""]
+          "GGUF; f32 was used only as a diagnostic.",
+          "- **A torch CPU arm for the refiner tier.** The official refiner is "
+          "flex_gemm (Triton/CUDA), so the CPU rows are cpp-only.", ""]
 
     out = CHARTS / "moge3_report.md"
     out.write_text("\n".join(L) + "\n")

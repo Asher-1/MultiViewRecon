@@ -60,7 +60,7 @@ def expected_arch(stem: str) -> str | None:
         return "vggt_omega"
     if stem.startswith("vggt-"):
         return "vggt"
-    for known in ("moge2", "mapanything", "dust3r", "pi3x", "pi4", "pi3"):
+    for known in ("moge2", "moge3", "mapanything", "dust3r", "pi3x", "pi4", "pi3"):
         if stem == known or stem.startswith(known + "-"):
             return known
     return None

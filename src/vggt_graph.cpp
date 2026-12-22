@@ -1457,6 +1457,15 @@ struct VGGTRuntime::Impl : IGraphBuilder {
         return {"bb."};
     }
 
+    // Vulkan dequant staging hook: prefixes whose quantized weights are
+    // dequantized to F32 once at load on Vulkan. Default empty = unchanged
+    // for every model that does not override it. MoGe3Impl uses it for the
+    // refiner's block-quantized weights (the sparse convs then take the F16
+    // tensor-core path instead of re-quantizing the 27x im2col per conv).
+    virtual std::vector<const char*> vulkan_dequant_prefixes() const {
+        return {};
+    }
+
     // Backend-level knobs a model needs set BEFORE the first kernel runs. ggml
     // reads MAPGGML_F16_GEMM_ACC32 from its batched_mul_mat_traits<GGML_TYPE_F16>
     // static initialiser, which fires on the FIRST F16 mul_mat of the process
@@ -1525,6 +1534,15 @@ struct VGGTRuntime::Impl : IGraphBuilder {
             for (const char* p : cpu_dequant_prefixes()) dq_cpu.emplace_back(p);
         auto dq_cpu_hit = [&dq_cpu](const std::string& name) {
             for (const auto& p : dq_cpu)
+                if (name.rfind(p, 0) == 0) return true;
+            return false;
+        };
+        std::vector<std::string> dq_vk;
+        if (be.name.rfind("Vulkan", 0) == 0)
+            for (const char* p : vulkan_dequant_prefixes())
+                dq_vk.emplace_back(p);
+        auto dq_vk_hit = [&dq_vk](const std::string& name) {
+            for (const auto& p : dq_vk)
                 if (name.rfind(p, 0) == 0) return true;
             return false;
         };
@@ -1611,8 +1629,8 @@ struct VGGTRuntime::Impl : IGraphBuilder {
             return false;
         };
         auto staged_type = [&dq_cuda_prefixes, dq_cuda_prefix_mode, dq_cuda,
-                            &dq_cpu_hit, &n_dq_cuda, &f16w_hit, &f16n_hit,
-                            &n_f16w, &n_f16n](const std::string& name,
+                            &dq_cpu_hit, &dq_vk_hit, &n_dq_cuda, &f16w_hit,
+                            &f16n_hit, &n_f16w, &n_f16n](const std::string& name,
                                              ggml_type t, int64_t ne0) {
             if (t == GGML_TYPE_F16) {
                 // keep the GGUF's F16 where the model asks for it (CUDA and
@@ -1635,6 +1653,7 @@ struct VGGTRuntime::Impl : IGraphBuilder {
             }
             if (dq_cuda) { n_dq_cuda++; return GGML_TYPE_F32; }
             if (dq_cpu_hit(name)) return GGML_TYPE_F32;
+            if (dq_vk_hit(name)) return GGML_TYPE_F32;
             return t;
         };
         for (const auto& [name, ht] : m->tensors) {
@@ -1644,7 +1663,7 @@ struct VGGTRuntime::Impl : IGraphBuilder {
         }
         wbuf = ggml_backend_alloc_ctx_tensors(wctx, be.handle);
         if (!wbuf) return false;
-        size_t n_dq_cpu = 0, n_quant = 0, n_f16_gguf = 0;
+        size_t n_dq_cpu = 0, n_dq_vk = 0, n_quant = 0, n_f16_gguf = 0;
         for (const auto& [name, ht] : m->tensors) {
             if (ggml_is_quantized(ht.type)) n_quant++;
             if (ht.type == GGML_TYPE_F16) n_f16_gguf++;
@@ -1667,7 +1686,8 @@ struct VGGTRuntime::Impl : IGraphBuilder {
                                         nels * sizeof(float));
             } else if (ggml_is_quantized(ht.type) &&
                        wt[name]->type == GGML_TYPE_F32) {
-                if (!dq_cuda) n_dq_cpu++;
+                if (!dq_cuda && !dq_vk_hit(name)) n_dq_cpu++;
+                if (dq_vk_hit(name)) n_dq_vk++;
                 // row-wise dequantization via the type traits (same code
                 // path the CPU backend uses before its f32 dot products)
                 const int64_t nrows = ht.ne[1] * ht.ne[2] * ht.ne[3];
@@ -1702,6 +1722,11 @@ struct VGGTRuntime::Impl : IGraphBuilder {
                       "prefix list");
             return false;
         }
+        if (!dq_vk.empty() && n_quant > 0 && n_dq_vk == 0) {
+            log_error("vulkan dequant staging: no quantized tensor matches "
+                      "the prefix list");
+            return false;
+        }
         if (dq_cuda_prefix_mode && !dq_cuda_prefixes.empty() && n_quant > 0 &&
             n_dq_cuda == 0) {
             // same guard for the CUDA prefix list: a stale prefix would
@@ -1715,6 +1740,9 @@ struct VGGTRuntime::Impl : IGraphBuilder {
         if (n_dq_cpu > 0)
             log_info("cpu dequant staging: %zu of %zu quantized tensors -> F32",
                      n_dq_cpu, n_quant);
+        if (n_dq_vk > 0)
+            log_info("vulkan dequant staging: %zu of %zu quantized tensors -> F32",
+                     n_dq_vk, n_quant);
         if (n_dq_cuda > 0 || dq_cuda_prefix_mode)
             log_info("cuda dequant staging: %zu of %zu quantized tensors -> F32",
                      n_dq_cuda, n_quant);
@@ -12349,6 +12377,211 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     std::vector<ggml_tensor*> dbg_moge;     // dump-only stage taps
     std::vector<std::string> dbg_moge_names;
 
+    // ---------- MoGe-3 Stage B/C: Sparse3DUNet refiner ----------
+    // Upstream moge/model/v3.py inserts `refiner` between the points head
+    // output (raw_coord, base*16 resolution) and the resize/remap:
+    //   raw_coord [B,16Hp,16Wp,3] -> N steps of
+    //     voxelize(logz) -> Sparse3DUNet(feats, coords, encoder_feature)
+    //     -> logz += out_logz
+    //   -> bilinear resize to (img_h, img_w) -> remap(exp).
+    // LAYOUT CONTRACT (iron rule #4): graph A's phead output is
+    // {rW, rH, 3, 1} with channel planes (lexicographic x + rW*(y + rH*c));
+    // the refiner voxel order is row-major pixel n = y * rW + x (== numpy
+    // (S, rH, rW) C-order) so the flat host vectors match the torch dumps
+    // byte-for-byte. `out_ref_feat` is the transposed encoder feature
+    // (neck_in[0], 1026 channels) laid out slot-major (channel fastest per
+    // (Hp,Wp) cell), which graph B's get_rows consumes via a data/buffer
+    // alias leaf.
+    int rSteps = 0, rH = 0, rW = 0, rN0 = 0, rDepthRes = 0, rEncCh = 0;
+    float rNormEps = 1e-6f;
+    int rCh[5] = {0, 0, 0, 0, 0};
+    int rEncBlocks[5] = {0, 0, 0, 0, 0};
+    int rDecBlocks[4] = {0, 0, 0, 0};
+    int rBottleneckBlocks = 0;
+    int rHl[5], rWl[5], rRh[5], rRw[5];
+    ggml_tensor* out_points_head = nullptr;  // {rW, rH, 3, 1} raw head
+    ggml_tensor* out_ref_feat = nullptr;     // {1, rEncCh, Wp*Hp, 1}
+    // resize graph: in_ref_coords {rW, rH, 3, S} -> bilinear -> {Wo, Ho, 3, S}
+    ggml_context* rres_ictx = nullptr;
+    ggml_context* rres_gctx = nullptr;
+    ggml_backend_buffer_t rres_ibuf = nullptr;
+    ggml_gallocr_t rres_galloc = nullptr;
+    ggml_cgraph* rres_graph = nullptr;
+    ggml_tensor* in_ref_coords = nullptr;
+    ggml_tensor* rres_out = nullptr;
+    // graph B (lazy: built once a run's active sets fix the capacities)
+    ggml_context* rbctx = nullptr;
+    ggml_context* rbctxg = nullptr;
+    ggml_backend_buffer_t rbbuf = nullptr;
+    ggml_gallocr_t rbgalloc = nullptr;
+    ggml_cgraph* rgraph_b = nullptr;
+    int rb_caps[5] = {-1, -1, -1, -1, -1};
+    ggml_tensor* rb_feat = nullptr;         // {3, rN0} [x/z, y/z, logz]
+    ggml_tensor* rb_idx[5] = {};            // conv im2col indices {cap*27}
+    ggml_tensor* rb_pool_idx[4][8] = {};    // pool member slots {cap}
+    ggml_tensor* rb_pool_inv[4] = {};       // {1, cap} 1/count
+    ggml_tensor* rb_up_idx[4] = {};         // target -> parent slots {cap}
+    ggml_tensor* rb_cond_idx = nullptr;     // bottleneck encoder gather
+    ggml_tensor* rb_zero[5] = {};           // F32 sentinel zero rows
+    ggml_tensor* rb_residual = nullptr;     // {1, rN0} out_logz
+    // host index scratch (rebuilt every refinement step)
+    struct RefDACell { uint32_t gen; int slot; };
+    std::vector<RefDACell> r_da[5];
+    int r_zdom[5] = {0, 0, 0, 0, 0};
+    int r_da_pitch[5] = {0, 0, 0, 0, 0};
+    uint32_t r_gen = 0;
+    std::vector<int> r_slot_r[5], r_slot_c[5], r_slot_z[5];
+    std::vector<int> r_bins;
+    int r_n_alive[5] = {0, 0, 0, 0, 0};
+    std::vector<int> r_pool_idx[4][8];
+    std::vector<float> r_pool_inv[4];
+    std::vector<int> r_conv[5], r_up[4], r_cond;
+    std::vector<float> r_feat;
+    std::vector<float> r_ux, r_uy, r_logz;  // current head coords (rN0)
+    int r_host_bmin = 0, r_host_bmax = 0;
+#ifdef MAP_CUDA_HOSTPIN
+    // Page-locked upload sources: cudaMemcpyAsync from pageable memory stages
+    // through an internal bounce buffer at ~half DMA bandwidth. Structures
+    // persist across steps; re-registration follows vector reallocation.
+    struct RefPinnedHost {
+        void* p = nullptr;
+        size_t n = 0;
+        void pin(void* data, size_t bytes) {
+            if (p == data && n == bytes) return;
+            unpin();
+            if (cudaHostRegister(data, bytes, cudaHostRegisterDefault) ==
+                cudaSuccess) {
+                p = data;
+                n = bytes;
+            }
+        }
+        void unpin() {
+            if (p) cudaHostUnregister(p);
+            p = nullptr;
+            n = 0;
+        }
+        ~RefPinnedHost() { unpin(); }
+    };
+    RefPinnedHost r_pin_conv[5];
+    RefPinnedHost r_pin_feat;
+    RefPinnedHost r_pin_pidx[4][8], r_pin_pinv[4], r_pin_up[4], r_pin_cond;
+#endif
+    // level-0 conv neighbor indices on device (Vulkan patch 0014
+    // ggml_vk_refiner_conv0 / CUDA ggml_cuda_refiner_conv0): replaces the
+    // 27.8 MB index upload per step with a 1.4 MB z-bin upload and skips the
+    // host conv0 fill.
+    bool ref_conv0_dev() const {
+        static const bool off = getenv("MAPGGML_NO_DEV_CONV0") != nullptr;
+        return !off && (be.name.rfind("CUDA", 0) == 0 ||
+                        be.name.rfind("Vulkan", 0) == 0);
+    }
+    ggml_context* rdi_ctx = nullptr;
+    ggml_backend_buffer_t rdi_buf = nullptr;
+    ggml_tensor* rdi_zbin = nullptr;
+#ifdef MAP_USE_CUDA
+    // Device-side index build scratch (the existing patch-0009 kernels: bins,
+    // deterministic first-touch pool per level, fill of every graph-B input
+    // tensor including the feature matrix). One allocation at the hard cap,
+    // reused across steps/frames; only the addressed da_slot prefix is
+    // cleared per build.
+    struct RefGpuScratch {
+        bool alloc = false;
+        bool xy_valid = false;
+        float *ld = nullptr, *rx = nullptr, *ry = nullptr;
+        int *bins = nullptr, *pool_cnt = nullptr, *n_alive = nullptr,
+            *bminmax = nullptr;
+        int *pool_cnt_lvl[4] = {};
+        int *slot_r[5] = {}, *slot_c[5] = {}, *slot_z[5] = {};
+        int *da_slot[4] = {};
+        int da_cap[4] = {0, 0, 0, 0};  // allocated cells = Hl*Wl*da_cap
+        int *ft[4] = {}, *ft_keys[4] = {}, *ft_vals[4] = {},
+            *ft_count = nullptr;
+        void *cub_temp = nullptr;
+        size_t cub_temp_bytes = 0;
+        void ensure(int N0, const int Hl[5], const int Wl[5],
+                    const int zcap[5]) {
+            if (!alloc) {
+                cudaMalloc(&ld, (size_t)N0 * sizeof(float));
+                cudaMalloc(&rx, (size_t)N0 * sizeof(float));
+                cudaMalloc(&ry, (size_t)N0 * sizeof(float));
+                cudaMalloc(&bins, (size_t)N0 * sizeof(int));
+                cudaMalloc(&pool_cnt, (size_t)N0 * sizeof(int));
+                cudaMalloc(&n_alive, 5 * sizeof(int));
+                cudaMalloc(&bminmax, 2 * sizeof(int));
+                for (int l = 0; l < 5; l++) {
+                    cudaMalloc(&slot_r[l], (size_t)N0 * sizeof(int));
+                    cudaMalloc(&slot_c[l], (size_t)N0 * sizeof(int));
+                    cudaMalloc(&slot_z[l], (size_t)N0 * sizeof(int));
+                }
+                for (int l = 0; l < 4; l++) {
+                    cudaMalloc(&pool_cnt_lvl[l], (size_t)N0 * sizeof(int));
+                    cudaMalloc(&ft[l], (size_t)N0 * sizeof(int));
+                    cudaMalloc(&ft_keys[l], (size_t)N0 * sizeof(int));
+                    cudaMalloc(&ft_vals[l], (size_t)N0 * sizeof(int));
+                }
+                cudaMalloc(&ft_count, 4 * sizeof(int));
+                alloc = true;
+            }
+            // The direct-address tables are addressed with pitch zdom[l+1];
+            // grow a level's allocation only when a wider z span arrives.
+            for (int l = 0; l < 4; l++) {
+                if (zcap[l + 1] <= da_cap[l]) continue;
+                if (da_slot[l]) cudaFree(da_slot[l]);
+                const size_t cells =
+                    (size_t)Hl[l + 1] * Wl[l + 1] * zcap[l + 1];
+                cudaMalloc(&da_slot[l], cells * sizeof(int));
+                da_cap[l] = zcap[l + 1];
+            }
+        }
+        void release() {
+            if (!alloc) return;
+            cudaFree(ld); cudaFree(rx); cudaFree(ry);
+            cudaFree(bins); cudaFree(pool_cnt); cudaFree(n_alive);
+            cudaFree(bminmax);
+            for (int l = 0; l < 5; l++) {
+                cudaFree(slot_r[l]);
+                cudaFree(slot_c[l]);
+                cudaFree(slot_z[l]);
+            }
+            for (int l = 0; l < 4; l++) {
+                cudaFree(da_slot[l]);
+                cudaFree(pool_cnt_lvl[l]);
+                cudaFree(ft[l]);
+                cudaFree(ft_keys[l]);
+                cudaFree(ft_vals[l]);
+                da_cap[l] = 0;
+            }
+            cudaFree(ft_count);
+            if (cub_temp) cudaFree(cub_temp);
+            cub_temp = nullptr;
+            cub_temp_bytes = 0;
+            xy_valid = false;
+            alloc = false;
+        }
+        ~RefGpuScratch() { release(); }
+    } rgidx;
+    bool gpu_idx_enabled() const {
+        static const bool off = getenv("MAPGGML_NO_GPU_IDX") != nullptr;
+        return be.name.rfind("CUDA", 0) == 0 && !off && rDepthRes == 256;
+    }
+    bool gpu_ref_slots(const std::vector<float>& logz,
+                       const std::vector<float>& ux,
+                       const std::vector<float>& uy);
+    void gpu_ref_fill();
+#endif
+    void free_ref_graph_b();
+    int ref_find_slot(int l, int r, int c, int z) const;
+    bool build_ref_slots(const std::vector<float>& logz);
+    bool fill_ref_indices(const std::vector<float>& logz);
+    void upload_ref_indices();
+    ggml_tensor* ref_submconv(ggml_context* ctx, ggml_tensor* x, int level,
+                              const std::string& p);
+    ggml_tensor* ref_res_block(ggml_context* ctx, ggml_tensor* x, int level,
+                               const std::string& p);
+    bool build_refiner_graph_b();
+    bool run_refiner(VGGTOutputs& out, std::vector<float>& pts);
+    ~MoGe2Impl() override;
+
     // Architecture label for the logs (MoGe3Impl overrides it).
     virtual const char* arch_name() const { return "moge2"; }
 
@@ -12539,6 +12772,16 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         return ggml_add(ctx, r, bias4(ctx, w((p + ".bias").c_str()), r->ne[2]));
     }
 
+    // MoGe-3 q8_0 on CUDA: stage the refiner's quantized tensors as F32 at
+    // load (prefix mode matches only "ref."), so graph B's custom kernels
+    // and im2col-f16 GEMMs get F32/F16 weights. Other quantized prefixes
+    // (bb./neck./heads) keep their existing native-quantized path. Stage-A
+    // and MoGe-2 GGUFs (no refiner) return an empty list = unchanged.
+    std::vector<const char*> cuda_dequant_prefixes() const override {
+        if (m && m->meta.moge_has_refiner) return {"ref."};
+        return {};
+    }
+
     std::vector<const char*> f16_weight_prefixes() const override {
         std::vector<const char*> p{"neck.", "phead.", "mhead."};
         // nhead is the same ConvStack shape as phead, so it joins the F16 conv
@@ -12587,8 +12830,31 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     //   F32 C, COMPUTE_32F   lp 0.00144  depth 0.00143  fx 0.000021  scale 0.001529
     //   F32 C, 32F_PEDANTIC  lp 0.00061  depth 0.00013  fx 0.000826  scale 0.000785
     // So the "free" 1.74 ms is an FP16-accumulate regression in disguise.
+    // Refiner weights follow the GGUF's F16 on GPU too: keeping them F16
+    // removes the per-compute F32->F16 weight cast nodes in graph B and lets
+    // the linear layers use the F16 GEMM path (precision identical to the
+    // previous in-graph cast). Stage-A GGUFs (no refiner) keep the old set.
     std::vector<const char*> f16_native_prefixes() const override {
+        if (m && m->meta.moge_has_refiner)
+            return {"bb.", "shead.", "ref."};
         return {"bb.", "shead."};
+    }
+
+    // CPU: dequantize the refiner's block-quantized weights to F32 at load.
+    // The generic F32 mul_mat path is much faster than a Q8_0-weight GEMM
+    // that re-quantizes the 27x-expanded im2col on every conv (and keeps the
+    // exact dequantized weight values). Stage-A keeps the base {"bb."} set.
+    std::vector<const char*> cpu_dequant_prefixes() const override {
+        if (m && m->meta.moge_has_refiner) return {"bb.", "ref."};
+        return {"bb."};
+    }
+
+    // Same rationale on Vulkan for the quantized tier: dequantize the
+    // refiner weights at load so the sparse convs run the F16 tensor-core
+    // path instead of quantizing the 27x-expanded im2col every conv.
+    std::vector<const char*> vulkan_dequant_prefixes() const override {
+        if (m && m->meta.moge_has_refiner) return {"ref."};
+        return {};
     }
 
     // Vulkan FP32 accumulation for the F16 encoder linears. Required by the
@@ -12840,6 +13106,60 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
                       H, W);
             return false;
         }
+        // ---------- refiner configuration (metadata-driven) ----------
+        rSteps = 0;
+        if (m->meta.moge_has_refiner && m->meta.moge_refine_steps > 0) {
+            rSteps = m->meta.moge_refine_steps;
+            const auto& mc = m->meta.moge_refiner_model_channels;
+            const auto& df = m->meta.moge_refiner_downsample_factors;
+            const auto& eb = m->meta.moge_refiner_encoder_blocks_per_level;
+            const auto& db = m->meta.moge_refiner_decoder_blocks_per_level;
+            bool ok = (mc.size() == 5 && df.size() == 4 && eb.size() == 5 &&
+                       db.size() == 4);
+            for (int f : df) ok = ok && (f == 2);
+            int prod = 1;
+            for (int f : df) prod *= f;
+            ok = ok && prod == m->meta.moge_refiner_encoder_downsample &&
+                 m->meta.moge_refiner_in_channels == 3 &&
+                 m->meta.moge_refiner_out_channels == 1 &&
+                 m->meta.moge_refiner_depth_resolution > 0;
+            for (int b : eb) ok = ok && (b >= 0);
+            for (int b : db) ok = ok && (b >= 0);
+            ok = ok && m->meta.moge_refiner_bottleneck_blocks >= 0;
+            if (!ok) {
+                log_error("%s: unsupported Sparse3DUNet configuration "
+                          "(need 5 levels, 2x downsample, 16x encoder stride, "
+                          "in=3 out=1)", arch_name());
+                return false;
+            }
+            for (int l = 0; l < 5; l++) {
+                rCh[l] = mc[l];
+                rEncBlocks[l] = eb[l];
+                if (mc[l] <= 0) {
+                    log_error("%s: invalid refiner model_channels", arch_name());
+                    return false;
+                }
+            }
+            for (int i = 0; i < 4; i++) rDecBlocks[i] = db[i];
+            rBottleneckBlocks = m->meta.moge_refiner_bottleneck_blocks;
+            rDepthRes = m->meta.moge_refiner_depth_resolution;
+            rNormEps = m->meta.moge_refiner_norm_eps;
+            rEncCh = m->meta.moge_refiner_encoder_channels;
+            rH = Hp * m->meta.moge_refiner_encoder_downsample;
+            rW = Wp * m->meta.moge_refiner_encoder_downsample;
+            rN0 = rH * rW;
+            rHl[0] = rH; rWl[0] = rW; rRh[0] = rH; rRw[0] = rW;
+            for (int l = 1; l < 5; l++) {
+                rHl[l] = (rHl[l - 1] + 1) / 2;
+                rWl[l] = (rWl[l - 1] + 1) / 2;
+                rRh[l] = rHl[l];
+                rRw[l] = rWl[l];
+            }
+            if (rEncCh <= 0) {
+                log_error("%s: invalid refiner encoder_channels", arch_name());
+                return false;
+            }
+        }
         // DINOv2 torch-hub interpolation defaults (antialias=false, offset
         // 0.1); identity at the trained 37x37 grid (518x518 input).
         if (!build_pos_embed_rows(host_pos_embed, false, 0.1f)) return false;
@@ -12917,6 +13237,21 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         // pyramid: level 0 = [feat | uv0], levels 1..4 = uv only
         std::vector<ggml_tensor*> neck_in(5);
         neck_in[0] = ggml_concat(gctx, feat, in_uv[0], 2);
+        if (rSteps > 0) {
+            if ((int)neck_in[0]->ne[2] != rEncCh) {
+                log_error("%s: refiner encoder_channels %d != neck_in[0] "
+                          "channels %lld", arch_name(), rEncCh,
+                          (long long)neck_in[0]->ne[2]);
+                return false;
+            }
+            // slot-major transpose of {Wp,Hp,rEncCh,1}: memory c + rEncCh*t
+            // (t = row*Wp + col), consumed by graph B's alias-leaf get_rows.
+            out_ref_feat = ggml_cont(
+                gctx, ggml_permute(
+                          gctx,
+                          ggml_reshape_3d(gctx, neck_in[0], Wp * Hp, 1, rEncCh),
+                          2, 0, 1, 3));
+        }
         for (int l = 1; l < 5; l++) neck_in[l] = in_uv[l];
 
         std::vector<ggml_tensor*> neck_out;
@@ -12967,10 +13302,19 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         }
 #endif
         // heads live at base*16; the official resizes them to the ORIGINAL
-        // image size (img_h, img_w), which is Wo x Ho here
-        out_points_raw = ggml_interpolate(gctx, phead_out.back(), Wo, Ho,
-                                          phead_out.back()->ne[2], S,
-                                          GGML_SCALE_MODE_BILINEAR);
+        // image size (img_h, img_w), which is Wo x Ho here. With the refiner
+        // enabled the points head output is refined at head resolution FIRST
+        // and the resize runs in the dedicated rres graph after the loop.
+        if (rSteps > 0) {
+            out_points_head = phead_out.back();
+            ggml_set_output(out_points_head);
+            ggml_set_output(out_ref_feat);
+        } else {
+            out_points_raw = ggml_interpolate(gctx, phead_out.back(), Wo, Ho,
+                                              phead_out.back()->ne[2], S,
+                                              GGML_SCALE_MODE_BILINEAR);
+            ggml_set_output(out_points_raw);
+        }
         out_mask_raw = ggml_interpolate(gctx, mhead_out.back(), Wo, Ho,
                                         mhead_out.back()->ne[2], S,
                                         GGML_SCALE_MODE_BILINEAR);
@@ -12979,7 +13323,6 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
                                               nhead_out.back()->ne[2], S,
                                               GGML_SCALE_MODE_BILINEAR);
         out_scale = mlp_moge(gctx, "shead", cls, m->meta.moge_scale_dims);
-        ggml_set_output(out_points_raw);
         ggml_set_output(out_mask_raw);
         if (out_normal_raw) ggml_set_output(out_normal_raw);
         ggml_set_output(out_scale);
@@ -12988,9 +13331,11 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
             // the two interpolate outputs sit between the raw heads and the
             // host-side scale/shift solve: they are the only ops between the
             // last dumped stage and the CLI outputs.
-            dbg_moge.push_back(out_points_raw);
-            dbg_moge_names.push_back(std::string(MAP_DUMP_DIR()) +
-                                     "/cpp_points_raw.bin");
+            if (out_points_raw) {
+                dbg_moge.push_back(out_points_raw);
+                dbg_moge_names.push_back(std::string(MAP_DUMP_DIR()) +
+                                         "/cpp_points_raw.bin");
+            }
             dbg_moge.push_back(out_mask_raw);
             dbg_moge_names.push_back(std::string(MAP_DUMP_DIR()) +
                                      "/cpp_mask_raw.bin");
@@ -13001,7 +13346,9 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
 #endif
 
         graph = ggml_new_graph_custom(gctx, kNodes, false);
-        ggml_build_forward_expand(graph, out_points_raw);
+        if (out_points_raw) ggml_build_forward_expand(graph, out_points_raw);
+        if (out_points_head) ggml_build_forward_expand(graph, out_points_head);
+        if (out_ref_feat) ggml_build_forward_expand(graph, out_ref_feat);
         ggml_build_forward_expand(graph, out_mask_raw);
         if (out_normal_raw) ggml_build_forward_expand(graph, out_normal_raw);
         ggml_build_forward_expand(graph, out_scale);
@@ -13020,6 +13367,56 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         for (int l = 0; l < 5; l++)
             ggml_backend_tensor_set(in_uv[l], host_uv[l].data(), 0,
                                     host_uv[l].size() * sizeof(float));
+        if (rSteps > 0) {
+            if (ref_conv0_dev()) {
+                rdi_ctx = ggml_init({ggml_tensor_overhead() * 8, nullptr,
+                                     true});
+                if (!rdi_ctx) return false;
+                rdi_zbin = ggml_new_tensor_1d(rdi_ctx, GGML_TYPE_I32, rN0);
+                ggml_set_input(rdi_zbin);
+                rdi_buf = ggml_backend_alloc_ctx_tensors(rdi_ctx, be.handle);
+                if (!rdi_buf) {
+                    log_error("%s: refiner zbin alloc failed", arch_name());
+                    return false;
+                }
+            }
+            // Dedicated tiny graph for the final bilinear resize of the
+            // refined coordinate map: the main graph is not recomputed after
+            // the refiner loop (pitfall #8: in_ref_coords is a leaf of its
+            // own buffer, rres_out is the only graph node).
+            rres_ictx = ggml_init({ggml_tensor_overhead() * 8, nullptr, true});
+            if (!rres_ictx) return false;
+            in_ref_coords = ggml_new_tensor_4d(rres_ictx, GGML_TYPE_F32, rW,
+                                              rH, 3, S);
+            ggml_set_input(in_ref_coords);
+            const size_t kRN = 64;
+            ggml_init_params rgp{
+                ggml_tensor_overhead() * kRN +
+                    ggml_graph_overhead_custom(kRN, false),
+                nullptr, true};
+            rres_gctx = ggml_init(rgp);
+            if (!rres_gctx) return false;
+            rres_out = ggml_interpolate(rres_gctx, in_ref_coords, Wo, Ho, 3,
+                                        S, GGML_SCALE_MODE_BILINEAR);
+            ggml_set_output(rres_out);
+            rres_graph = ggml_new_graph_custom(rres_gctx, kRN, false);
+            ggml_build_forward_expand(rres_graph, rres_out);
+            rres_ibuf = ggml_backend_alloc_ctx_tensors(rres_ictx, be.handle);
+            if (!rres_ibuf) {
+                log_error("%s: refiner resize input alloc failed",
+                          arch_name());
+                return false;
+            }
+            rres_galloc = ggml_gallocr_new(
+                ggml_backend_get_default_buffer_type(be.handle));
+            if (!ggml_gallocr_alloc_graph(rres_galloc, rres_graph)) {
+                log_error("%s: refiner resize graph allocation failed",
+                          arch_name());
+                return false;
+            }
+            log_info("%s: refiner enabled: steps=%d head=%dx%d z_res=%d",
+                     arch_name(), rSteps, rW, rH, rDepthRes);
+        }
         log_info("graph built: %d nodes (%s: encoder + neck + %d heads)",
                  ggml_graph_n_nodes(graph), arch_name(),
                  m->meta.moge_has_normal_head ? 3 : 2);
@@ -13230,7 +13627,14 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         }
 #endif
         std::vector<float> pts, msk, nrm;
-        fetch_perm(out_points_raw, 3, S, Ho, Wo, pts);  // (S,Ho,Wo,3) raw
+        if (rSteps > 0) {
+            if (!run_refiner(out, pts)) return false;
+            const auto t3 = std::chrono::steady_clock::now();
+            out.timing_ms["inference_total"] =
+                std::chrono::duration<double, std::milli>(t3 - t0).count();
+        } else {
+            fetch_perm(out_points_raw, 3, S, Ho, Wo, pts);  // (S,Ho,Wo,3) raw
+        }
         fetch_perm(out_mask_raw, 1, S, Ho, Wo, msk);    // (S,Ho,Wo) logits
         if (out_normal_raw) fetch_perm(out_normal_raw, 3, S, Ho, Wo, nrm);
         float sc = 0.0f;
@@ -13412,6 +13816,939 @@ static RegisterBuilder g_reg_moge2(
         return std::unique_ptr<IGraphBuilder>(new VGGTRuntime::MoGe2Impl());
     });
 
+// =================================================================
+// MoGe-3 Stage B/C: Sparse3DUNet refiner (moge2 builder with metadata-
+// driven refiner path; Stage-A GGUFs take none of this code).
+// =================================================================
+VGGTRuntime::MoGe2Impl::~MoGe2Impl() {
+    free_ref_graph_b();
+    if (rdi_buf) { ggml_backend_buffer_free(rdi_buf); rdi_buf = nullptr; }
+    if (rdi_ctx) { ggml_free(rdi_ctx); rdi_ctx = nullptr; }
+    if (rres_galloc) { ggml_gallocr_free(rres_galloc); rres_galloc = nullptr; }
+    if (rres_ibuf) { ggml_backend_buffer_free(rres_ibuf); rres_ibuf = nullptr; }
+    if (rres_gctx) { ggml_free(rres_gctx); rres_gctx = nullptr; }
+    if (rres_ictx) { ggml_free(rres_ictx); rres_ictx = nullptr; }
+}
+
+void VGGTRuntime::MoGe2Impl::free_ref_graph_b() {
+    if (rbgalloc) { ggml_gallocr_free(rbgalloc); rbgalloc = nullptr; }
+    if (rbbuf) { ggml_backend_buffer_free(rbbuf); rbbuf = nullptr; }
+    if (rbctxg) { ggml_free(rbctxg); rbctxg = nullptr; }
+    if (rbctx) { ggml_free(rbctx); rbctx = nullptr; }
+    rgraph_b = nullptr;
+    rb_residual = nullptr;
+    rb_feat = nullptr;
+    for (int l = 0; l < 5; l++) {
+        rb_idx[l] = nullptr;
+        rb_zero[l] = nullptr;
+    }
+    for (int i = 0; i < 4; i++) {
+        rb_pool_inv[i] = nullptr;
+        rb_up_idx[i] = nullptr;
+        for (int k = 0; k < 8; k++) rb_pool_idx[i][k] = nullptr;
+    }
+    rb_cond_idx = nullptr;
+}
+
+// Direct-address slot lookup. Level 0 is the dense pixel grid: slot t ==
+// pixel (r,c) iff its z bin matches the requested z (same semantics as
+// flex_gemm's hashmap). Pooled levels 1..4 use a gen-stamped table indexed
+// by (r * rRw[l] + c) * da_pitch[l] + z; the pitch is sized once per
+// runtime (see build_ref_slots) to keep the table small.
+int VGGTRuntime::MoGe2Impl::ref_find_slot(int l, int r, int c, int z) const {
+    if (r < 0 || r >= rHl[l] || c < 0 || c >= rWl[l] || z < 0 ||
+        z >= r_zdom[l]) return -1;
+    if (l == 0) {
+        const int p = r * rW + c;
+        return r_slot_z[0][p] == z ? p : -1;
+    }
+    const RefDACell& cell =
+        r_da[l][((size_t)r * rRw[l] + c) * r_da_pitch[l] + z];
+    return cell.gen == r_gen ? cell.slot : -1;
+}
+
+// Host phase 1: voxelize the current logz field and allocate the per-level
+// active sets. level-0 bins = round(logz * refiner_depth_resolution) -
+// amin (nearbyintf == torch.round half-to-even); pooled levels allocate
+// (r>>1, c>>1, z>>1) buckets in deterministic first-touch order (slot
+// ordering is internal and cancels out, but keeping it deterministic makes
+// debug dumps reproducible).
+bool VGGTRuntime::MoGe2Impl::build_ref_slots(const std::vector<float>& logz) {
+    if ((int)logz.size() != rN0) return false;
+    r_bins.resize(rN0);
+    int bmin = INT_MAX, bmax = INT_MIN;
+    for (int n = 0; n < rN0; n++) {
+        const int b = (int)std::nearbyintf(logz[n] * (float)rDepthRes);
+        r_bins[n] = b;
+        if (b < bmin) bmin = b;
+        if (b > bmax) bmax = b;
+    }
+    r_host_bmin = bmin;
+    r_host_bmax = bmax;
+    const int span = bmax - bmin;
+    if (span < 0 || span > (1 << 22)) {
+        log_error("%s: refiner z span %d is out of range", arch_name(), span);
+        return false;
+    }
+    r_host_bmin = bmin;
+    r_host_bmax = bmax;
+    for (int n = 0; n < rN0; n++) r_bins[n] -= bmin;
+    r_zdom[0] = span + 1;
+    r_gen++;
+    if (r_gen == 0) {   // generation wrap: invalidate every table
+        for (int l = 1; l < 5; l++)
+            std::fill(r_da[l].begin(), r_da[l].end(),
+                      RefDACell{0, -1});
+        r_gen = 1;
+    }
+    for (int l = 1; l < 5; l++) {
+        r_zdom[l] = (span >> l) + 1;
+        // Pitch: first build sizes to the actual domain; a later frame with
+        // a wider span grows the table (memory is proportional to the true
+        // z extent, no artificial 1024-bin cap -- official resolution_level=9
+        // runs at 960x960 head resolution where spans > 1024 occur).
+        if (r_da_pitch[l] < r_zdom[l]) {
+            const size_t cells =
+                (size_t)rRh[l] * rRw[l] * (size_t)r_zdom[l];
+            r_da[l].assign(cells, RefDACell{0, -1});
+            r_da_pitch[l] = r_zdom[l];
+        }
+    }
+    r_n_alive[0] = rN0;
+    r_slot_r[0].resize(rN0);
+    r_slot_c[0].resize(rN0);
+    r_slot_z[0].resize(rN0);
+    for (int n = 0; n < rN0; n++) {
+        const int r = n / rW, c = n % rW;
+        r_slot_r[0][n] = r;
+        r_slot_c[0][n] = c;
+        r_slot_z[0][n] = r_bins[n];
+    }
+    for (int l = 0; l < 4; l++) {
+        r_n_alive[l + 1] = 0;
+        auto& sr = r_slot_r[l + 1];
+        auto& sc = r_slot_c[l + 1];
+        auto& sz = r_slot_z[l + 1];
+        sr.clear();
+        sc.clear();
+        sz.clear();
+        sr.reserve(r_n_alive[l] / 4 + 1);
+        sc.reserve(r_n_alive[l] / 4 + 1);
+        sz.reserve(r_n_alive[l] / 4 + 1);
+        for (int t = 0; t < r_n_alive[l]; t++) {
+            const int r2 = r_slot_r[l][t] >> 1;
+            const int c2 = r_slot_c[l][t] >> 1;
+            const int z2 = r_slot_z[l][t] >> 1;
+            if (z2 >= r_zdom[l + 1]) continue;
+            RefDACell& cell =
+                r_da[l + 1][((size_t)r2 * rRw[l + 1] + c2) *
+                                r_da_pitch[l + 1] +
+                            z2];
+            if (cell.gen != r_gen) {
+                const int slot = r_n_alive[l + 1]++;
+                cell.gen = r_gen;
+                cell.slot = slot;
+                sr.push_back(r2);
+                sc.push_back(c2);
+                sz.push_back(z2);
+            }
+        }
+    }
+    return true;
+}
+
+// Host phase 2: fill every graph-B index buffer for the finalized
+// capacities. Missing neighbours address the zero row at index cap (the
+// graph appends one zero row per level). Pool 1/count is computed from the
+// actual member hits, matching flex_gemm's mean reduction.
+bool VGGTRuntime::MoGe2Impl::fill_ref_indices(
+    const std::vector<float>& logz) {
+    for (int l = 0; l < 4; l++) {
+        const size_t capc = (size_t)rb_caps[l + 1];
+        const int na = r_n_alive[l + 1];
+        for (int k = 0; k < 8; k++) {
+            r_pool_idx[l][k].resize(capc);
+            std::fill(r_pool_idx[l][k].begin() + na,
+                      r_pool_idx[l][k].end(), rb_caps[l]);
+        }
+        r_pool_inv[l].resize(capc);
+        std::fill(r_pool_inv[l].begin() + na, r_pool_inv[l].end(), 0.0f);
+#pragma omp parallel for schedule(static)
+        for (int t = 0; t < na; t++) {
+            const int r = r_slot_r[l + 1][t];
+            const int c = r_slot_c[l + 1][t];
+            const int z = r_slot_z[l + 1][t];
+            int cnt = 0;
+            for (int k = 0; k < 8; k++) {
+                const int nr = r * 2 + ((k >> 2) & 1);
+                const int nc = c * 2 + ((k >> 1) & 1);
+                const int nz = z * 2 + (k & 1);
+                const int hit = ref_find_slot(l, nr, nc, nz);
+                if (hit >= 0) cnt++;
+                r_pool_idx[l][k][t] =
+                    hit >= 0 ? hit : rb_caps[l];
+            }
+            r_pool_inv[l][t] = cnt > 0 ? 1.0f / (float)cnt : 0.0f;
+        }
+    }
+    // level-0 submanifold conv: dense pixel grid, direct bin probe. On
+    // CUDA/Vulkan the same probe runs on device (ggml_cuda_refiner_conv0 /
+    // ggml_vk_refiner_conv0), so the host fill and the 27x index upload are
+    // skipped.
+    if (!ref_conv0_dev()) {
+        r_conv[0].resize((size_t)rN0 * 27);
+#pragma omp parallel for schedule(static)
+        for (int t = 0; t < rN0; t++) {
+            const int r = t / rW, c = t % rW, z = r_slot_z[0][t];
+            for (int k = 0; k < 27; k++) {
+                const int k0 = k / 9 - 1, k1 = (k / 3) % 3 - 1,
+                          k2 = k % 3 - 1;
+                const int r2 = r + k0, c2 = c + k1, z2 = z + k2;
+                int hit = -1;
+                if (r2 >= 0 && r2 < rH && c2 >= 0 && c2 < rW && z2 >= 0) {
+                    const int p2 = r2 * rW + c2;
+                    if (r_slot_z[0][p2] == z2) hit = p2;
+                }
+                r_conv[0][(size_t)t * 27 + k] = hit >= 0 ? hit : rN0;
+            }
+        }
+    }
+    // pooled levels: 27 neighbour lookups against the direct-address table.
+    for (int l = 1; l < 5; l++) {
+        const size_t capc = (size_t)rb_caps[l] * 27;
+        r_conv[l].resize(capc);
+        std::fill(r_conv[l].begin() + (size_t)r_n_alive[l] * 27,
+                  r_conv[l].end(), rb_caps[l]);
+#pragma omp parallel for schedule(static)
+        for (int t = 0; t < r_n_alive[l]; t++) {
+            for (int k = 0; k < 27; k++) {
+                const int k0 = k / 9 - 1, k1 = (k / 3) % 3 - 1,
+                          k2 = k % 3 - 1;
+                const int hit = ref_find_slot(l, r_slot_r[l][t] + k0,
+                                              r_slot_c[l][t] + k1,
+                                              r_slot_z[l][t] + k2);
+                r_conv[l][(size_t)t * 27 + k] =
+                    hit >= 0 ? hit : rb_caps[l];
+            }
+        }
+    }
+    // nearest upsample: each target slot copies its parent at level lt+1.
+    for (int i = 0; i < 4; i++) {
+        const int lt = 3 - i, ls = lt + 1;
+        const size_t capc = (size_t)rb_caps[lt];
+        r_up[i].resize(capc);
+        std::fill(r_up[i].begin() + r_n_alive[lt], r_up[i].end(),
+                  rb_caps[ls]);
+#pragma omp parallel for schedule(static)
+        for (int t = 0; t < r_n_alive[lt]; t++) {
+            const int hit = ref_find_slot(ls, r_slot_r[lt][t] >> 1,
+                                          r_slot_c[lt][t] >> 1,
+                                          r_slot_z[lt][t] >> 1);
+            r_up[i][t] = hit >= 0 ? hit : rb_caps[ls];
+        }
+    }
+    // bottleneck encoder condition gather: (row4, col4) addresses the
+    // dense (Hp, Wp) encoder feature grid.
+    r_cond.resize((size_t)rb_caps[4]);
+    std::fill(r_cond.begin() + r_n_alive[4], r_cond.end(), 0);
+    for (int t = 0; t < r_n_alive[4]; t++)
+        r_cond[t] = r_slot_c[4][t] + Wp * r_slot_r[4][t];
+    // feature matrix {3, rN0} ne0-fast: [x/z, y/z, logz] per pixel.
+    r_feat.resize((size_t)3 * rN0);
+    for (int n = 0; n < rN0; n++) {
+        r_feat[(size_t)3 * n + 0] = r_ux[n];
+        r_feat[(size_t)3 * n + 1] = r_uy[n];
+        r_feat[(size_t)3 * n + 2] = logz[n];
+    }
+#ifdef MAP_CUDA_HOSTPIN
+    // page-lock the big per-step upload sources in place (pointer-stable once
+    // the vectors reach capacity; re-registration follows reallocation)
+    for (int l = 0; l < 5; l++)
+        if (!r_conv[l].empty())
+            r_pin_conv[l].pin(r_conv[l].data(),
+                              r_conv[l].size() * sizeof(int));
+    r_pin_feat.pin(r_feat.data(), r_feat.size() * sizeof(float));
+    for (int l = 0; l < 4; l++) {
+        for (int k = 0; k < 8; k++)
+            r_pin_pidx[l][k].pin(r_pool_idx[l][k].data(),
+                                 r_pool_idx[l][k].size() * sizeof(int));
+        r_pin_pinv[l].pin(r_pool_inv[l].data(),
+                          r_pool_inv[l].size() * sizeof(float));
+        r_pin_up[l].pin(r_up[l].data(), r_up[l].size() * sizeof(int));
+    }
+    r_pin_cond.pin(r_cond.data(), r_cond.size() * sizeof(int));
+#endif
+    return true;
+}
+
+// Copy the host index buffers into graph B's input tensors. The buffers are
+// pre-padded to capacity by fill_ref_indices, so each input is ONE set.
+void VGGTRuntime::MoGe2Impl::upload_ref_indices() {
+#ifdef MAP_USE_CUDA
+    static const bool sync_upload = getenv("MAPGGML_SYNC_UPLOAD") != nullptr;
+    if (be.name.rfind("CUDA", 0) == 0 && !sync_upload) {
+        auto aset = [](ggml_tensor* t, const void* data, size_t bytes) {
+            cudaMemcpyAsync(t->data, data, bytes, cudaMemcpyHostToDevice,
+                            cudaStreamPerThread);
+        };
+        for (int l = 0; l < 4; l++) {
+            const size_t capc = (size_t)rb_caps[l + 1];
+            for (int k = 0; k < 8; k++)
+                aset(rb_pool_idx[l][k], r_pool_idx[l][k].data(),
+                     capc * sizeof(int));
+            aset(rb_pool_inv[l], r_pool_inv[l].data(), capc * sizeof(float));
+        }
+        for (int l = 0; l < 5; l++) {
+            if (l == 0 && ref_conv0_dev()) continue;
+            const size_t capc = l == 0 ? (size_t)rN0 : (size_t)rb_caps[l];
+            aset(rb_idx[l], r_conv[l].data(), capc * 27 * sizeof(int));
+        }
+        for (int i = 0; i < 4; i++) {
+            const int lt = 3 - i;
+            aset(rb_up_idx[i], r_up[i].data(),
+                 (size_t)rb_caps[lt] * sizeof(int));
+        }
+        aset(rb_cond_idx, r_cond.data(), (size_t)rb_caps[4] * sizeof(int));
+        aset(rb_feat, r_feat.data(), (size_t)3 * rN0 * sizeof(float));
+        cudaStreamSynchronize(cudaStreamPerThread);
+        if (ref_conv0_dev()) {
+            ggml_backend_tensor_set(rdi_zbin, r_slot_z[0].data(), 0,
+                                    (size_t)rN0 * sizeof(int));
+            ggml_cuda_refiner_conv0((const int*)rdi_zbin->data,
+                                    (int*)rb_idx[0]->data, rH, rW,
+                                    ggml_cuda_refiner_stream(be.handle));
+        }
+        return;
+    }
+#endif
+    for (int l = 0; l < 4; l++) {
+        const size_t capc = (size_t)rb_caps[l + 1];
+        for (int k = 0; k < 8; k++)
+            ggml_backend_tensor_set(rb_pool_idx[l][k],
+                                    r_pool_idx[l][k].data(), 0,
+                                    capc * sizeof(int));
+        ggml_backend_tensor_set(rb_pool_inv[l], r_pool_inv[l].data(), 0,
+                                capc * sizeof(float));
+    }
+    for (int l = 0; l < 5; l++) {
+        if (l == 0 && ref_conv0_dev()) {
+#ifdef MAP_USE_VULKAN
+            if (be.name.rfind("Vulkan", 0) == 0) {
+                ggml_backend_tensor_set(rdi_zbin, r_slot_z[0].data(), 0,
+                                        (size_t)rN0 * sizeof(int));
+                ggml_vk_refiner_conv0(be.handle, rdi_zbin, rb_idx[0], rH, rW);
+                continue;
+            }
+#endif
+#ifdef MAP_USE_CUDA
+            if (be.name.rfind("CUDA", 0) == 0) {
+                ggml_backend_tensor_set(rdi_zbin, r_slot_z[0].data(), 0,
+                                        (size_t)rN0 * sizeof(int));
+                ggml_cuda_refiner_conv0((const int*)rdi_zbin->data,
+                                        (int*)rb_idx[0]->data, rH, rW,
+                                        ggml_cuda_refiner_stream(be.handle));
+                continue;
+            }
+#endif
+        }
+        const size_t capc = l == 0 ? (size_t)rN0 : (size_t)rb_caps[l];
+        ggml_backend_tensor_set(rb_idx[l], r_conv[l].data(), 0,
+                                capc * 27 * sizeof(int));
+    }
+    for (int i = 0; i < 4; i++) {
+        const int lt = 3 - i;
+        ggml_backend_tensor_set(rb_up_idx[i], r_up[i].data(), 0,
+                                (size_t)rb_caps[lt] * sizeof(int));
+    }
+    ggml_backend_tensor_set(rb_cond_idx, r_cond.data(), 0,
+                            (size_t)rb_caps[4] * sizeof(int));
+    ggml_backend_tensor_set(rb_feat, r_feat.data(), 0,
+                            (size_t)3 * rN0 * sizeof(float));
+}
+
+#ifdef MAP_USE_CUDA
+// Device-side index build (patch 0009 kernels): bins -> deterministic
+// first-touch pool -> fill all graph-B index/feature inputs. The per-level
+// pool_cnt_lvl arrays give fill the true 1/count mean divisors (the legacy
+// shared pool_cnt remains untouched for pi4).
+bool VGGTRuntime::MoGe2Impl::gpu_ref_slots(const std::vector<float>& logz,
+                                           const std::vector<float>& ux,
+                                           const std::vector<float>& uy) {
+    // Host-side bin extremes: same nearbyintf(logz*256) float arithmetic as
+    // k_bins_raw, so zdom is exact before the device tables are sized (no
+    // artificial 1024-bin cap -- official resolution_level=9 runs at
+    // 960x960 head resolution where spans > 1024 occur).
+    int bmin = INT_MAX, bmax = INT_MIN;
+    for (int n = 0; n < rN0; n++) {
+        const int b = (int)std::nearbyintf(logz[n] * 256.0f);
+        if (b < bmin) bmin = b;
+        if (b > bmax) bmax = b;
+    }
+    const int span = bmax - bmin;
+    if (span < 0 || span > (1 << 22)) {
+        log_error("%s: refiner z span %d is out of range", arch_name(), span);
+        return false;
+    }
+    r_host_bmin = bmin;
+    r_host_bmax = bmax;
+    r_zdom[0] = span + 1;
+    int zcap[5] = {r_zdom[0], 0, 0, 0, 0};
+    for (int l = 1; l < 5; l++) {
+        r_zdom[l] = (span >> l) + 1;
+        zcap[l] = r_zdom[l];
+    }
+    rgidx.ensure(rN0, rHl, rWl, zcap);
+    void* stream = ggml_cuda_refiner_stream(be.handle);
+    cudaStream_t s = (cudaStream_t)stream;
+    // rx/ry are constant across the refinement steps of one inference.
+    if (!rgidx.xy_valid) {
+        cudaMemcpyAsync(rgidx.rx, ux.data(),
+                        (size_t)rN0 * sizeof(float),
+                        cudaMemcpyHostToDevice, s);
+        cudaMemcpyAsync(rgidx.ry, uy.data(),
+                        (size_t)rN0 * sizeof(float),
+                        cudaMemcpyHostToDevice, s);
+        rgidx.xy_valid = true;
+    }
+    cudaMemcpyAsync(rgidx.ld, logz.data(), (size_t)rN0 * sizeof(float),
+                    cudaMemcpyHostToDevice, s);
+    ggml_cuda_refiner_idx p{};
+    p.H = rH;
+    p.W = rW;
+    p.N0 = rN0;
+    p.Wp = Wp;
+    p.ld = rgidx.ld;
+    p.rx = rgidx.rx;
+    p.ry = rgidx.ry;
+    p.bins = rgidx.bins;
+    p.pool_cnt = rgidx.pool_cnt;
+    p.n_alive = rgidx.n_alive;
+    p.bminmax = rgidx.bminmax;
+    p.ft_count = rgidx.ft_count;
+    for (int l = 0; l < 5; l++) {
+        p.Hl[l] = rHl[l];
+        p.Wl[l] = rWl[l];
+        p.zdom[l] = r_zdom[l];
+        p.slot_r[l] = rgidx.slot_r[l];
+        p.slot_c[l] = rgidx.slot_c[l];
+        p.slot_z[l] = rgidx.slot_z[l];
+    }
+    for (int l = 0; l < 4; l++) {
+        p.da_slot[l] = rgidx.da_slot[l];
+        p.ft[l] = rgidx.ft[l];
+        p.ft_keys[l] = rgidx.ft_keys[l];
+        p.ft_vals[l] = rgidx.ft_vals[l];
+        p.pool_cnt_lvl[l] = rgidx.pool_cnt_lvl[l];
+    }
+    // raw bins + {bmin,bmax} reduction, then sub reads the device bmin from
+    // the same stream (no host round trip between the two passes)
+    int mm[2] = {INT_MAX, INT_MIN};
+    cudaMemcpyAsync(rgidx.bminmax, mm, 2 * sizeof(int),
+                    cudaMemcpyHostToDevice, s);
+    ggml_cuda_refiner_bins_raw(&p, stream);
+    ggml_cuda_refiner_bins_sub(&p, stream);
+    for (int l = 0; l < 4; l++) {
+        const size_t cells =
+            (size_t)rHl[l + 1] * rWl[l + 1] * r_zdom[l + 1];
+        cudaMemsetAsync(rgidx.da_slot[l], 0xFF, cells * sizeof(int), s);
+    }
+    cudaMemsetAsync(rgidx.pool_cnt, 0, (size_t)rN0 * sizeof(int), s);
+    cudaMemsetAsync(rgidx.ft_count, 0, 4 * sizeof(int), s);
+    r_n_alive[0] = rN0;
+    for (int l = 0; l < 4; l++) {
+        p.cub_temp = rgidx.cub_temp;
+        p.cub_temp_bytes = rgidx.cub_temp_bytes;
+        ggml_cuda_refiner_pool_level(&p, l, r_n_alive[l], stream);
+        cudaStreamSynchronize(s);
+        rgidx.cub_temp = p.cub_temp;
+        rgidx.cub_temp_bytes = p.cub_temp_bytes;
+        cudaMemcpy(&r_n_alive[l + 1], rgidx.ft_count + l, sizeof(int),
+                   cudaMemcpyDeviceToHost);
+    }
+    cudaMemcpyAsync(rgidx.n_alive, r_n_alive, 5 * sizeof(int),
+                    cudaMemcpyHostToDevice, s);
+    return true;
+}
+
+void VGGTRuntime::MoGe2Impl::gpu_ref_fill() {
+    void* stream = ggml_cuda_refiner_stream(be.handle);
+    ggml_cuda_refiner_idx p{};
+    p.H = rH;
+    p.W = rW;
+    p.N0 = rN0;
+    p.Wp = Wp;
+    p.ld = rgidx.ld;
+    p.rx = rgidx.rx;
+    p.ry = rgidx.ry;
+    p.bins = rgidx.bins;
+    p.pool_cnt = rgidx.pool_cnt;
+    p.n_alive = rgidx.n_alive;
+    p.bminmax = rgidx.bminmax;
+    p.caps[0] = rN0;
+    for (int l = 0; l < 5; l++) {
+        p.Hl[l] = rHl[l];
+        p.Wl[l] = rWl[l];
+        p.zdom[l] = r_zdom[l];
+        p.slot_r[l] = rgidx.slot_r[l];
+        p.slot_c[l] = rgidx.slot_c[l];
+        p.slot_z[l] = rgidx.slot_z[l];
+        p.out_conv[l] = (int*)rb_idx[l]->data;
+        if (l > 0) p.caps[l] = rb_caps[l];
+    }
+    for (int l = 0; l < 4; l++) {
+        p.da_slot[l] = rgidx.da_slot[l];
+        p.pool_cnt_lvl[l] = rgidx.pool_cnt_lvl[l];
+        for (int k = 0; k < 8; k++)
+            p.out_pool[l][k] = (int*)rb_pool_idx[l][k]->data;
+        p.out_pinv[l] = (float*)rb_pool_inv[l]->data;
+        p.out_up[l] = (int*)rb_up_idx[l]->data;
+    }
+    p.out_cond = (int*)rb_cond_idx->data;
+    p.out_feat = (float*)rb_feat->data;
+    ggml_cuda_refiner_fill(&p, stream);
+    cudaStreamSynchronize((cudaStream_t)stream);
+}
+#endif  // MAP_USE_CUDA
+
+// Submanifold conv3x3x3 as one im2col GEMM: 27 neighbour gathers via one
+// get_rows over the slot-major index vector [t*27+k], reshape {27*C, cap},
+// one mul_mat against the flattened converter weight {27*C, C}. Missing
+// neighbours use the sentinel zero row at index cap. Mirrors Pi4Impl::
+// submconv (custom GPU kernels on CUDA/Vulkan, generic path elsewhere);
+// the weight prefix and level channel table are MoGe metadata-driven.
+ggml_tensor* VGGTRuntime::MoGe2Impl::ref_submconv(ggml_context* ctx,
+                                                  ggml_tensor* x, int level,
+                                                  const std::string& p) {
+    const int64_t Cc = x->ne[0];
+    const int64_t cap = x->ne[1];
+    ggml_tensor* wgt = w((p + ".weight").c_str());
+    ggml_tensor* bias = w((p + ".bias").c_str());
+    // F16 activation/weight path on CUDA/Vulkan: the custom kernels and the
+    // im2col-f16 GEMM need both operands F16. A non-F32/F16 weight (e.g.
+    // raw Q8_0 on Vulkan, where CPY Q8_0->F16 is unsupported) keeps the
+    // generic F32-activation mul_mat path instead.
+    const bool w_castable =
+        wgt->type == GGML_TYPE_F32 || wgt->type == GGML_TYPE_F16;
+    const bool f16path =
+        (be.name.rfind("CUDA", 0) == 0 || be.name.rfind("Vulkan", 0) == 0) &&
+        w_castable;
+    auto cast16 = [&](ggml_tensor* t) -> ggml_tensor* {
+        return t->type == GGML_TYPE_F16 ? t : ggml_cast(ctx, t, GGML_TYPE_F16);
+    };
+    ggml_tensor* bias_r = ggml_reshape_3d(ctx, bias, Cc, 1, 1);
+#ifdef MAP_USE_VULKAN
+    static const bool no_vk_tc = getenv("MAPGGML_NO_VK_SUBM_TC") != nullptr;
+    if (f16path && Cc <= 64 && !no_vk_tc &&
+        be.name.rfind("Vulkan", 0) == 0) {
+        ggml_tensor* x16 = cast16(x);
+        ggml_tensor* w16 = cast16(wgt);
+        ggml_tensor* args[3] = { x16, rb_idx[level], w16 };
+        ggml_tensor* mk = ggml_custom_4d(ctx, GGML_TYPE_F32, Cc, cap, 1, 1,
+                                         args, 3, ggml_vk_submconv_tc_fun,
+                                         1, nullptr);
+        if (ggml_backend_supports_op(be.handle, mk))
+            return ggml_add(ctx, mk, bias_r);
+    }
+#endif
+#ifdef MAP_USE_CUDA
+    static const bool no_tc = getenv("MAPGGML_NO_SUBMCONV_TC") != nullptr;
+    if (f16path && Cc <= 128 && !no_tc &&
+        be.name.rfind("CUDA", 0) == 0) {
+        ggml_tensor* aug =
+            ggml_concat(ctx, cast16(x), cast16(rb_zero[level]), 1);
+        ggml_tensor* w16 = cast16(wgt);
+        ggml_tensor* args[3] = { aug, rb_idx[level], w16 };
+        static const bool no_tcbias =
+            getenv("MAPGGML_NO_TCBIAS") != nullptr;
+        if (!no_tcbias &&
+            ggml_cuda_submconv_tc_bias_foldable(cap, x->ne[0], Cc)) {
+            ggml_tensor* args4[4] = { aug, rb_idx[level], w16, bias };
+            return ggml_custom_4d(ctx, GGML_TYPE_F32, Cc, cap, 1, 1,
+                                  args4, 4, ggml_cuda_submconv_tc_fun,
+                                  1, nullptr);
+        }
+        ggml_tensor* mk =
+            ggml_custom_4d(ctx, GGML_TYPE_F32, Cc, cap, 1, 1, args, 3,
+                           ggml_cuda_submconv_tc_fun, 1, nullptr);
+        return ggml_add(ctx, mk, bias_r);
+    }
+    if (f16path && Cc <= 64 && be.name.rfind("CUDA", 0) == 0 &&
+        wgt->type == GGML_TYPE_F32) {
+        ggml_tensor* x16 = cast16(x);
+        ggml_tensor* args[3] = { x16, rb_idx[level], wgt };
+        ggml_tensor* mk =
+            ggml_custom_4d(ctx, GGML_TYPE_F32, Cc, cap, 1, 1, args, 3,
+                           ggml_cuda_submconv_fun, 1, nullptr);
+        return ggml_add(ctx, mk, bias_r);
+    }
+#endif
+    ggml_tensor* aug;
+    if (!f16path) {
+        aug = ggml_concat(ctx, x, rb_zero[level], 1);
+    } else {
+        aug = ggml_concat(ctx, cast16(x), cast16(rb_zero[level]), 1);
+        wgt = cast16(wgt);
+    }
+    ggml_tensor* g = f16path
+        ? ggml_get_rows_typed(ctx, aug, rb_idx[level], GGML_TYPE_F16)
+        : ggml_get_rows(ctx, aug, rb_idx[level]);
+    ggml_tensor* im2col = ggml_reshape_2d(ctx, g, Cc * 27, cap);
+    ggml_tensor* mk = ggml_mul_mat(ctx, wgt, im2col);
+    if (f16path && vk_f16_acc32() && be.name.rfind("Vulkan", 0) == 0 &&
+        wgt->type == GGML_TYPE_F16 &&
+        getenv("MAPGGML_NO_VK_F16_ACC32") == nullptr) {
+        ggml_prec_set_acc(mk, GGML_PREC_F32);
+    }
+    return ggml_add(ctx, mk, bias_r);
+}
+
+// SparseResBlock3d: silu(LayerNorm(x)) -> conv1 -> silu -> conv2 -> + x
+// (eps from the GGUF metadata; norm1 affine; skip is nn.Identity).
+ggml_tensor* VGGTRuntime::MoGe2Impl::ref_res_block(ggml_context* ctx,
+                                                   ggml_tensor* x,
+                                                   int level,
+                                                   const std::string& p) {
+    ggml_tensor* r = ln(ctx, x, w((p + ".norm1.weight").c_str()),
+                        w((p + ".norm1.bias").c_str()), rNormEps);
+    r = ggml_silu(ctx, r);
+    r = ref_submconv(ctx, r, level, p + ".conv1");
+    r = ggml_silu(ctx, r);
+    r = ref_submconv(ctx, r, level, p + ".conv2");
+    return ggml_add(ctx, x, r);
+}
+
+// Graph B: the Sparse3DUNet over the sparse voxel grid. Fixed capacities
+// per level (rb_caps) with sentinel zero rows; rebuilt only when an active
+// set exceeds its capacity.
+bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
+    // Verify every expected tensor exists before creating graph nodes (a
+    // missing weight must fail cleanly instead of binding nullptr).
+    {
+        std::vector<std::string> need = {
+            "ref.input_proj.weight", "ref.input_proj.bias",
+            "ref.encoder_fuse.weight", "ref.encoder_fuse.bias",
+            "ref.fuse_proj.0.weight", "ref.fuse_proj.0.bias",
+            "ref.fuse_proj.2.weight", "ref.fuse_proj.2.bias",
+            "ref.out_proj.weight", "ref.out_proj.bias"};
+        auto add_block = [&](const std::string& base) {
+            for (const char* sfx : {".norm1.weight", ".norm1.bias",
+                                    ".conv1.weight", ".conv1.bias",
+                                    ".conv2.weight", ".conv2.bias"})
+                need.push_back(base + sfx);
+        };
+        auto add_linear = [&](const std::string& base) {
+            need.push_back(base + ".weight");
+            need.push_back(base + ".bias");
+        };
+        for (int l = 0; l < 5; l++) {
+            for (int b = 0; b < rEncBlocks[l]; b++)
+                add_block("ref.down_stages." + std::to_string(l) + "." +
+                          std::to_string(b));
+            if (l < 4)
+                add_linear("ref.downsample_blocks." +
+                           std::to_string(l) + ".linear");
+        }
+        for (int b = 0; b < rBottleneckBlocks; b++)
+            add_block("ref.bottleneck_stage." + std::to_string(b));
+        for (int i = 0; i < 4; i++) {
+            add_linear("ref.upsample_blocks." + std::to_string(i) +
+                       ".linear");
+            for (int b = 0; b < rDecBlocks[i]; b++)
+                add_block("ref.up_stages." + std::to_string(i) + "." +
+                          std::to_string(b));
+        }
+        for (const auto& n : need) {
+            if (wt.find(n) == wt.end()) {
+                log_error("%s refiner: missing weight tensor '%s'",
+                          arch_name(), n.c_str());
+                return false;
+            }
+        }
+    }
+    auto al = [&](int l) -> int64_t {
+        return l == 0 ? (int64_t)rN0 : (int64_t)rb_caps[l];
+    };
+    rbctx = ggml_init({ggml_tensor_overhead() * 128, nullptr, true});
+    if (!rbctx) return false;
+    rb_feat = ggml_new_tensor_2d(rbctx, GGML_TYPE_F32, 3, rN0);
+    ggml_set_input(rb_feat);
+    for (int l = 0; l < 5; l++) {
+        rb_idx[l] = ggml_new_tensor_1d(rbctx, GGML_TYPE_I32, al(l) * 27);
+        ggml_set_input(rb_idx[l]);
+    }
+    for (int l = 0; l < 4; l++) {
+        for (int k = 0; k < 8; k++) {
+            rb_pool_idx[l][k] =
+                ggml_new_tensor_1d(rbctx, GGML_TYPE_I32, al(l + 1));
+            ggml_set_input(rb_pool_idx[l][k]);
+        }
+        rb_pool_inv[l] =
+            ggml_new_tensor_2d(rbctx, GGML_TYPE_F32, 1, al(l + 1));
+        ggml_set_input(rb_pool_inv[l]);
+        rb_up_idx[l] = ggml_new_tensor_1d(rbctx, GGML_TYPE_I32, al(3 - l));
+        ggml_set_input(rb_up_idx[l]);
+    }
+    rb_cond_idx = ggml_new_tensor_1d(rbctx, GGML_TYPE_I32, al(4));
+    ggml_set_input(rb_cond_idx);
+    // Sentinel zero rows live in the persistent input context (pitfall #16:
+    // graph-context zero rows would be freed/reused by the gallocr).
+    for (int l = 0; l < 5; l++) {
+        rb_zero[l] = ggml_new_tensor_3d(rbctx, GGML_TYPE_F32, rCh[l], 1, 1);
+        ggml_set_input(rb_zero[l]);
+    }
+    const size_t kNodesB = 16384;
+    ggml_init_params gp{ggml_tensor_overhead() * kNodesB +
+                            ggml_graph_overhead_custom(kNodesB, false),
+                        nullptr, true};
+    ggml_context* gc = ggml_init(gp);
+    if (!gc) return false;
+    rgraph_b = ggml_new_graph_custom(gc, kNodesB, false);
+    auto pad = [&](ggml_tensor* x, int l) -> ggml_tensor* {
+        return ggml_concat(gc, x, rb_zero[l], 1);
+    };
+    auto w_or_null = [&](const std::string& n) -> ggml_tensor* {
+        return w(n.c_str());
+    };
+
+    // level 0 features: input_proj on ALL slots (every pixel is active)
+    ggml_tensor* h[5];
+    h[0] = lin(gc, rb_feat, w_or_null("ref.input_proj.weight"),
+               w_or_null("ref.input_proj.bias"));
+    // down path: residual blocks + pool(2,2,2,mean) + linear
+    ggml_tensor* skip[4];
+    for (int l = 0; l < 4; l++) {
+        for (int b = 0; b < rEncBlocks[l]; b++)
+            h[l] = ref_res_block(gc, h[l], l,
+                                 "ref.down_stages." + std::to_string(l) +
+                                     "." + std::to_string(b));
+        skip[l] = h[l];
+        ggml_tensor* aug = pad(h[l], l);
+        ggml_tensor* psum = nullptr;
+#ifdef MAP_USE_CUDA
+        static const bool no_poolfuse =
+            getenv("MAPGGML_NO_POOLFUSE") != nullptr;
+        if (be.name.rfind("CUDA", 0) == 0 && !no_poolfuse) {
+            ggml_tensor* args[9] = {
+                aug, rb_pool_idx[l][0], rb_pool_idx[l][1],
+                rb_pool_idx[l][2], rb_pool_idx[l][3],
+                rb_pool_idx[l][4], rb_pool_idx[l][5],
+                rb_pool_idx[l][6], rb_pool_idx[l][7]};
+            psum = ggml_custom_4d(gc, GGML_TYPE_F32, aug->ne[0],
+                                  rb_pool_idx[l][0]->ne[0], 1, 1, args, 9,
+                                  ggml_cuda_refiner_pool_fun, 1, nullptr);
+        } else
+#endif
+        {
+            for (int k = 0; k < 8; k++) {
+                ggml_tensor* g =
+                    ggml_get_rows(gc, aug, rb_pool_idx[l][k]);
+                psum = (k == 0) ? g : ggml_add(gc, psum, g);
+            }
+        }
+        ggml_tensor* pmean = ggml_mul(gc, psum, rb_pool_inv[l]);
+        const std::string lp = "ref.downsample_blocks." +
+                               std::to_string(l) + ".linear";
+        h[l + 1] = lin(gc, pmean, w_or_null(lp + ".weight"),
+                       w_or_null(lp + ".bias"));
+    }
+    for (int b = 0; b < rEncBlocks[4]; b++)
+        h[4] = ref_res_block(gc, h[4], 4,
+                             "ref.down_stages.4." + std::to_string(b));
+    // bottleneck: encoder feature gather + fuse + bottleneck blocks
+    ggml_tensor* cond_src = nullptr;
+    if (out_ref_feat && out_ref_feat->data) {
+        cond_src = ggml_new_tensor_2d(gc, GGML_TYPE_F32, rEncCh, Hp * Wp);
+        cond_src->data = out_ref_feat->data;
+        cond_src->buffer = out_ref_feat->buffer;
+    } else {
+        log_error("%s refiner: encoder feature output is not allocated",
+                  arch_name());
+        return false;
+    }
+    ggml_tensor* cond_g = ggml_get_rows(gc, cond_src, rb_cond_idx);
+    ggml_tensor* enc = lin(gc, cond_g,
+                           w_or_null("ref.encoder_fuse.weight"),
+                           w_or_null("ref.encoder_fuse.bias"));
+    ggml_tensor* fused = ggml_concat(gc, h[4], enc, 0);
+    fused = lin(gc, fused, w_or_null("ref.fuse_proj.0.weight"),
+                w_or_null("ref.fuse_proj.0.bias"));
+    fused = ggml_silu(gc, fused);
+    fused = lin(gc, fused, w_or_null("ref.fuse_proj.2.weight"),
+                w_or_null("ref.fuse_proj.2.bias"));
+    for (int b = 0; b < rBottleneckBlocks; b++)
+        fused = ref_res_block(gc, fused, 4,
+                              "ref.bottleneck_stage." + std::to_string(b));
+    h[4] = fused;
+    // up path: linear -> nearest upsample to skip coords -> + skip -> blocks
+    for (int i = 0; i < 4; i++) {
+        const int lt = 3 - i, ls = lt + 1;
+        const std::string lp = "ref.upsample_blocks." +
+                               std::to_string(i) + ".linear";
+        ggml_tensor* hu = lin(gc, h[ls], w_or_null(lp + ".weight"),
+                              w_or_null(lp + ".bias"));
+        ggml_tensor* aug = pad(hu, lt);
+        ggml_tensor* hg = ggml_get_rows(gc, aug, rb_up_idx[i]);
+        ggml_tensor* hh = ggml_add(gc, skip[lt], hg);
+        for (int b = 0; b < rDecBlocks[i]; b++)
+            hh = ref_res_block(gc, hh, lt,
+                               "ref.up_stages." + std::to_string(i) +
+                                   "." + std::to_string(b));
+        h[lt] = hh;
+    }
+    rb_residual = lin(gc, h[0], w_or_null("ref.out_proj.weight"),
+                      w_or_null("ref.out_proj.bias"));  // {1, rN0}
+    ggml_set_output(rb_residual);
+    ggml_build_forward_expand(rgraph_b, rb_residual);
+    rbctxg = gc;
+    rbgalloc = ggml_gallocr_new(
+        ggml_backend_get_default_buffer_type(be.handle));
+    rbbuf = ggml_backend_alloc_ctx_tensors(rbctx, be.handle);
+    if (!rbbuf) {
+        log_error("%s refiner: graph B input alloc failed", arch_name());
+        return false;
+    }
+    if (!ggml_gallocr_alloc_graph(rbgalloc, rgraph_b)) {
+        log_error("%s refiner: graph B allocation failed", arch_name());
+        return false;
+    }
+    for (int l = 0; l < 5; l++) {
+        std::vector<float> z(rCh[l], 0.0f);
+        ggml_backend_tensor_set(rb_zero[l], z.data(), 0,
+                                (size_t)rCh[l] * sizeof(float));
+    }
+    log_info("%s: refiner graph B built (%d nodes, caps %d/%d/%d/%d/%d)",
+             arch_name(), ggml_graph_n_nodes(rgraph_b), (int)rb_caps[0],
+             rb_caps[1], rb_caps[2], rb_caps[3], rb_caps[4]);
+    return true;
+}
+
+// Inference: read the raw points head (head resolution), run rSteps of
+// voxelize -> Sparse3DUNet -> logz += residual (dumping each step into
+// out.refiner_*), then resize the refined coordinate map to (Wo, Ho) and
+// return the torch-layout pts (S, Ho, Wo, 3) for the host remap pipeline.
+bool VGGTRuntime::MoGe2Impl::run_refiner(VGGTOutputs& out,
+                                         std::vector<float>& pts) {
+    if (S != 1 || !out_points_head || !out_ref_feat) {
+        log_error("%s: refiner runtime is not initialized", arch_name());
+        return false;
+    }
+    const auto now = []() { return std::chrono::steady_clock::now(); };
+    const auto msb = [](std::chrono::steady_clock::time_point a,
+                        std::chrono::steady_clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+    const auto tr0 = now();
+    std::vector<float> head;
+    fetch_perm(out_points_head, 3, S, rH, rW, head);
+    r_ux.resize(rN0);
+    r_uy.resize(rN0);
+    r_logz.resize(rN0);
+    for (int n = 0; n < rN0; n++) {
+        r_ux[n] = head[(size_t)3 * n + 0];
+        r_uy[n] = head[(size_t)3 * n + 1];
+        r_logz[n] = head[(size_t)3 * n + 2];
+    }
+    out.refiner_steps = rSteps;
+    out.refiner_h = rH;
+    out.refiner_w = rW;
+    const size_t per = (size_t)S * rN0;
+    out.refiner_logz_in.clear();
+    out.refiner_out_logz.clear();
+    out.refiner_logz_refined.clear();
+    out.refiner_logz_in.reserve(per * rSteps);
+    out.refiner_out_logz.reserve(per * rSteps);
+    out.refiner_logz_refined.reserve(per * rSteps);
+    double ms_slots = 0.0, ms_fill = 0.0, ms_up = 0.0, ms_b = 0.0,
+           ms_get = 0.0, ms_build = 0.0;
+    std::vector<float> res(rN0);
+#ifdef MAP_USE_CUDA
+    rgidx.xy_valid = false;  // new inference -> rx/ry must be uploaded
+#endif
+    for (int step = 0; step < rSteps; step++) {
+        out.refiner_logz_in.insert(out.refiner_logz_in.end(), r_logz.begin(),
+                                   r_logz.end());
+        const auto t0 = now();
+#ifdef MAP_USE_CUDA
+        const bool gpu_idx = gpu_idx_enabled();
+        if (gpu_idx) {
+            if (!gpu_ref_slots(r_logz, r_ux, r_uy)) return false;
+        } else
+#endif
+        {
+            if (!build_ref_slots(r_logz)) return false;
+        }
+        ms_slots += msb(t0, now());
+        bool need = !rgraph_b;
+        for (int l = 1; l < 5 && !need; l++)
+            need = r_n_alive[l] > rb_caps[l];
+        if (need) {
+            const auto tb = now();
+            for (int l = 1; l < 5; l++) {
+                int cap = (int)(r_n_alive[l] * 1.1f) + 1;
+                cap = ((cap + 127) / 128) * 128;
+                rb_caps[l] = std::max(rb_caps[l], cap);
+            }
+            rb_caps[0] = rN0;
+            free_ref_graph_b();
+            if (!build_refiner_graph_b()) return false;
+            ms_build += msb(tb, now());
+        }
+        const auto tf = now();
+#ifdef MAP_USE_CUDA
+        if (gpu_idx) {
+            gpu_ref_fill();
+        } else
+#endif
+        {
+            if (!fill_ref_indices(r_logz)) return false;
+        }
+        ms_fill += msb(tf, now());
+#ifdef MAP_USE_CUDA
+        if (!gpu_idx)
+#endif
+        {
+            const auto tu = now();
+            upload_ref_indices();
+            ms_up += msb(tu, now());
+        }
+        const auto tbm = now();
+        ggml_backend_graph_compute(be.handle, rgraph_b);
+        ms_b += msb(tbm, now());
+        const auto tg = now();
+        ggml_backend_tensor_get(rb_residual, res.data(), 0,
+                                (size_t)rN0 * sizeof(float));
+        ms_get += msb(tg, now());
+        out.refiner_out_logz.insert(out.refiner_out_logz.end(), res.begin(),
+                                    res.end());
+        for (int n = 0; n < rN0; n++) r_logz[n] += res[n];
+        out.refiner_logz_refined.insert(out.refiner_logz_refined.end(),
+                                        r_logz.begin(), r_logz.end());
+    }
+    // bilinear resize of the final coordinate map (official F.interpolate
+    // channel-last, align_corners=False, antialias=False).
+    const auto tres = now();
+    std::vector<float> coords((size_t)3 * rN0);
+    for (int n = 0; n < rN0; n++) {
+        coords[(size_t)n] = r_ux[n];
+        coords[(size_t)rN0 + n] = r_uy[n];
+        coords[(size_t)2 * rN0 + n] = r_logz[n];
+    }
+    ggml_backend_tensor_set(in_ref_coords, coords.data(), 0,
+                            coords.size() * sizeof(float));
+    ggml_backend_graph_compute(be.handle, rres_graph);
+    fetch_perm(rres_out, 3, S, Ho, Wo, pts);
+    const double ms_res = msb(tres, now());
+    out.timing_ms["refiner_total"] = msb(tr0, now());
+    out.timing_ms["refiner_slots"] = ms_slots;
+    out.timing_ms["refiner_fill"] = ms_fill;
+    out.timing_ms["refiner_upload"] = ms_up;
+    out.timing_ms["refiner_graph_b"] = ms_b;
+    out.timing_ms["refiner_get"] = ms_get;
+    out.timing_ms["refiner_build_b"] = ms_build;
+    out.timing_ms["refiner_resize"] = ms_res;
+    return true;
+}
+
 // -----------------------------------------------------------------
 // The MoGe-3 builder (Ruicheng/moge-3-vitl, general.architecture="moge3").
 // Upstream moge/model/v3.py is `class MoGeModel(MoGeModelV2)` and overrides
@@ -13420,16 +14757,17 @@ static RegisterBuilder g_reg_moge2(
 // and permutes after, but F.interpolate is per-channel so the order is
 // immaterial, and v3's extra `.float()` is a no-op in an fp32 reference.
 //
-// The Stage-A graph is the refine_steps=0 tier. convert_moge3_to_gguf.py now
-// emits a refiner-capable GGUF BY DEFAULT (86 `ref.*` tensors,
-// moge3.has_refiner=true, moge3.refine_steps=3), so this builder must refuse
-// that tier instead of silently running the un-refined graph and stamping the
-// refined metadata on the result. That refusal is load-bearing, not defensive:
-// Q7 of scripts/probe_moge3_refiner.py measured that a MISSING refiner moves
-// the point map by only med_rel 0.0071 (1 step) / 0.0125 (3 steps) against the
-// torch reference -- inside the moge3 f16 gate floor of 0.0105 at one step and
-// only 1.19x over it at three -- so nothing downstream would notice a no-op
-// refiner. `--no-refiner` reproduces the Stage-A GGUF.
+// The Stage-A graph is the refine_steps=0 tier. convert_moge3_to_gguf.py
+// ships the refiner BY DEFAULT (86 `ref.*` tensors, moge3.has_refiner=true,
+// moge3.refine_steps=3): MoGe3Impl supports both tiers -- refine_steps=0 runs
+// the Stage-A graph unchanged, refine_steps>0 runs the Sparse3DUNet refiner
+// (Stage B single step / Stage C loop) before the final coordinate resize.
+// The refiner-only gate rows exist because Q7 of
+// scripts/probe_moge3_refiner.py measured that a MISSING refiner moves the
+// point map by only med_rel 0.0071 (1 step) / 0.0125 (3 steps) against the
+// torch reference -- inside the moge3 f16 gate floor of 0.0105 at one step --
+// so end-to-end metrics alone would not notice a no-op refiner.
+// `--no-refiner` reproduces the Stage-A GGUF.
 struct VGGTRuntime::MoGe3Impl final : VGGTRuntime::MoGe2Impl {
     const char* arch_name() const override { return "moge3"; }
     // The upstream infer() gates mask_binary on depth > 0 before deriving the
@@ -13438,15 +14776,42 @@ struct VGGTRuntime::MoGe3Impl final : VGGTRuntime::MoGe2Impl {
 
     bool init(const GGUFModel& model, Backend backend, int n_views, int height,
               int width, const RuntimeOptions& runtime_opts) override {
-        if (model.meta.moge_refine_steps > 0) {
-            log_error("moge3: this GGUF asks for refine_steps=%d, but the "
-                      "Sparse3DUNet refiner is not implemented (Stage A only). "
-                      "Re-convert with --no-refiner, or run the "
-                      "refine_steps=0 tier. Refusing rather than emitting the "
-                      "un-refined point map under refined metadata: see the "
-                      "Q7 numbers in scripts/probe_moge3_refiner.py.",
-                      model.meta.moge_refine_steps);
+        const auto& mt = model.meta;
+        if (mt.moge_refine_steps < 0) {
+            log_error("moge3: negative refine_steps=%d", mt.moge_refine_steps);
             return false;
+        }
+        if (mt.moge_refine_steps > 0 && !mt.moge_has_refiner) {
+            log_error("moge3: refine_steps=%d but has_refiner is false",
+                      mt.moge_refine_steps);
+            return false;
+        }
+        if (mt.moge_has_refiner && mt.moge_refine_steps > 0) {
+            // The builder's 5-level arrays and 2x pooling assume the shipped
+            // Sparse3DUNet shape; every constant comes from the GGUF and an
+            // unsupported configuration fails loudly at init.
+            const auto& mc = mt.moge_refiner_model_channels;
+            const auto& df = mt.moge_refiner_downsample_factors;
+            const auto& eb = mt.moge_refiner_encoder_blocks_per_level;
+            const auto& db = mt.moge_refiner_decoder_blocks_per_level;
+            bool ok = mc.size() == 5 && df.size() == 4 && eb.size() == 5 &&
+                      db.size() == 4;
+            for (int f : df) ok = ok && (f == 2);
+            int prod = 1;
+            for (int f : df) prod *= f;
+            ok = ok && prod == mt.moge_refiner_encoder_downsample &&
+                 mt.moge_refiner_in_channels == 3 &&
+                 mt.moge_refiner_out_channels == 1 &&
+                 mt.moge_refiner_depth_resolution > 0 &&
+                 mt.moge_refiner_bottleneck_blocks >= 0;
+            for (int b : eb) ok = ok && (b >= 0);
+            for (int b : db) ok = ok && (b >= 0);
+            if (!ok) {
+                log_error("moge3: unsupported Sparse3DUNet configuration "
+                          "(need 5 levels, 2x downsample, 16x encoder "
+                          "stride, in=3 out=1)");
+                return false;
+            }
         }
         return MoGe2Impl::init(model, backend, n_views, height, width,
                                runtime_opts);

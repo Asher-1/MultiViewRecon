@@ -1,0 +1,51 @@
+MoGe-3 Stage B/C refiner — official MoGe harness two-sided parity
+Date: 2026-12-22
+
+Protocol: official eval_baseline.py (--mg moge3, ETH3D, --subset 10 =
+every 10th sample), resolution_level=9 (3600 base tokens -> 960x960
+points-head resolution where z spans exceed 1024 bins), refine_steps=3 on
+BOTH sides: torch runs real moge/model/v3.py with the flex_gemm Triton shim
+wrapper (scripts/moge_official_torch_refiner.py) and SPCONV TF32 pinned off;
+the C++ GGUF carries the 86 refiner tensors (700 tensors, has_refiner=true,
+refine_steps=3). torch fp32 reference vs build-cuda vggt-cli, shipped tiers
+f16 and q8_0.
+
+Commands:
+  python3 scripts/bench_moge_official.py --arch moge3 --side both \
+      --subset 10 --benchmarks ETH3D --tag refiner_eth3d_s10
+  cp torch_refiner_eth3d_s10.json torch_refiner_eth3d_s10_q8_0.json
+  python3 scripts/bench_moge_official.py --arch moge3 --side cpp \
+      --subset 10 --benchmarks ETH3D --gguf models/gguf/moge3-q8_0.gguf \
+      --tag refiner_eth3d_s10_q8_0
+  python3 scripts/bench_moge_official.py --arch moge3 --merge-only --tag refiner_eth3d_s10
+  python3 scripts/bench_moge_official.py --arch moge3 --merge-only --tag refiner_eth3d_s10_q8_0
+
+Results (32 metric rows per tier = 8 metric groups x ETH3D + mean):
+
+  f16: rows=32 median|d|=4.823e-05 p95=5.491e-03
+       worst |d|=0.00688 (ETH3D/fov_x/mae: torch 3.378681 cpp 3.385563)
+       depth_affine_invariant delta1     torch 0.993533 cpp 0.993101 d -0.000432
+       depth_metric           delta1     torch 0.883461 cpp 0.883242 d -0.000219
+       fov_x                  deviation  torch 2.788264 cpp 2.792617 d +0.004353
+       fov_x                  mae        torch 3.378681 cpp 3.385563 d +0.006881
+       points_metric          delta1     torch 0.975047 cpp 0.974957 d -0.000091
+
+  q8_0: rows=32 median|d|=1.364e-04 p95=5.429e-02
+       worst |d|=0.07103 (ETH3D/fov_x/deviation: torch 2.788264 cpp 2.717233)
+       depth_affine_invariant delta1     torch 0.993533 cpp 0.993464 d -0.000069
+       depth_metric           delta1     torch 0.883461 cpp 0.880908 d -0.002553
+       fov_x                  deviation  torch 2.788264 cpp 2.717233 d -0.071031
+       fov_x                  mae        torch 3.378681 cpp 3.338081 d -0.040600
+       points_metric          delta1     torch 0.975047 cpp 0.974549 d -0.000499
+
+Additional validation:
+- Refiner-only gate (3 steps, 592x592 on the 518 gate frame): 6/6 PASS
+  (f16/q8_0 x CPU/CUDA/Vulkan) vs the 3-step torch refiner reference;
+  see gate_moge3_refiner_calibration_2026-12-22.txt.
+- Native-aspect reconstruction comparisons (5 geometries incl. 1365x2048
+  ETH3D and 375x1242 KITTI, both z spans > 1024) re-run with refine_steps=3
+  on both sides; see benchmarks/charts/moge3/recon_comparison*.md.
+- f16 blobs from the same session: worst delta is fov_x mae 0.006881;
+  ETH3D depth_metric delta1 differs by 0.000219 (0.883461 vs 0.883242).
+- q8_0: worst delta is fov_x deviation 0.071031; depth_metric delta1
+  differs by 0.002553 (0.883461 vs 0.880908); points_metric delta1 0.000499.

@@ -1,0 +1,193 @@
+{
+  "cli": "build-vulkan/bin/vggt-cli",
+  "model": "moge3",
+  "H": 518,
+  "W": 518,
+  "S": 1,
+  "repeats": 20,
+  "warmup": 5,
+  "tracking": false,
+  "f16_act": false,
+  "entries": {
+    "f16": {
+      "backend": "Vulkan0",
+      "inference_ms": {
+        "p50": 179.93,
+        "p95": 183.76,
+        "mean": 178.57
+      },
+      "stage_ms": {
+        "stage1_backbone": 0.0,
+        "stage2_aggregator": 0.0,
+        "stage3_heads": 0.0
+      },
+      "iterations_ms": [
+        183.76,
+        182.3,
+        179.93,
+        183.29,
+        176.18,
+        183.26,
+        171.49,
+        180.45,
+        171.7,
+        184.92,
+        167.13,
+        178.89,
+        182.73,
+        177.59,
+        180.23,
+        176.81,
+        181.88,
+        174.9,
+        181.18,
+        172.72
+      ],
+      "samples": [
+        {
+          "backend": "Vulkan0",
+          "S": 1,
+          "H": 518,
+          "W": 518,
+          "image_size": 512,
+          "resize_mode": "balanced",
+          "timing_ms": {
+            "load_model": 650.56,
+            "preprocess": 2.01,
+            "build_graphs": 132.68,
+            "graph_compute": 45.22,
+            "inference_total": 172.72,
+            "input_upload": 0.3,
+            "refiner_build_b": 0.0,
+            "refiner_fill": 15.47,
+            "refiner_get": 0.94,
+            "refiner_graph_b": 81.38,
+            "refiner_resize": 2.45,
+            "refiner_slots": 13.78,
+            "refiner_total": 127.2,
+            "refiner_upload": 9.46,
+            "write_outputs": 11.44,
+            "end_to_end": 5518.71,
+            "warmup": 5.0,
+            "repeats": 20.0,
+            "inference_p50": 179.93,
+            "inference_p95": 183.76,
+            "inference_mean": 178.57,
+            "iterations_ms": [
+              183.76,
+              182.3,
+              179.93,
+              183.29,
+              176.18,
+              183.26,
+              171.49,
+              180.45,
+              171.7,
+              184.92,
+              167.13,
+              178.89,
+              182.73,
+              177.59,
+              180.23,
+              176.81,
+              181.88,
+              174.9,
+              181.18,
+              172.72
+            ]
+          }
+        }
+      ]
+    },
+    "q8_0": {
+      "backend": "Vulkan0",
+      "inference_ms": {
+        "p50": 178.16,
+        "p95": 182.84,
+        "mean": 177.45
+      },
+      "stage_ms": {
+        "stage1_backbone": 0.0,
+        "stage2_aggregator": 0.0,
+        "stage3_heads": 0.0
+      },
+      "iterations_ms": [
+        180.72,
+        170.23,
+        179.73,
+        171.33,
+        179.55,
+        172.14,
+        179.47,
+        170.39,
+        178.79,
+        175.25,
+        177.07,
+        178.16,
+        176.85,
+        178.85,
+        170.73,
+        189.15,
+        177.09,
+        178.88,
+        181.88,
+        182.84
+      ],
+      "samples": [
+        {
+          "backend": "Vulkan0",
+          "S": 1,
+          "H": 518,
+          "W": 518,
+          "image_size": 512,
+          "resize_mode": "balanced",
+          "timing_ms": {
+            "load_model": 453.72,
+            "preprocess": 2.16,
+            "build_graphs": 139.85,
+            "graph_compute": 43.31,
+            "inference_total": 182.84,
+            "input_upload": 0.3,
+            "refiner_build_b": 0.0,
+            "refiner_fill": 18.16,
+            "refiner_get": 0.72,
+            "refiner_graph_b": 92.12,
+            "refiner_resize": 2.35,
+            "refiner_slots": 12.03,
+            "refiner_total": 139.22,
+            "refiner_upload": 10.68,
+            "write_outputs": 11.61,
+            "end_to_end": 5304.8,
+            "warmup": 5.0,
+            "repeats": 20.0,
+            "inference_p50": 178.16,
+            "inference_p95": 182.84,
+            "inference_mean": 177.45,
+            "iterations_ms": [
+              180.72,
+              170.23,
+              179.73,
+              171.33,
+              179.55,
+              172.14,
+              179.47,
+              170.39,
+              178.79,
+              175.25,
+              177.07,
+              178.16,
+              176.85,
+              178.85,
+              170.73,
+              189.15,
+              177.09,
+              178.88,
+              181.88,
+              182.84
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

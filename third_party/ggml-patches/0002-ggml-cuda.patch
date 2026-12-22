@@ -1,9 +1,9 @@
 diff --git a/include/ggml-cuda-refiner.h b/include/ggml-cuda-refiner.h
 new file mode 100644
-index 0000000..70cf5dc
+index 0000000..ae0e6cb
 --- /dev/null
 +++ b/include/ggml-cuda-refiner.h
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,132 @@
 +#ifndef GGML_CUDA_REFINER_H
 +#define GGML_CUDA_REFINER_H
 +
@@ -43,6 +43,16 @@ index 0000000..70cf5dc
 +// Opaque compute stream (cudaStream_t) of a CUDA backend. Kernels launched on
 +// it are ordered before ggml_backend_graph_compute on the same backend.
 +GGML_BACKEND_API void * ggml_cuda_refiner_stream(ggml_backend_t backend);
++
++// Standalone level-0 submanifold-conv neighbor index build (the Vulkan
++// ggml_vk_refiner_conv0 twin): zbin/dst are device I32 buffers,
++//   zbin {N0} flat t = r*W + c (N0 = H*W, row-major pixel grid)
++//   dst  {N0*27} flat [t*27 + k], sentinel N0 for missing/off-grid taps
++// Launches on `stream` (ggml_cuda_refiner_stream); callers order it before
++// graph compute on the same stream. Integer math only: bit-identical to the
++// host conv0 probe block.
++GGML_BACKEND_API void ggml_cuda_refiner_conv0(
++        const int * zbin, int * dst, int H, int W, void * stream);
 +
 +// All pointer fields are DEVICE pointers. The struct is passed by value into
 +// the kernels (host memory holding device addresses).
@@ -87,6 +97,12 @@ index 0000000..70cf5dc
 +    int   * out_up[4];     // [cap_{3-i}] nearest-upsample parent indices
 +    int   * out_cond;      // [cap4] bottleneck condition gather
 +    float * out_feat;      // [3*N0] interleaved [rx,ry,ld]
++    // Optional per-level member counts (NULL = legacy shared pool_cnt
++    // behavior). When set for level l, pool_level l resets/counts this array
++    // per slot and fill writes out_pinv[l] = 1/count from it (the true
++    // per-cell mean divisor). Callers that want the shared-count quirk leave
++    // it null.
++    int   * pool_cnt_lvl[4];
 +};
 +
 +// Phase 1a: raw bins = nearbyint(ld*256); reduce {bmin,bmax} into bminmax
@@ -1817,10 +1833,10 @@ index e39a6bf..1d15de8 100644
  }
 diff --git a/src/ggml-cuda/refiner_idx.cu b/src/ggml-cuda/refiner_idx.cu
 new file mode 100644
-index 0000000..3ea0291
+index 0000000..df4363f
 --- /dev/null
 +++ b/src/ggml-cuda/refiner_idx.cu
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,324 @@
 +// mapggml: device-side pi4 sparse-refiner index build (lev6, patch 0009).
 +// See include/ggml-cuda-refiner.h for the layout contract and the
 +// deterministic first-touch numbering / shared-count host-parity argument.
@@ -1938,6 +1954,7 @@ index 0000000..3ea0291
 +                                     // first toucher); host sets 1 at claim
 +                                     // then only bumps on subsequent hits —
 +                                     // 0 + n_parents == 1 + (n_parents-1).
++    if (p.pool_cnt_lvl[l]) p.pool_cnt_lvl[l][k] = 0;
 +}
 +
 +// D: every parent counts its cell's members against the finalized map.
@@ -1947,7 +1964,9 @@ index 0000000..3ea0291
 +    int r, c, z;
 +    const int cell = ridx_parent_coord(p, l, t, r, c, z);
 +    if (cell < 0) return;
-+    atomicAdd(&p.pool_cnt[p.da_slot[l][cell]], 1);
++    const int slot = p.da_slot[l][cell];
++    atomicAdd(&p.pool_cnt[slot], 1);
++    if (p.pool_cnt_lvl[l]) atomicAdd(&p.pool_cnt_lvl[l][slot], 1);
 +}
 +
 +// ---- phase 3: fill -------------------------------------------------------
@@ -2004,7 +2023,10 @@ index 0000000..3ea0291
 +    // host parity: the host keeps ONE shared count vector across levels
 +    // (deeper claims overwrite shallower counts at the same slot index);
 +    // pool_cnt here is that final shared state, not the true member count.
-+    p.out_pinv[l][t] = 1.0f / (float)p.pool_cnt[t];
++    // When the caller provides per-level counts (pool_cnt_lvl), report the
++    // true per-cell member count instead.
++    const int cnt = p.pool_cnt_lvl[l] ? p.pool_cnt_lvl[l][t] : p.pool_cnt[t];
++    p.out_pinv[l][t] = 1.0f / (float)cnt;
 +}
 +
 +// nearest upsample: target level lt = 3-i copies its parent at ls = lt+1.
@@ -2103,6 +2125,34 @@ index 0000000..3ea0291
 +        k_fill_up<<<ridx_nb(p->caps[3 - i]), 256, 0, s>>>(*p, i);
 +    k_fill_cond<<<ridx_nb(p->caps[4]), 256, 0, s>>>(*p);
 +    k_fill_feat<<<ridx_nb(p->N0), 256, 0, s>>>(*p);
++    CUDA_CHECK(cudaGetLastError());
++}
++
++static __global__ void k_refiner_conv0_standalone(
++        const int * __restrict__ zbin, int * __restrict__ dst,
++        int H, int W, int N0) {
++    const int gid = blockIdx.x * blockDim.x + threadIdx.x;
++    if (gid >= N0 * 27) return;
++    const int t = gid / 27;
++    const int k = gid % 27;
++    const int r = t / W, c = t % W, z = zbin[t];
++    const int k0 = k / 9 - 1, k1 = (k / 3) % 3 - 1, k2 = k % 3 - 1;
++    const int r2 = r + k0, c2 = c + k1, z2 = z + k2;
++    int hit = N0;
++    if (r2 >= 0 && r2 < H && c2 >= 0 && c2 < W && z2 >= 0) {
++        const int p2 = r2 * W + c2;
++        if (zbin[p2] == z2) hit = p2;
++    }
++    dst[gid] = hit;
++}
++
++void ggml_cuda_refiner_conv0(const int * zbin, int * dst, int H, int W,
++                             void * stream) {
++    cudaStream_t s = (cudaStream_t)stream;
++    const int N0 = H * W;
++    const int n = N0 * 27;
++    const int blocks = (n + 255) / 256;
++    k_refiner_conv0_standalone<<<blocks, 256, 0, s>>>(zbin, dst, H, W, N0);
 +    CUDA_CHECK(cudaGetLastError());
 +}
 +
