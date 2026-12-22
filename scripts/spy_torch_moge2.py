@@ -6,7 +6,9 @@ Usage:
   python3 scripts/spy_torch_moge2.py <frames.bin> <H> <W> <S> <out_dir> [num_tokens]
 
 frames.bin holds f32 in [0,1], torch (S,3,H,W) order — the same funnel contract
-every other spy uses. S must be 1 (MoGe-2 is monocular). The optional
+every other spy uses. S >= 1 (MoGe-2 is monocular; the runtime supports batch
+S>=1 and the spy dumps the full S axis for the final outputs while the stage
+taps dump batch 0). The optional
 num_tokens overrides the default (H//14)*(W//14); it selects the patch grid
 via the official formula base_h = round(sqrt(num_tokens/aspect_ratio)),
 base_w = round(sqrt(num_tokens*aspect_ratio)) and is what the official eval
@@ -28,8 +30,8 @@ LAYOUT CONTRACT (numpy C-order last axis is fastest <=> ggml ne[0] is fastest):
   <prefix>.depth.bin           | (S,H,W)           | (S,H,W)
   <prefix>.mask.bin            | (S,H,W)           | (S,H,W)     binary 0/1
   <prefix>.intrinsics.bin      | (S,3,3)           | (S,3,3)     normalized
-  <prefix>.scale.bin           | scalar            | (1,)
-  extra (host-side solver): focal.bin / shift.bin — scalar debug dumps.
+  <prefix>.scale.bin           | (S,)              | (S,)        exp scale head
+  extra (host-side solver): focal.bin / shift.bin — solver debug dumps.
 
 The vendored wrapper under mapanything/models/external/moge is the reference
 implementation for the gate; it loads the SAME HF checkpoint the converter
@@ -63,7 +65,7 @@ pin_fp32("spy_torch_moge2: gate reference must be fp32")
 frames_bin, H, W, S, out_dir = (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]),
                                 int(sys.argv[4]), sys.argv[5])
 NUM_TOKENS = int(sys.argv[6]) if len(sys.argv) > 6 else None
-assert S == 1, f"MoGe-2 is monocular: S must be 1, got {S}"
+assert S >= 1, f"MoGe-2 batch must be >= 1, got {S}"
 outdir = Path(out_dir)
 outdir.mkdir(parents=True, exist_ok=True)
 
@@ -156,8 +158,8 @@ with torch.no_grad():
     focal, shift = recover_focal_shift(pts_raw["points"].float(), mask_b)
 save("focal", focal.reshape(-1).cpu().numpy())
 save("shift", shift.reshape(-1).cpu().numpy())
-save("scale", np.array([float(torch.exp(taps["shead"].reshape(-1)[0]))],
-                       dtype=np.float32))
+save("scale", np.asarray(torch.exp(taps["shead"].reshape(S, -1)[:, 0]).cpu(),
+                      dtype=np.float32))
 
 (outdir / "manifest.txt").write_text("\n".join(manifest) + "\n")
 print(f"wrote {len(manifest)} dumps to {outdir}")

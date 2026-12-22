@@ -57,9 +57,10 @@ declare -A GGUF=(
 # base rope is resolution-agnostic); the N-view families at 518 (patch 14).
 # The cmp refs default to each arch's historical cache path.
 declare -A RES=([dust3r]=512 [vggt_omega]=512 [pi4]=512 [moge2]=518 [moge3]=518)
-# per-arch view count. MoGe-2 / MoGe-3 are MONOCULAR: their builder hard-fails
-# S != 1, so the matrix derives a deterministic S=1 frame file (first view of
-# the S=2 matrix frames) instead of running the global S.
+# per-arch view count. The MoGe gate reference cache (spy_torch_moge2/3) is
+# produced at S=1, so the matrix feeds the deterministic S=1 frame file (first
+# view of the S=2 matrix frames). The runtime itself supports batch S>=1;
+# batch coverage lives in tests/test_moge_fov_capi and the C ABI batch runs.
 declare -A VIEWS=([moge2]=1 [moge3]=1)
 # derive the S=1 frame file from the S=2 matrix frames (view 0, byte-identical
 # prefix) so the moge2 ref and the moge2 run always see the same pixels.
@@ -118,6 +119,10 @@ for arch in "${ARCHS[@]}"; do
       fi
       extra=(); [[ "$arch" == "pi4" ]] && extra+=(--tracking)
       [[ "$MAPGGML_F16ACT" == "1" && "$arch" == "pi4" ]] && extra+=(--f16-act)
+      # MoGe refs use the official infer_for_evaluation contract
+      # (apply_mask=False): the CLI default is the official infer() default
+      # apply_mask=True (+inf outside mask), so request finite unmasked maps.
+      [[ "$arch" == "moge2" || "$arch" == "moge3" ]] && extra+=(--apply-mask 0)
       if ! "$build/bin/vggt-cli" --model "$gguf" --bin "$frames" \
            --H "$res" --W "$res" --S "$s" "${extra[@]}" \
            --out-prefix "$OUT" >/dev/null 2>&1; then

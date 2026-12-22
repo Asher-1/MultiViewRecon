@@ -20,8 +20,9 @@
 //      redundant: ggml_concat's dst is already contiguous and ggml_cont_impl
 //      has no contiguous early-return.
 //   C  CONT: the conv_2d_f32 tail `cont(permute(r,0,1,3,2))` vs
-//      `reshape_4d(r, OW,OH,Cout,1)`. For S == 1 (moge is monocular, the
-//      builder hard-fails S != 1) the permuted view's flat layout is
+//      `reshape_4d(r, OW,OH,Cout,1)` at S == 1 (the MoGe batch-S=1 fast path;
+//      the runtime supports S>=1 and uses the generic cont for S>1). At S == 1
+//      the permuted view's flat layout is
 //      IDENTICAL to the cont's output, so the reshape is a zero-copy
 //      replacement. Bit-exactness is proved by readback memcmp, not by
 //      argument.

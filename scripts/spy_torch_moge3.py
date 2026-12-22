@@ -6,7 +6,9 @@ Usage:
   python3 scripts/spy_torch_moge3.py <frames.bin> <H> <W> <S> <out_dir> [num_tokens]
 
 frames.bin holds f32 in [0,1], torch (S,3,H,W) order -- the same funnel contract
-every other spy uses. S must be 1 (MoGe-3 is monocular). The optional
+every other spy uses. S >= 1 (MoGe-3 is monocular; the runtime supports batch
+S>=1 and the spy dumps the full S axis for the final outputs while the stage
+taps dump batch 0). The optional
 num_tokens overrides the default (H//14)*(W//14).
 
 WHY THE REFERENCE IS THE VENDORED v2 MODULE, NOT moge-src's v3.py: v3.py
@@ -83,7 +85,7 @@ pin_fp32("spy_torch_moge3: gate reference must be fp32")
 frames_bin, H, W, S, out_dir = (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]),
                                 int(sys.argv[4]), sys.argv[5])
 NUM_TOKENS = int(sys.argv[6]) if len(sys.argv) > 6 else None
-assert S == 1, f"MoGe-3 is monocular: S must be 1, got {S}"
+assert S >= 1, f"MoGe-3 batch must be >= 1, got {S}"
 outdir = Path(out_dir)
 outdir.mkdir(parents=True, exist_ok=True)
 
@@ -209,8 +211,8 @@ with torch.no_grad():
     focal, shift = recover_focal_shift(pts_raw["points"].float(), mask_raw)
 save("focal", focal.reshape(-1).cpu().numpy())
 save("shift", shift.reshape(-1).cpu().numpy())
-save("scale", np.array([float(torch.exp(taps["shead"].reshape(-1)[0]))],
-                       dtype=np.float32))
+save("scale", np.asarray(torch.exp(taps["shead"].reshape(S, -1)[:, 0]).cpu(),
+                      dtype=np.float32))
 
 (outdir / "manifest.txt").write_text("\n".join(manifest) + "\n")
 print(f"wrote {len(manifest)} dumps to {outdir}")

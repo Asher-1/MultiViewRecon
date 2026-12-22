@@ -32,6 +32,29 @@ namespace mapggml {
 // Every field is optional; nullptr / absent masks mean the modality is not
 // supplied. mapanything/pi3x require the matching RuntimeOptions::geom_priors
 // bits at runtime build time.
+// Official MoGe-2 / MoGe-3 infer() switches. Every field defaults to -1
+// (official default / runtime metadata); explicit values select the
+// non-default official behaviour. force_projection / apply_mask / fov_x /
+// refine_steps / return_per_step are consumed per run; use_fp16 selects the
+// graph-build precision mode (RuntimeOptions::moge_use_fp16 for direct C++
+// callers) and is validated against the built runtime here.
+struct MoGeInferOptions {
+    // -1/1 = True (official default: rebuild points from depth+intrinsics),
+    // 0 = False (keep the affine point map with the z shift).
+    int force_projection = -1;
+    // -1/1 = True (official default: +inf outside mask for points/depth,
+    // zero outside mask for normal), 0 = False (unmasked finite maps).
+    int apply_mask = -1;
+    // -1 = GGUF metadata `moge3.refine_steps`; >=0 = official
+    // infer(refine_steps=...) runtime override (0 = no refinement).
+    int refine_steps = -1;
+    // -1 = auto (GGUF tier native), 0 = F32 compute path, 1 = F16
+    // autocast-like compute path (official infer(use_fp16=True/False)).
+    int use_fp16 = -1;
+    // -1 = RuntimeOptions::return_per_step; 0/1 per-call override (moge3).
+    int return_per_step = -1;
+};
+
 struct GeometricInputs {
     // Camera-frame ray directions {S,H,W,3} (unit or unnormalized; official
     // preprocessing unit-normalizes them). Alternative to `intrinsics`.
@@ -72,15 +95,23 @@ struct GeometricInputs {
     // default, bit-identical to the previous path). Other architectures
     // reject it; it cannot be combined with the pointer priors above.
     float fov_x_deg = 0.0f;
+    // MoGe-2 / MoGe-3 official infer() switches (ignored by other
+    // architectures, which reject explicit settings at the CLI / C ABI).
+    MoGeInferOptions moge;
 
     bool has_pointer_priors() const {
         return rays || intrinsics || depth || depth_z || pose_quats ||
                pose_trans || poses || is_metric_scale || use_rays ||
                use_depth || use_poses;
     }
+    bool has_moge_opts() const {
+        return moge.force_projection != -1 || moge.apply_mask != -1 ||
+               moge.refine_steps != -1 || moge.use_fp16 != -1 ||
+               moge.return_per_step != -1;
+    }
     bool has_any() const {
         return has_pointer_priors() || ignore_depth_scale ||
-               ignore_pose_scale || fov_x_deg != 0.0f;
+               ignore_pose_scale || fov_x_deg != 0.0f || has_moge_opts();
     }
 };
 
@@ -161,6 +192,24 @@ struct RuntimeOptions {
     // Multimodal geometric-prior graph branches (bitmask of kGeomPrior*).
     // Only mapanything and pi3x honor this; 0 keeps the images-only graph.
     unsigned geom_priors = 0;
+    // MoGe-3 optional per-step outputs (official infer(return_per_step=True)):
+    // populate VGGTOutputs::{points,depth,intrinsics}_per_step with the
+    // initial prediction plus one entry per refinement step. Off by default:
+    // the extra per-step coordinate resizes and focal/shift solves cost time;
+    // the default final outputs and timing remain unchanged.
+    bool return_per_step = false;
+    // MoGe-2 / MoGe-3 graph precision mode (official infer(use_fp16=...)):
+    // -1 = auto (GGUF tier native, current default behaviour), 0 = force F32
+    // compute (F16 weights widened, F16 conv island/refiner kernels off),
+    // 1 = force F16 autocast-like compute (F16 weights/conv island on CUDA
+    // and Vulkan; F32 GGUF linears/conv weights staged F16).
+    int moge_use_fp16 = -1;
+    // MoGe official infer() raw-image preprocessing: when both are > 0 the
+    // input tensor is the raw image at (pre_w, pre_h) and the graph applies
+    // bilinear antialias=True resize to (W, H) (the encoder grid). 0 = no
+    // pre-resize (the input is already the encoder-grid tensor).
+    int moge_pre_height = 0;
+    int moge_pre_width = 0;
 };
 
 struct VGGTOutputs {
@@ -228,6 +277,23 @@ struct VGGTOutputs {
     // normal head (moge-2-vitl has none).
     std::vector<float> intrinsics;       // {S, 3, 3} row-major
     std::vector<float> normal;           // {S, H, W, 3}
+    // MoGe per-view metric scale when the graph carries a batch (S >= 1).
+    // Empty for other architectures; metric_scale holds the first value for
+    // backward compatibility.
+    std::vector<float> metric_scales;
+    // MoGe-3 optional per-step outputs (RuntimeOptions::return_per_step;
+    // official infer(return_per_step=True)). Empty / 0 for every other
+    // builder and when not requested. point_steps = refine_steps + 1
+    // (initial prediction + each refinement step, matching torch's
+    // points_per_step / depth_per_step / intrinsics_per_step list order).
+    // Step-major flat layouts:
+    //   points_per_step     [point_steps * S * H * W * 3]
+    //   depth_per_step      [point_steps * S * H * W]
+    //   intrinsics_per_step [point_steps * S * 9]
+    int point_steps = 0;
+    std::vector<float> points_per_step;
+    std::vector<float> depth_per_step;
+    std::vector<float> intrinsics_per_step;
     // MoGe-3 refiner (Stage B). Empty / zero for every other builder and for
     // refine_steps == 0, so the Stage-A output contract is byte-identical.
     // All three buffers are at the POINTS-HEAD resolution {refiner_w,

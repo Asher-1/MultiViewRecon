@@ -279,9 +279,13 @@ C++ integration (2026-12-21):
   previous images-only path). CLI: `--rays/--intrinsics/--depth/--depth-z/
   --poses/--pose-quats/--pose-trans/--is-metric-scale/--ignore-depth-scale/
   --ignore-pose-scale` plus the same keys as `key=value` tokens on
-  `--bin-list`/`--serve` lines. C ABI v3: `mapggml_prior_inputs`,
-  `mapggml_run_frames_priors`, `mapggml_run_images_priors` + result extras
-  (v2 introduced the prior entry points; v3 adds MoGe `fov_x_deg`).
+  `--bin-list`/`--serve` lines. C ABI v5: `mapggml_prior_inputs` (+
+  `moge` options pointer), `mapggml_run_frames_priors`,
+  `mapggml_run_images_priors` + result extras (v2 introduced the prior entry
+  points; v3 added MoGe `fov_x_deg`; v4 added `mapggml_result.normal` and
+  optional `return_per_step` per-step fields for MoGe-3; v5 adds
+  `mapggml_moge_infer_options` and the MoGe resolution/num-tokens image-grid
+  setters).
 - Official output contract: `.ray_directions.bin` (unit rays),
   `.depth_along_ray.bin` (metric), `.depth_z.bin`, `.intrinsics.bin`
   (mapanything recovered pixel K), `.non_ambiguous_mask.bin` (>0.5) /
@@ -420,13 +424,13 @@ Reading of the speed table (shared desktop load present; mapanything's CUDA/Vulk
 | Smallest metric-scale model | **pi4-q8_0** | 0.89 GB, metric scale 0.208 (parity) / 0.202 (multi-view), 171 ms CUDA (1.07x torch) |
 | Best metric scale + rays/masks | **mapanything-q8_0** | default all-priors arm: AUC@5 98.3 / ATE 0.0092 / metric_scale 0.036 (best real metric head; oracle priors); images-only ablation metric_scale 0.163 / AUC@5 55.4; 130 ms CUDA images-only (1.91x torch); 1.58 GB |
 | mapanything size tier | **mapanything-q5_K** | 1.15 GB (73% of q8_0 / 44% of f16); all-priors AUC@5 97.7 vs f16 98.3, metric_scale 0.0356 vs 0.0357; images-only multi-view AUC@5 53.7 vs f16 55.4 |
-| Smallest GGUF / fastest CPU | **moge2-q8_0** | 0.41 GB (smallest shipped file), CPU 1.22 s vs 1.58 s torch = 1.30x (matched 2026-12-15 session); then **moge3-q8_0** 0.47 GB / 5.2 s CPU with the 3-step refiner (2026-12-22), **dust3r-q6_K** 0.60 GB / 4.17 s (fleet 11-28) — moge2/moge3 are monocular S=1 |
-| Fastest absolute CUDA latency | **omega-q8_0** (74.1 ms, and the most accurate model) then **dust3r-q8_0** (77.8 ms) / **pi3-q8_0** (115.5 ms, fastest N-view after omega) | see §1.3 (monocular moge2 is faster — 31.5 ms CUDA q8_0 — but S=1 only) |
-| Single-image metric depth / pointmap (+ normals) | **moge2-q8_0** / **moge3-q8_0** | monocular S=1: 0.41 / 0.47 GB; CUDA 31.5 / 89.0 ms p50 (moge3 = 3-step Sparse3DUNet refiner, 2026-12-22), CPU 1.22 / 5.45 s; moge3 adds `.normal.bin` and the 3-step sparse refiner (1.55x faster than official torch 3-step on CUDA) |
+| Smallest GGUF / fastest CPU | **moge2-q8_0** | 0.41 GB (smallest shipped file), CPU 1.22 s vs 1.58 s torch = 1.30x (matched 2026-12-15 session); then **moge3-q8_0** 0.47 GB / 5.2 s CPU with the 3-step refiner (2026-12-22), **dust3r-q6_K** 0.60 GB / 4.17 s (fleet 11-28) — moge2/moge3 are monocular (batch S>=1 supported; single images are the primary use) |
+| Fastest absolute CUDA latency | **omega-q8_0** (74.1 ms, and the most accurate model) then **dust3r-q8_0** (77.8 ms) / **pi3-q8_0** (115.5 ms, fastest N-view after omega) | see §1.3 (monocular moge2 is faster — 31.5 ms CUDA q8_0 — though primarily evaluated as S=1) |
+| Single-image metric depth / pointmap (+ normals) | **moge2-q8_0** / **moge3-q8_0** | monocular (S>=1 supported): 0.41 / 0.47 GB; CUDA 31.5 / 89.0 ms p50 (moge3 = 3-step Sparse3DUNet refiner, 2026-12-22), CPU 1.22 / 5.45 s; moge3 adds `.normal.bin` and the 3-step sparse refiner (1.55x faster than official torch 3-step on CUDA) |
 | Reproduce the paper's 416 numbers | **416-reproduce-f16** | official reproduction ckpt |
 | Low-res inputs / text-alignment research | **256-text-f16** | 256-resolution ckpt (C++ builds the TextAlignmentHead branch and emits `.text_embedding.bin`) |
 | Two-view pointmaps / family-ancestor research | **dust3r-f16** | pair-wise (S=2), no pose head, most quant-robust |
-| No GPU | **moge2-q8_0** (1.22 s), then dust3r-q8_0 / q6_K (4.12 / 4.17 s), then **moge3-q8_0** (5.45 s with 3-step refiner) | fastest CPU tiers — moge2/moge3 are monocular S=1; dust3r is the smallest multi-view option |
+| No GPU | **moge2-q8_0** (1.22 s), then dust3r-q8_0 / q6_K (4.12 / 4.17 s), then **moge3-q8_0** (5.45 s with 3-step refiner) | fastest CPU tiers — moge2/moge3 are monocular (batch S>=1 supported); dust3r is the smallest multi-view option |
 
 ## 3. The model cards
 
@@ -709,7 +713,7 @@ noise, not a ranking signal
 - **Optional geometric priors** (official forward, C++ native): pixel
   `intrinsics` or `rays`, z-depth maps (`depths`; dataset `depthmap`), 4x4 c2w
   `poses`; CLI `--intrinsics/--rays/--depth/--depth-z/--poses/--is-metric-scale`,
-  `--bin-list` `key=value` tokens, C ABI v3 `mapggml_run_*_priors`
+  `--bin-list` `key=value` tokens, C ABI v5 `mapggml_run_*_priors`
 - **Use cases**: metric-scale N-view reconstruction with optional multimodal
   conditioning; balanced alternative with a pinned paper protocol
 - **GGUF**: f16 2.78 GB / q8_0 1.53 GB / q6_K 1.20 GB (2289 tensors: official
@@ -812,7 +816,7 @@ protocol); f16 is within 0.9% of torch on every depth / cloud metric
   pose quats/trans or 4x4 matrices, metric-scale flag / ignore-scale flags;
   CLI `--rays/--intrinsics/--depth/--depth-z/--poses/--pose-quats/
   --pose-trans/--is-metric-scale/--ignore-depth-scale/--ignore-pose-scale`,
-  `--bin-list` tokens, C ABI v3 `mapggml_run_*_priors`
+  `--bin-list` tokens, C ABI v5 `mapggml_run_*_priors`
 - **Use cases**: metric scale + camera poses + multimodal conditioning (rays,
   depth, poses) with one unified architecture
 - **GGUF**: f16 2.64 GB / q8_0 1.58 GB / q5_K 1.15 GB (896 tensors;
@@ -1141,18 +1145,28 @@ f16 is within 0.1% of torch on every depth / cloud metric
   heads (points / mask) + a CLS-token scale MLP; the intrinsics are recovered
   HOST-side (`recover_focal_shift` on a 64x64 nearest downsample, then
   `force_projection`) exactly like the official `infer()`
-- **Default resolution**: 518 (patch 14, 37x37 grid); **monocular — S must be 1**
-  (the builder hard-fails otherwise). `--out-size <H> <W>` resizes the head
-  output to the ORIGINAL image size, which is what the official `infer()` does.
+- **Default resolution**: 518 (patch 14, 37x37 grid); **monocular — batch
+  S>=1 is supported** (CLI `--S`, C ABI `n_views`; equal-size `--images`
+  batch). `--out-size <H> <W>` resizes the head output to the ORIGINAL image
+  size, which is what the official `infer()` does.
 - **Outputs** (the repo's **fourth** contract family; file names as in
   `src/cli.cpp`): `.local_points.bin` (metric camera-frame pointmap rebuilt by
-  force_projection), `.depth.bin` (camera-z), `.mask.bin` (binary sigmoid > 0.5
-  validity), `.intrinsics.bin` (NORMALIZED 3x3: fx/fy relative to W/H,
-  cx = cy = 0.5), `.scale.bin` (exp of the scale head). **No pose**
-  (`meta.json` records `layout.pose = "none"`).
+  `force_projection=True`; `--force-projection 0` emits the affine point map),
+  `.depth.bin` (camera-z), `.mask.bin` (binary sigmoid > 0.5 validity, plus the
+  official `depth>0` gate), `.intrinsics.bin` (NORMALIZED 3x3: fx/fy relative
+  to W/H, cx = cy = 0.5), `.scale.bin` (S metric-scale values, exp of the scale
+  head). The official `infer()` default `apply_mask=True` writes `+inf` for
+  points/depth outside the mask (normal zeroed outside); `--apply-mask 0`
+  returns the finite unmasked `infer_for_evaluation` contract (normal
+  unmasked). **No pose** (`meta.json` records
+  `layout.pose = "none"`). The shared builder also supports a metadata-driven
+  normal head (`moge2.has_normal_head`, emitting `.normal.bin` / C ABI
+  `normal`) if a `*-normal` checkpoint is converted; the shipped `moge-2-vitl`
+  checkpoint has none.
 - **Optional known-FoV input** (official `infer(fov_x=...)`, C++ native since
   2026-12-22): `--fov-x <deg>` (or `fov_x=<deg>` token on `--bin-list` /
-  `--serve` lines / `mapggml_prior_inputs.fov_x_deg` in C ABI v3); range
+  `--serve` lines / `mapggml_prior_inputs.fov_x_deg` in C ABI v5, field since
+  v3); range
   (0, 180) degrees. Fixes focal from the horizontal FoV
   (`fx = 0.5/tan(fov_x/2)`, `fy = fx * aspect`) and solves only the z shift
   (`lm_shift_fixed()`, official `solve_optimal_shift`); default (unset)
@@ -1382,20 +1396,53 @@ f16 is within 0.1% of torch on every depth / cloud metric
   tensor-core path; the z-bin tables size to the actual span (no artificial
   1024-bin cap — official `resolution_level=9` runs at 960x960 head resolution
   where spans > 1024 occur).
-- **Default resolution**: 518 (patch 14, 37x37 grid); **monocular — S must be 1**
-  (the builder hard-fails otherwise). `--out-size <H> <W>` resizes the head
-  output to the ORIGINAL image size, as in the official `infer()`.
+- **Default resolution**: 518 (patch 14, 37x37 grid); **monocular — batch
+  S>=1 is supported** (CLI `--S`, C ABI `n_views`; equal-size `--images`
+  batch). `--out-size <H> <W>` resizes the head output to the ORIGINAL image
+  size, as in the official `infer()`.
 - **Outputs**: the same monocular contract as moge2 — `.local_points.bin`,
   `.depth.bin`, `.mask.bin`, `.intrinsics.bin`, `.scale.bin`, **plus
   `.normal.bin`** (the L2-normalized normal map, `F.normalize(dim=-1)`, zeroed
-  outside the mask). **No pose** (`meta.json` records `layout.pose = "none"`).
-  moge3 additionally folds the official `points[...,2] > 0` gate into the mask
-  (`strict_mask_gate()`), which moge2's shipped tier does not.
+  outside the mask / zeroed outside the mask under the default `apply_mask=1`;
+  `--apply-mask 0` keeps the finite unmasked eval contract). **No pose**
+  (`meta.json` records `layout.pose = "none"`). Both MoGe-3 and MoGe-2 fold the
+  official `points[...,2] > 0` gate into the mask (`strict_mask_gate()`).
+  C ABI v5 exposes the normal map via `mapggml_result.normal` (the C ABI also
+  exposes local_points, depth, mask, scale, intrinsics). Official
+  `infer(return_per_step=True)` per-step outputs are implemented: CLI
+  `--return-per-step` writes `.points_per_step{k}.bin`,
+  `.depth_per_step{k}.bin`, `.intrinsics_per_step{k}.bin` for
+  `k=0..refine_steps` (initial + each refinement; `meta.json` `point_steps`),
+  and C ABI v5 exposes `mapggml_options_set_return_per_step` / per-call
+  `moge.return_per_step` plus `mapggml_result::{point_steps, points_per_step,
+  depth_per_step, intrinsics_per_step}` (last step bit-identical to final;
+  validated vs official torch). The per-step refiner logz dumps below remain
+  diagnostics for the refiner gate. **All official infer() flags are exposed**
+  (2026-12-22 alignment closure): `--force-projection 0|1` (default 1),
+  `--apply-mask 0|1` (default 1: +inf outside mask for points/depth, normal
+  zeroed), `--use-fp16 0|1` (F16 autocast-like graph compute vs F32 compute;
+  omitted = GGUF-tier native), runtime `--refine-steps N` override (0 disables;
+  any N per call), `--fov-x`, per-call `return_per_step`, and
+  `--resolution-level`/`--num-tokens`; the same values are available via C ABI
+  `mapggml_moge_infer_options` (pointer in `mapggml_prior_inputs.moge`) and
+  `key=value` serve tokens. The `--images` / `mapggml_run_images` paths
+  implement the official raw-image protocol (original image -> round() encoder
+  grid with bilinear antialias=True -> output at original size), and the
+  Sparse3DUNet builder is fully metadata-driven (arbitrary levels >=2,
+  downsample factors, channels, block counts; shipped 5-level/2x config keeps
+  the device index path). Official torch parity on the gate frame:
+  force_projection=0 + refine_steps=1 + return_per_step points med_rel 3.8e-4 /
+  depth 4.5e-4 / normal 1.9e-4 / fx 1.7e-4; apply_mask=1 +inf/mask pattern
+  matches (f16 mask edge noise only); raw 240x320 --images vs torch
+  resolution_level=1 points med_rel 1.5e-4 / depth 3.6e-4 / mask exact /
+  fx 2.8e-4 (moge2 equivalent protocol); S=2 batch matches official torch
+  batch per view.
   With `refine_steps>0` the CLI also writes per-step refiner dumps at the
   points-head resolution: `.logz_in_step{k}.bin`, `.out_logz_step{k}.bin`,
   `.logz_refined_step{k}.bin` (and `meta.json` records `refine_steps`).
 - **Optional known-FoV input**: inherited from `MoGe2Impl` (`--fov-x` /
-  `fov_x=` token / C ABI v3 `fov_x_deg`, official `infer(fov_x=...)`);
+  `fov_x=` token / C ABI `fov_x_deg` (field since v3), official
+  `infer(fov_x=...)`);
   two-sided `--oracle` ETH3D subset10 worst |delta| f16 / q8_0 = 0.000314 /
   0.001973, fov_x delta <= 2.4e-6 (measured at `refine_steps=0`; the refiner
   path uses the same optional input); default auto-focal gate 6/6 PASS.
@@ -1404,19 +1451,21 @@ f16 is within 0.1% of torch on every depth / cloud metric
   f16 = 180 F16 + 520 F32, q8_0 = 178 Q8_0 + 522 F32). **No K tier** — q8_0 is
   the size tier. Both files are on HuggingFace `Asher-1/multi_view_recon`
   (`moge3-f16.gguf`, `moge3-q8_0.gguf`, refreshed with the refiner tier
-  2026-12-22 via `scripts/upload_gguf_to_hf.py`). A local `moge3-f32.gguf`
+  2026-12-22 via `scripts/upload_gguf_to_hf.py`). If a pre-2026-12-22 local
+  Stage-A GGUF is still in `models/gguf/`, remove it or convert explicitly:
+  `run_mapggml.sh` skips existing files by design. A local `moge3-f32.gguf`
   dev probe (700 tensors) also carries the refiner but is not shipped.
 - **Gate** (2026-12-22, **6/6 PASS**, shipped refiner tier;
   `benchmarks/results/moge3/gate_matrix_moge3_2026-12-22.txt`):
 
 | quant | backend | local_points med_rel | depth med_rel | mask disagree | intrinsics fx rel | scale rel | normal med_rel |
 |---|---|---|---|---|---|---|---|
-| f16 | CPU | 0.000430 | 0.000540 | 0.000026 | 0.000236 | 0.000236 | 0.000060 |
-| f16 | CUDA | 0.001310 | 0.001550 | 0.000060 | 0.000404 | 0.000376 | 0.000160 |
-| f16 | Vulkan | 0.001140 | 0.001240 | 0.000142 | 0.000355 | 0.001221 | 0.000260 |
-| q8_0 | CPU | 0.005740 | 0.007010 | 0.000347 | 0.002449 | 0.002130 | 0.000950 |
-| q8_0 | CUDA | 0.003260 | 0.002410 | 0.000578 | 0.004071 | 0.004415 | 0.001340 |
-| q8_0 | Vulkan | 0.002640 | 0.002580 | 0.000581 | 0.003441 | 0.002857 | 0.001340 |
+| f16 | CPU | 0.000430 | 0.000540 | 0.000026 | 0.000236 | 0.000236 | 0.000050 |
+| f16 | CUDA | 0.001310 | 0.001550 | 0.000060 | 0.000404 | 0.000376 | 0.000130 |
+| f16 | Vulkan | 0.001140 | 0.001240 | 0.000142 | 0.000355 | 0.001221 | 0.000200 |
+| q8_0 | CPU | 0.005740 | 0.007010 | 0.000347 | 0.002449 | 0.002130 | 0.000770 |
+| q8_0 | CUDA | 0.003260 | 0.002410 | 0.000578 | 0.004071 | 0.004415 | 0.001060 |
+| q8_0 | Vulkan | 0.002640 | 0.002580 | 0.000581 | 0.003441 | 0.002857 | 0.001050 |
 
   **Refiner-only gate rows** (enabled whenever the torch reference dir carries
   `refiner_meta.json`; per-step `logz_in`, `out_logz`, `logz_refined` at
@@ -1467,9 +1516,9 @@ f16 is within 0.1% of torch on every depth / cloud metric
   (b) **2026-12-22 shipped refiner parity (`refine_steps=3` on BOTH sides,
   torch real v3 with flex_gemm shim, ETH3D `--subset 10`, 32 metric rows per
   tier, resolution_level=9 -> 960x960 head with >1024 z bins)**: f16 median
-  |Δ| 4.98e-5 / worst 0.00688 (fov_x mae, torch 3.37868 vs cpp 3.38556 / 0
+  |Δ| 4.82e-5 / worst 0.00688 (fov_x mae, torch 3.37868 vs cpp 3.38556 / 0
   rows > 1e-2; ETH3D depth_metric delta1 0.883461 vs 0.883242); q8_0 median
-  1.38e-4 / worst 0.07103 (fov_x deviation; depth_metric delta1 0.883461 vs
+  1.36e-4 / worst 0.07103 (fov_x deviation; depth_metric delta1 0.883461 vs
   0.880908; points_metric delta1 0.975047 vs 0.974549).
   Evidence: `benchmarks/results/moge3/compare_refiner_eth3d_s10*.json` +
   `official_refiner_eth3d_s10_2026-12-22.txt`; historical `compare_full*.json`.
@@ -1485,10 +1534,11 @@ f16 is within 0.1% of torch on every depth / cloud metric
   Triton shim/SPCONV TF32 pin): 5 configurations — teaser 518, NYUv2 518
   square, NYUv2 native 624x464, ETH3D native 2048x1365, KITTI native 1242x375
   (the native non-square cases run at 960-class head resolutions and exercise
-  z spans > 1024) — each with depth / mask / point-cloud / **normal** figures
-  plus a metrics table. f16 depth med_rel 0.00023-0.00319, points 0.00023-
-  0.00362, normal 0.00041-0.00265 (cosine >= 0.999997); q8_0 depth 0.00045-
-  0.02322, points 0.00043-0.02534, normal 0.00217-0.00908 (cosine >= 0.999971).
+  z spans > 1024; each table carries C++ CUDA + Vulkan arms) — each with
+  depth / mask / point-cloud / **normal** figures plus a metrics table. f16
+  depth med_rel 0.00023-0.00319, points 0.00023-0.00362, normal 0.00041-
+  0.00265 (cosine >= 0.999997); q8_0 depth 0.00045-0.02322, points 0.00043-
+  0.02534, normal 0.00217-0.00908 (cosine >= 0.999971).
   The teaser q8_0 cell (depth 0.02322) matches the historical Stage-A reading
   (0.02298) — the same metric_scale-amplified input-dependent effect documented
   for moge2 in RESULTS §12.7, not a refiner regression.
@@ -1659,6 +1709,44 @@ PYTHONPATH=<repo> python3 scripts/compare_official_demo.py \
 
 ## 8. Changes against the 2026-10-06 edition
 
+- **2026-12-22 final upstream-alignment audit + closure (MoGe-2 / MoGe-3)**:
+  MoGe-2 applies the official `mask_binary &= points[...,2] > 0` gate; C ABI
+  v4 added `mapggml_result.normal` and `return_per_step` per-step outputs; the
+  closure audit exposes the remaining official infer flags in CLI/C ABI v5
+  (`force_projection`, `apply_mask` default true with +inf outside mask,
+  `use_fp16`, runtime `refine_steps` override, per-call `return_per_step`),
+  supports monocular batch S>=1 (including per-batch refiner voxelization;
+  CUDA conv_transpose k==s 4-GEMM fast path gated to N==1 in patch 0002),
+  implements the official raw-image preprocessing protocol natively for
+  `--images`/`mapggml_run_images` (round() encoder grid + in-graph bilinear
+  antialias=True resize + original-size output; `--resolution-level` /
+  `--num-tokens` + C ABI setters), and makes the Sparse3DUNet builder fully
+  metadata-driven (arbitrary levels/downsample factors/channels/block counts;
+  shipped 5-level/2x config keeps the device index path and the pinned CUDA
+  fast-upload path; pinned buffers are unpinned before graph-B rebuild
+  reallocations, verified with a generic 3-level/ds=4 2-step run on all
+  backends). Evaluators use
+  `--apply-mask 0`/`apply_mask=0` serve token for the finite
+  `infer_for_evaluation` contract; `FEATURE_PARITY_AUDIT.md` §5a/§5b updated.
+- **2026-12-22 MoGe-3 Stage B/C: 3-step Sparse3DUNet sparse-3D depth refiner**:
+  the default converter now ships the 86 `refiner.*` -> `ref.*` tensors
+  (700-tensor GGUFs, `has_refiner=true`, `refine_steps=3`; `--no-refiner`
+  byte-reproduces the 614-tensor Stage-A file). C++ `MoGe2Impl`/`MoGe3Impl`
+  implement per-step re-voxelize (`round(logz*256)`, actual-span z tables, no
+  1024 cap), Sparse3DUNet graph (27-way im2col submconv, per-cell-count mean
+  pool, nearest upsample, encoder-feature conditioner), logz update and final
+  bilinear coord resize; CUDA device-side index build + standalone conv0 and
+  per-level pool counts in `0002-ggml-cuda.patch`, Vulkan device conv0 + host
+  index build, CPU host F32 SGEMM; F16-native refiner weights on GPU and q8_0
+  refiner dequant staging at load on CUDA/Vulkan/CPU. Gate 6/6 PASS incl.
+  per-step refiner-only rows (`gate_matrix_moge3_2026-12-22.txt`, calibration
+  `gate_moge3_refiner_calibration_2026-12-22.txt`); official ETH3D subset 10
+  refine_steps=3 parity (f16 worst |delta| 0.00688, q8_0 0.07103 fov_x);
+  native-aspect recon re-run (CUDA + Vulkan arms); same-session speed CUDA
+  91.7 ms f16 / 89.0 ms q8_0 vs 137.65 ms torch 3-step = 1.50x / 1.55x,
+  Vulkan 179.9 / 178.2 ms, CPU 5.18 / 5.45 s. HF `moge3-{f16,q8_0}.gguf`
+  replaced in place (700 tensors). Details: §3.11,
+  `MoGe-3_EVALUATION.md` sixth status update, `benchmarks/RESULTS.md` §45.
 - **2026-12-22 MoGe optional known-FoV input (official `infer(fov_x=...)`)**:
   `GeometricInputs::fov_x_deg` + fixed-focal `lm_shift_fixed()`; CLI
   `--fov-x deg` / `fov_x=deg` token on `--bin-list`/`--serve`; C ABI bumped to
@@ -1674,8 +1762,10 @@ PYTHONPATH=<repo> python3 scripts/compare_official_demo.py \
   the ABI to v3 with `fov_x_deg`.)
   converters retain every official geometric-encoder tensor (mapanything 896,
   pi3x 2289); `RuntimeOptions::geom_priors` selects native C++ branches
-  (images-only graph preserved); CLI/C ABI v2 added (ABI v3 on 2026-12-22
-  added `fov_x_deg`); official output contract
+  (images-only graph preserved); CLI/C ABI v2 added (ABI v3 added
+  `fov_x_deg`; ABI v4 added `mapggml_result.normal` + `return_per_step`
+  per-step fields for MoGe-3; current ABI v5 added
+  `mapggml_moge_infer_options` + image-grid setters); official output contract
   (`.ray_directions/.depth_along_ray/.depth_z/.intrinsics/.non_ambiguous_mask*`,
   mapanything `.local_points` = metric `pts3d_cam`, `.depth` = camera-z)
   emitted. Default fleet arm feeds mapanything / pi3x ALL available official

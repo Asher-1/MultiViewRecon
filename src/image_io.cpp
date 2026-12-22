@@ -298,4 +298,111 @@ bool load_images_official_views(const mapggml_image_view* views, int n,
                                height, width);
 }
 
+namespace {
+
+// Pack equal-sized RGB8 buffers into the (S,3,H,W) [0,1] funnel layout.
+bool images_raw_from_bufs(const std::vector<ImageBuf>& ims,
+                          std::vector<float>& out, int& height, int& width) {
+    if (ims.empty()) {
+        log_error("no raw input images");
+        return false;
+    }
+    height = ims[0].h;
+    width = ims[0].w;
+    for (size_t s = 1; s < ims.size(); s++) {
+        if (ims[s].h != height || ims[s].w != width) {
+            log_error("raw input images must share one (H,W) for the official "
+                      "batched infer() protocol, got %dx%d vs %dx%d",
+                      width, height, ims[s].w, ims[s].h);
+            return false;
+        }
+    }
+    const size_t hw = (size_t)height * width;
+    out.resize(ims.size() * 3 * hw);
+    for (size_t s = 0; s < ims.size(); s++) {
+        for (int c = 0; c < 3; c++) {
+            float* dst = out.data() + (s * 3 + (size_t)c) * hw;
+            const unsigned char* src = ims[s].px.data();
+            for (size_t i = 0; i < hw; i++)
+                dst[i] = (float)src[i * 3 + (size_t)c] / 255.0f;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool load_images_raw(const std::vector<std::string>& paths,
+                     std::vector<float>& out, int& height, int& width) {
+    if (paths.empty()) {
+        log_error("no input images");
+        return false;
+    }
+    std::vector<ImageBuf> ims;
+    ims.reserve(paths.size());
+    for (const auto& path : paths) {
+        int w = 0, h = 0, c = 0;
+        unsigned char* data = stbi_load(path.c_str(), &w, &h, &c, 3);
+        if (!data) {
+            log_error("stbi_load failed: %s", path.c_str());
+            return false;
+        }
+        ImageBuf im;
+        im.w = w;
+        im.h = h;
+        im.px.assign(data, data + (size_t)w * h * 3);
+        stbi_image_free(data);
+        ims.push_back(std::move(im));
+    }
+    return images_raw_from_bufs(ims, out, height, width);
+}
+
+bool load_images_raw_views(const mapggml_image_view* views, int n,
+                           std::vector<float>& out, int& height, int& width) {
+    if (!views || n <= 0) {
+        log_error("no input image views");
+        return false;
+    }
+    std::vector<ImageBuf> ims;
+    ims.reserve((size_t)n);
+    for (int i = 0; i < n; i++) {
+        ImageBuf im;
+        if (!view_to_rgb(views[i], im)) return false;
+        ims.push_back(std::move(im));
+    }
+    return images_raw_from_bufs(ims, out, height, width);
+}
+
+bool moge_official_grid(int height, int width, int patch_size,
+                        const int tokens_range[2], int resolution_level,
+                        int num_tokens_override, int& enc_h, int& enc_w,
+                        int& num_tokens) {
+    if (height <= 0 || width <= 0 || patch_size <= 0 || !tokens_range ||
+        tokens_range[0] <= 0 || tokens_range[1] < tokens_range[0]) {
+        log_error("invalid MoGe grid inputs (H=%d W=%d patch=%d)", height,
+                  width, patch_size);
+        return false;
+    }
+    if (num_tokens_override > 0) {
+        num_tokens = num_tokens_override;
+    } else {
+        if (resolution_level < 0) resolution_level = 9;
+        num_tokens = (int)(tokens_range[0] +
+                           ((double)resolution_level / 9.0) *
+                               (tokens_range[1] - tokens_range[0]));
+        if (num_tokens <= 0) num_tokens = tokens_range[0];
+    }
+    const double ar = (double)width / (double)height;
+    const int base_h = round_half_even(std::sqrt((double)num_tokens / ar));
+    const int base_w = round_half_even(std::sqrt((double)num_tokens * ar));
+    if (base_h < 1 || base_w < 1) {
+        log_error("invalid MoGe patch grid %dx%d (num_tokens=%d aspect=%g)",
+                  base_w, base_h, num_tokens, ar);
+        return false;
+    }
+    enc_h = base_h * patch_size;
+    enc_w = base_w * patch_size;
+    return true;
+}
+
 }  // namespace mapggml

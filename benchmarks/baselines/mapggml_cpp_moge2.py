@@ -29,7 +29,10 @@ PROTOCOL (identical to the torch baseline on both sides)
   does, and it is why the C++ focal/shift solve and force_projection run at the
   original resolution exactly like the official `infer()`.
 * `apply_mask=False` (the official `infer_for_evaluation` contract): the C++
-  CLI never masks points/depth with +inf, so nothing has to be undone here.
+  CLI defaults to the official `infer()` default apply_mask=True (+inf
+  outside the mask), so this baseline passes the explicit `apply_mask=0`
+  serve token; everything is then finite and unmasked like the torch
+  `infer_for_evaluation` path.
 * Optional oracle `fov_x` (official `infer(fov_x=...)`): when the harness
   passes GT `intrinsics` (eval_baseline `--oracle`), this baseline computes
   the same `fov_x = rad2deg(intrinsics_to_fov(K))` the official torch
@@ -118,13 +121,14 @@ class Baseline(MGEBaselineInterface):
         base_w = round((self.num_tokens * ar) ** 0.5)
         return base_h, base_w
 
-    def _ensure_server(self, enc_h: int, enc_w: int, out_h: int, out_w: int):
-        key = (enc_h, enc_w, out_h, out_w)
+    def _ensure_server(self, enc_h: int, enc_w: int, out_h: int, out_w: int,
+                       batch: int = 1):
+        key = (enc_h, enc_w, out_h, out_w, batch)
         if self._server is not None and self._server_key == key:
             return
         self.close()
         cmd = [self.cli, "--model", self.gguf, "--serve",
-               "--S", "1", "--H", str(enc_h), "--W", str(enc_w),
+               "--S", str(batch), "--H", str(enc_h), "--W", str(enc_w),
                "--out-size", str(out_h), str(out_w)]
         if self.f32_accuracy:
             cmd.append("--f32-accuracy")
@@ -167,7 +171,9 @@ class Baseline(MGEBaselineInterface):
         omit_batch_dim = image.dim() == 3
         if omit_batch_dim:
             image = image.unsqueeze(0)
-        assert image.shape[0] == 1, "MoGe-2 is monocular (batch must be 1)"
+        assert image.dim() == 4, (
+            f"image must be (3,H,W) or (S,3,H,W), got {tuple(image.shape)}")
+        batch = image.shape[0]
         img = image.to("cpu", torch.float32)
         _, _, out_h, out_w = img.shape
         base_h, base_w = self._grid(out_h, out_w)
@@ -176,7 +182,7 @@ class Baseline(MGEBaselineInterface):
         enc = F.interpolate(img, (enc_h, enc_w), mode="bilinear",
                             align_corners=False, antialias=True)
 
-        self._ensure_server(enc_h, enc_w, out_h, out_w)
+        self._ensure_server(enc_h, enc_w, out_h, out_w, batch)
         tmp = Path(self._tmp.name)
         frames_path = tmp / "frames.bin"
         prefix = tmp / "out"
@@ -190,7 +196,10 @@ class Baseline(MGEBaselineInterface):
             if fov_x.ndim > 0:
                 fov_x = fov_x.reshape(-1)[0]
             fov_tok = f" fov_x={float(fov_x.item())!r}"
-        self._server.stdin.write(f"{frames_path} {prefix}{fov_tok}\n")
+        # official infer_for_evaluation contract: apply_mask=False (finite
+        # unmasked points/depth; normal not zeroed outside the mask).
+        self._server.stdin.write(
+            f"{frames_path} {prefix}{fov_tok} apply_mask=0\n")
         self._server.stdin.flush()
         resp = self._server.stdout.readline().strip()
         if resp != "OK":
@@ -203,12 +212,12 @@ class Baseline(MGEBaselineInterface):
         dev = self.device
         out = {
             "points_metric": torch.from_numpy(
-                points.reshape(1, out_h, out_w, 3)),
+                points.reshape(batch, out_h, out_w, 3)),
             "depth_metric": torch.from_numpy(
-                depth.reshape(1, out_h, out_w)),
-            "intrinsics": torch.from_numpy(kn.reshape(1, 3, 3)),
+                depth.reshape(batch, out_h, out_w)),
+            "intrinsics": torch.from_numpy(kn.reshape(batch, 3, 3)),
             "mask": torch.from_numpy(
-                mask.reshape(1, out_h, out_w) > 0.5),
+                mask.reshape(batch, out_h, out_w) > 0.5),
         }
         if omit_batch_dim:
             out = {k: v.squeeze(0) for k, v in out.items()}

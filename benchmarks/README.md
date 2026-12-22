@@ -25,8 +25,9 @@ tables = 2026-11-27** (mapanything's q5_K column 2026-11-28); latency =
 2026-11-27 (mapanything 2026-11-28; prior-mode latency + images-only controls
 2026-12-21; CPU 2026-11-28). Latency was measured on a shared desktop RTX 4090
 (not an exclusive GPU) at S=2, steady-state P50. **MoGe-2 / MoGe-3 are monocular**
-(S=1, evaluated on the official MoGe harness 2026-12-08/09; latency from the
-2026-12-12 shipped sessions + a 2026-12-15 matched CPU session) — their
+(batch S>=1 supported; the archived numbers below were measured at S=1 on the
+official MoGe harness 2026-12-08/09; latency from the 2026-12-12 shipped
+sessions + a 2026-12-15 matched CPU session) — their
 numbers are in [../models/MODEL_CARDS.md](../models/MODEL_CARDS.md)
 §3.10-3.11 and their per-model charts below.
 
@@ -81,9 +82,12 @@ official geometric-encoder tensor (mapanything 896 tensors: `ray_dirs_encoder`
 `RuntimeOptions::geom_priors` bits select the graph branches (0 = images-only,
 bit-identical to the previous images-only path); CLI flags `--rays/--intrinsics/
 --depth/--depth-z/--poses/--pose-quats/--pose-trans/--is-metric-scale` + same
-`key=value` tokens on `--bin-list`/`--serve`; C ABI v3 adds
-`mapggml_prior_inputs` and `mapggml_run_*_priors` (v2 entry points; v3 adds
-MoGe `fov_x_deg`); output contract adds
+`key=value` tokens on `--bin-list`/`--serve`; C ABI v5 adds
+`mapggml_prior_inputs` (incl. MoGe `moge` options pointer) and
+`mapggml_run_*_priors` (v2 entry points; v3 added MoGe `fov_x_deg`; v4 added
+MoGe-3 `mapggml_result.normal` and optional `return_per_step` per-step fields;
+v5 adds `mapggml_moge_infer_options`, official infer flags and MoGe image-grid
+setters); output contract adds
 `.ray_directions.bin`, `.depth_along_ray.bin`, `.depth_z.bin`,
 `.non_ambiguous_mask*.bin`, mapanything `.intrinsics.bin` (mapanything
 `.local_points.bin` = metric `pts3d_cam`, `.depth.bin` = camera-z). Two-sided
@@ -275,12 +279,13 @@ random-walk covisibility sampler (seed 777, covisibility >= 0.025):
 - **Legacy 130-set 2-view parity**: 10 random walks per scene, 2 views
   (`bench_official_eth3d.py`); retained as the C++<->torch parity record.
 - Both use the same official metric functions (`get_all_info_for_metric_computation`
-  + `mapanything.utils.metrics`). MoGe-2 / MoGe-3 are monocular and use the
-  official MoGe harness (`--mg moge2` / `--mg moge3`) instead — see
+  + `mapanything.utils.metrics`). MoGe-2 / MoGe-3 are monocular (batch S>=1
+  supported; official harness/parity measurements use S=1) and use the official
+  MoGe harness (`--mg moge2` / `--mg moge3`) instead — see
   [../models/MODEL_CARDS.md](../models/MODEL_CARDS.md) §3.10-3.11. Both
   MoGe models also support the official optional known-FoV input
-  (`infer(fov_x=...)`: CLI `--fov-x` / `fov_x=` token / C ABI v3
-  `mapggml_prior_inputs.fov_x_deg`); two-sided `bench_moge_official.py
+  (`infer(fov_x=...)`: CLI `--fov-x` / `fov_x=` token / C ABI
+  `mapggml_prior_inputs.fov_x_deg`, field since v3); two-sided `bench_moge_official.py
   --oracle` ETH3D subset-10 parity is recorded in
   `results/moge{2,3}/fov_x_oracle_2026-12-22.txt` (worst |delta| <= 0.00249,
   fov_x delta <= 2.4e-6).

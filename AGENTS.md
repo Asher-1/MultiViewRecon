@@ -30,7 +30,8 @@
      build + fused refiner pool, `pad_replicate` mode, f16-GEMM FP32-accum
      (OPT-IN via `MAPGGML_F16_GEMM_ACC32`, pitfall #49), im2col adjacent-iow
      (BIT-EXACT, pitfall #50), k==s==2 convt-GEMM (NOT bit-exact, pitfall
-     #50), the 0.27.0 repoint hunks (pitfall #73), per-node device timestamps
+     #50; gated to N==1 since 2026-12-22 — the 4-GEMM flat layout was wrong
+     for batch N>1), the 0.27.0 repoint hunks (pitfall #73), per-node device timestamps
      (`%globaltimer`, instrumentation), standalone refiner level-0 conv0 index
      kernel and optional per-level pool counts (`pool_cnt_lvl`, NULL = legacy
      pi4 shared-count behavior; used by MoGe-3);
@@ -169,7 +170,12 @@ src/cli.cpp             arch-agnostic: read inputs -> builder.build -> compute -
     518 input), `meta.json` `refine_steps`, and `VGGTOutputs::{refiner_logz_in,
     refiner_out_logz, refiner_logz_refined, refiner_steps, refiner_h,
     refiner_w}`; with `refine_steps==0` nothing is written and the Stage-A file
-    set is unchanged.
+    set is unchanged. `--return-per-step` (RuntimeOptions::return_per_step +
+    VGGTOutputs::{point_steps, points_per_step, depth_per_step,
+    intrinsics_per_step}; also in C ABI v5) writes the official
+    `infer(return_per_step=True)` initial + per-refinement maps as
+    `.points_per_step{k}.bin` / `.depth_per_step{k}.bin` /
+    `.intrinsics_per_step{k}.bin` for k=0..refine_steps.
   A new model must fall into one of these families or explicitly extend
   ModelOutputs + the cli write-out branch. Token-consuming models (decoders
   built on top of the backbone tokens, e.g. QuerySplat) do not need a dump
@@ -192,10 +198,13 @@ src/cli.cpp             arch-agnostic: read inputs -> builder.build -> compute -
   `GeometricInputs` + `VGGTRuntime::run(images, geom*, out)`. CLI flags
   `--rays/--intrinsics/--depth/--depth-z/--poses/--pose-quats/--pose-trans/
   --is-metric-scale/--ignore-depth-scale/--ignore-pose-scale` (same keys as
-  `key=value` tokens on `--bin-list` / `--serve`); C ABI v3
-  `mapggml_prior_inputs`, `mapggml_run_frames_priors`,
-  `mapggml_run_images_priors` + result extras (v1 calls stay images-only;
-  current ABI v3 adds the MoGe `fov_x_deg` field below).
+  `key=value` tokens on `--bin-list` / `--serve`); C ABI v5
+  `mapggml_prior_inputs` (incl. `moge` options pointer),
+  `mapggml_run_frames_priors`, `mapggml_run_images_priors` + result extras
+  (v1 calls stay images-only; v3 added the MoGe `fov_x_deg` field; v4 added
+  `mapggml_result.normal` and `return_per_step` per-step fields / option
+  setter; v5 adds `mapggml_moge_infer_options` and the MoGe resolution_level
+  / num_tokens image-grid setters).
   MoGe-2/MoGe-3 additionally accept the official optional known horizontal
   FoV: `GeometricInputs::fov_x_deg` (degrees in (0,180)), CLI `--fov-x deg`
   or `fov_x=deg` on `--bin-list`/`--serve` lines, C ABI
@@ -205,6 +214,22 @@ src/cli.cpp             arch-agnostic: read inputs -> builder.build -> compute -
   official `bench_moge_official.py --oracle` (GT intrinsics -> fov_x on both
   sides): worst |delta| 0.00249 (moge2 f16) / 0.00197 (moge3 q8_0) on ETH3D
   subset 10.
+  **MoGe official infer() surface (2026-12-22 closure)**: all official infer
+  flags are native — `GeometricInputs::moge` / `MoGeInferOptions`
+  (force_projection default true; apply_mask default true = +inf outside mask
+  for points/depth and normal zeroed outside; refine_steps per-call runtime
+  override; use_fp16 graph precision mode -1 auto / 0 F32 / 1 F16
+  autocast-like; return_per_step per-call), CLI `--force-projection 0|1`,
+  `--apply-mask 0|1`, `--use-fp16 0|1`, `--refine-steps N`,
+  `--resolution-level`, `--num-tokens` (+ serve tokens); C ABI
+  `mapggml_moge_infer_options`. Monocular batch S>=1 is supported (per-batch
+  refiner voxelization; CUDA conv_transpose k==s 4-GEMM gated to N==1 in
+  patch 0002); MoGe `--images` / `mapggml_run_images*` implement the official
+  raw-image protocol (round() encoder grid + in-graph bilinear antialias=True
+  resize + output at original size). Sparse3DUNet builder is metadata-driven
+  (levels >=2, arbitrary downsample factors/channels/block counts; shipped
+  5-level 2x keeps the device index path). Evaluators use `--apply-mask 0` /
+  `apply_mask=0` for the finite infer_for_evaluation contract.
   Default fleet arm feeds mapanything/pi3x ALL available official ETH3D GT
   priors natively in C++ (oracle prior, explicitly labelled); the other five
   models have no prior path and remain images-only; images-only arms for the

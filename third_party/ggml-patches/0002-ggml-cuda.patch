@@ -199,7 +199,7 @@ index fea1cf9..982f779 100644
  #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && (CUBLAS_VER_MAJOR > 11 || (CUBLAS_VER_MAJOR == 11 && CUBLAS_VER_MINOR >= 2))
              if (cublas_workspace_sizes[device] == 0) {
 diff --git a/src/ggml-cuda/conv2d-transpose.cu b/src/ggml-cuda/conv2d-transpose.cu
-index 6cbd6f8..8aaaa6e 100644
+index 6cbd6f8..18c2d53 100644
 --- a/src/ggml-cuda/conv2d-transpose.cu
 +++ b/src/ggml-cuda/conv2d-transpose.cu
 @@ -67,6 +67,61 @@ static __global__ void conv2d_transpose_kernel(const float * __restrict__ input,
@@ -264,7 +264,7 @@ index 6cbd6f8..8aaaa6e 100644
  //input is (W, H, C_in, N), Kernel is (W, H, C_out, C_in)
  void ggml_cuda_conv_2d_transpose_p0(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      const ggml_tensor * kernel = dst->src[0];
-@@ -90,6 +145,21 @@ void ggml_cuda_conv_2d_transpose_p0(ggml_backend_cuda_context & ctx, ggml_tensor
+@@ -90,6 +145,25 @@ void ggml_cuda_conv_2d_transpose_p0(ggml_backend_cuda_context & ctx, ggml_tensor
      const int stride       = dst->op_params[0];
      const int batches      = input->ne[3];
  
@@ -274,8 +274,12 @@ index 6cbd6f8..8aaaa6e 100644
 +    // repacked, and the F32 case has no moge2/fleet consumer to pay for it.
 +    // Placed after `batches` so this hunk's 3-line lead context stays clear of
 +    // patch 0001's tail context in this file.
++    // Patch 0007: the 4-GEMM layout assumes input ne {in_w, in_h, c_in, N}
++    // with N==1 (X flattened as [Cin, NP] has the batch stride interleaved
++    // differently for N>1). Batched conv_transpose falls through to the
++    // generic k==s gather kernel, which handles the batch dimension.
 +    if (kernel->type == GGML_TYPE_F16 && stride == 2 &&
-+        kernel_w == stride && kernel_h == stride &&
++        kernel_w == stride && kernel_h == stride && batches == 1 &&
 +        getenv("MAPGGML_NO_CONVT_GEMM") == nullptr) {
 +        ggml_cuda_convt_gemm_ks(ctx, input_data, kernel_data, output_data,
 +                                input_w, input_h, output_w, output_h,
@@ -286,7 +290,7 @@ index 6cbd6f8..8aaaa6e 100644
      GGML_ASSERT(channels_in == kernel->ne[3]);
      GGML_ASSERT(stride > 0);
  
-@@ -102,6 +172,20 @@ void ggml_cuda_conv_2d_transpose_p0(ggml_backend_cuda_context & ctx, ggml_tensor
+@@ -102,6 +176,20 @@ void ggml_cuda_conv_2d_transpose_p0(ggml_backend_cuda_context & ctx, ggml_tensor
      const int total  = output_w * output_h * channels_out * batches;
      const int blocks = (total + CUDA_CONV2D_TRANSPOSE_BLOCK_SIZE - 1) / CUDA_CONV2D_TRANSPOSE_BLOCK_SIZE;
  
@@ -307,7 +311,7 @@ index 6cbd6f8..8aaaa6e 100644
      if (kernel->type == GGML_TYPE_F16) {
          conv2d_transpose_kernel<half><<<blocks, CUDA_CONV2D_TRANSPOSE_BLOCK_SIZE, 0, st>>>(
              input_data, (const half *) kernel_data, output_data, input_w, input_h, output_w, output_h, kernel_w,
-@@ -113,3 +197,120 @@ void ggml_cuda_conv_2d_transpose_p0(ggml_backend_cuda_context & ctx, ggml_tensor
+@@ -113,3 +201,120 @@ void ggml_cuda_conv_2d_transpose_p0(ggml_backend_cuda_context & ctx, ggml_tensor
              kernel_h, stride, channels_in, channels_out, batches);
      }
  }

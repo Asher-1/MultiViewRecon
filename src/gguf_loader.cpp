@@ -236,7 +236,19 @@ bool parse_meta(const gguf_context* g, VGGTMeta& m) {
                       g, (P + "refiner.decoder_blocks_per_level").c_str(),
                       m.moge_refiner_decoder_blocks_per_level) && rok;
             const int n_lv = (int)m.moge_refiner_model_channels.size();
-            if (!rok || n_lv < 1 ||
+            int df_prod = 1;
+            bool df_ok = true;
+            for (int f : m.moge_refiner_downsample_factors) {
+                df_ok = df_ok && (f > 1);
+                if (f > 1) df_prod *= f;
+            }
+            bool blocks_ok = true;
+            for (int b : m.moge_refiner_encoder_blocks_per_level)
+                blocks_ok = blocks_ok && (b >= 0);
+            for (int b : m.moge_refiner_decoder_blocks_per_level)
+                blocks_ok = blocks_ok && (b >= 0);
+            if (!rok || n_lv < 2 || !df_ok || !blocks_ok ||
+                df_prod != m.moge_refiner_encoder_downsample ||
                 (int)m.moge_refiner_downsample_factors.size() != n_lv - 1 ||
                 (int)m.moge_refiner_encoder_blocks_per_level.size() != n_lv ||
                 (int)m.moge_refiner_decoder_blocks_per_level.size() != n_lv - 1 ||

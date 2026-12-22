@@ -7,7 +7,7 @@ Reads exactly what the moge3 pipeline produces:
   benchmarks/results/moge3/gate_matrix_moge3_*.txt   gate matrix (6 cells)
   benchmarks/results/moge3/latency_moge3_*.json     bench_latency (cpp)
   benchmarks/results/moge3/bench_torch_moge3_*.json bench_torch_moge3 (torch)
-  benchmarks/results/moge3/ab/latency_moge2_*.json  same-session moge2 control
+  benchmarks/results/moge3/ab/latency_moge2_*.json  historical Stage-A moge2 control
   benchmarks/results/moge3/config_<tag>.skipped.txt benchmarks with no local data
   benchmarks/charts/moge3/recon_comparison*.md      reconstruction tables
 
@@ -79,23 +79,25 @@ def parse_gate(path):
 
 
 def latency_rows():
-    """-> [(model, backend, quant, p50_ms)] for moge3 + the moge2 control.
+    """-> [(model, backend, quant, p50_ms)] for moge3 (+ historical moge2).
 
     The model key is the BARE name ("moge2"), not a decorated label, so the
-    ratio table can match it against a persisted torch arm; the table's caption
-    explains that the moge2 rows are same-session controls.
+    ratio table can match it against a persisted torch arm.
+
+    The refiner-tagged moge3 rows (2026-12-22) are preferred over the
+    historical Stage-A files. The `ab/latency_moge2_*.json` controls were
+    measured alongside the 2026-12-09 Stage-A run, NOT the 2026-12-22 refiner
+    session, so they are only included when the report falls back to the
+    Stage-A rows; mixing them into the refiner-tier table would label two
+    different sessions as one same-session comparison.
     """
     rows = []
-    for model, pattern in (("moge3", RES.glob("latency_moge3_*.json")),
-                           ("moge2", RES.glob("ab/latency_moge2_*.json"))):
-        files = sorted(pattern)
-        if model == "moge3":
-            # Prefer the shipped refiner-tagged latency runs over the historical
-            # Stage-A files (otherwise both sets would overwrite each other in
-            # the same chart table).
-            refi = [p for p in files if "_refiner_" in p.name]
-            if refi:
-                files = refi
+    all_m3 = sorted(RES.glob("latency_moge3_*.json"))
+    refi = [p for p in all_m3 if "_refiner_" in p.name]
+    sets = [("moge3", refi or all_m3)]
+    if not refi:
+        sets.append(("moge2", sorted(RES.glob("ab/latency_moge2_*.json"))))
+    for model, files in sets:
         for p in files:
             d = json.loads(p.read_text())
             if int(d.get("S", 2)) != 1:
@@ -153,7 +155,7 @@ def official_section(L):
         if not rows:
             continue
         deltas = sorted(r["abs_delta"] for r in rows)
-        med = deltas[len(deltas) // 2]
+        med = statistics.median(deltas)
         worst = max(rows, key=lambda r: r["abs_delta"])
         over = [r for r in rows if r["abs_delta"] > 1e-2]
         is_ref = tag.startswith("refiner")
@@ -315,11 +317,13 @@ def latency_section(L):
           "3-step refiner + final coordinate resize. The official torch "
           "refiner is flex_gemm/CUDA-only, so no torch CPU arm exists for "
           "the refiner tier (the CPU rows are cpp-only).", "",
-          "The `moge2` rows are same-session controls from "
-          "`benchmarks/results/moge3/ab/` (see its README), NOT moge2's shipped "
-          "numbers — they exist so the moge2-vs-moge3 delta here is "
-          "like-for-like.", "",
           "| model | backend | quant | p50 ms |", "| --- | --- | --- | --- |"]
+    if any(m == "moge2" for m, *_ in cpp):
+        L[-2:-2] = [
+            "The `moge2` rows are same-session controls from "
+            "`benchmarks/results/moge3/ab/` (see its README), NOT moge2's "
+            "shipped numbers — they exist so the moge2-vs-moge3 delta here is "
+            "like-for-like.", ""]
     for model, b, q, ms in cpp:
         L.append(f"| {model} | {b} | {q} | {ms:.1f} |")
     for model, dev, ms, params in torch:

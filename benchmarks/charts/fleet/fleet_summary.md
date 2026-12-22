@@ -71,11 +71,11 @@ Images-only per-view sweep (f16; 2 → 4 → 8 → 16 views):
 
 | Model | Official optional geometric modalities | C++ integration | Default comparison arm |
 |---|---|---|---|
-| mapanything | camera calibration (intrinsics→rays), depth (`depth_along_ray` / `depth_z`), camera poses (quats/trans), metric-scale flags | native optional branches in GGUF graph + CLI + C ABI v3 | ALL available ETH3D GT priors: rays + depth_along_ray + camera pose quats/trans + metric scale |
-| pi3x | calibration (`intrinsics` / rays), z-depth maps, camera poses | native optional branches in GGUF graph + CLI + C ABI v3 | ALL available ETH3D GT priors: pixel intrinsics + z-depth + camera poses |
+| mapanything | camera calibration (intrinsics→rays), depth (`depth_along_ray` / `depth_z`), camera poses (quats/trans), metric-scale flags | native optional branches in GGUF graph + CLI + C ABI v5 | ALL available ETH3D GT priors: rays + depth_along_ray + camera pose quats/trans + metric scale |
+| pi3x | calibration (`intrinsics` / rays), z-depth maps, camera poses | native optional branches in GGUF graph + CLI + C ABI v5 | ALL available ETH3D GT priors: pixel intrinsics + z-depth + camera poses |
 | vggt-omega / pi4 / pi3 / vggt-1b / dust3r | no official geometric-prior input path | n.a. | images-only |
 
-Both prior-capable models are integrated natively in C++: the converters keep every official geometric-encoder tensor (mapanything `ray_dirs_encoder`, `depth_encoder`, `depth_scale_encoder`, `cam_rot_encoder`, `cam_trans_encoder`, `cam_trans_scale_encoder`, `fusion_norm_layer`; pi3x `ray_embed`, `depth_encoder`, `depth_emb`, `pose_inject_blk`). `RuntimeOptions::geom_priors` selects the graph branches at build time; with 0 the images-only graph and latency are unchanged. The CLI adds `--rays/--intrinsics/--depth/--depth-z/--poses/--pose-quats/--pose-trans/--is-metric-scale` plus `--bin-list` `key=value` tokens; the C ABI adds `mapggml_prior_inputs` and `mapggml_run_frames_priors` / `mapggml_run_images_priors` (ABI v3).
+Both prior-capable models are integrated natively in C++: the converters keep every official geometric-encoder tensor (mapanything `ray_dirs_encoder`, `depth_encoder`, `depth_scale_encoder`, `cam_rot_encoder`, `cam_trans_encoder`, `cam_trans_scale_encoder`, `fusion_norm_layer`; pi3x `ray_embed`, `depth_encoder`, `depth_emb`, `pose_inject_blk`). `RuntimeOptions::geom_priors` selects the graph branches at build time; with 0 the images-only graph and latency are unchanged. The CLI adds `--rays/--intrinsics/--depth/--depth-z/--poses/--pose-quats/--pose-trans/--is-metric-scale` plus `--bin-list` `key=value` tokens; the C ABI adds `mapggml_prior_inputs` and `mapggml_run_frames_priors` / `mapggml_run_images_priors` (ABI v5).
 
 | Model | arm | pointmaps | z_depth | ATE | AUC@5 | rot° | metric_scale |
 |---|---|---|---|---|---|---|---|

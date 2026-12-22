@@ -72,9 +72,10 @@ precondition for the int32 serialisation, unchanged by this shim.
 Scope
 -----
 This bug is INERT at `refine_steps=0`: no Triton kernel is compiled, so
-MoGe-3's shipped Stage-A gate (6/6), official-harness and reconstruction
+MoGe-3's historical Stage-A gate (6/6), official-harness and reconstruction
 numbers are unaffected. It bites only once the refiner actually runs, which
-is why it survived until Stage B started.
+is why it survived until Stage B started (the shipped 2026-12-22 refiner tier
+uses this shim on the torch side).
 
 `SparsePool3d` is NOT affected (its reduction runs off the cache's CSR
 segments, derived from already-materialised edges), and neither is the real

@@ -52,19 +52,11 @@ LAYOUTS (iron rule 4)
 
 NORMAL-MASK ASYMMETRY (read before comparing normals)
 ------------------------------------------------------
-Both sides run `apply_mask=False`, but they do NOT agree on what that means
-for the normal map:
-
-* torch (`v2.py` `infer`) leaves `normal` UNMASKED when `apply_mask=False` —
-  the `torch.where(mask_binary, normal, 0)` line is inside the `apply_mask`
-  branch.
-* the C++ CLI always writes `F.normalize(...)` and zeroes the normal outside
-  the mask, because a zero vector is the only sane thing to put in a file for
-  an invalid pixel.
-
-So the normal comparison is restricted to pixels where BOTH masks are valid.
-Comparing the full frame would score the C++'s deliberate zeros against real
-unit vectors and report a "regression" that is purely a serialization choice.
+Both sides run `apply_mask=False` (the C++ side by explicit `--apply-mask 0`),
+so both leave points/depth finite and normal unmasked (official `infer`
+leaves `F.normalize` untouched when apply_mask is False). The normal
+comparison is still restricted to pixels where BOTH masks are valid, which is
+where the predicted normal is meaningful.
 """
 import argparse
 import os
@@ -196,7 +188,7 @@ def run_cpp(cli, gguf, image, res, out_size=None):
         prefix = str(Path(td) / "out")
         cmd = [cli, "--model", gguf, "--bin", str(frames),
                "--H", str(image.shape[-2]), "--W", str(image.shape[-1]),
-               "--S", "1", "--out-prefix", prefix]
+               "--S", "1", "--apply-mask", "0", "--out-prefix", prefix]
         if out_size is not None:
             cmd += ["--out-size", str(out_size[0]), str(out_size[1])]
         proc = subprocess.run(cmd, capture_output=True, text=True,

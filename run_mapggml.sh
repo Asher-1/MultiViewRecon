@@ -31,9 +31,10 @@
 #   pi4         4D scene geometry with METRIC scale + point tracking
 #               (--tracking: tracks/visibility/conf/dynamic_mask/tracks_3d).
 #   moge2       MoGe-2 (vitl): MONOCULAR affine-invariant point map +
-#               recovered intrinsics + metric scale. S is forced to 1 (the
-#               builder rejects S != 1) and the resolution is fixed at 518
-#               (37x37 patch grid = the trained pos_embed size).
+#               recovered intrinsics + metric scale. Batch S>=1 is supported
+#               (multiple --images / --views); resolution defaults to 518
+#               (37x37 patch grid); --images uses the official infer()
+#               round() grid + antialias resize protocol natively.
 #   moge3       MoGe-3 (vitl): the same monocular contract as moge2 PLUS an
 #               L2-normalized normal map (.normal.bin) and the Sparse3DUNet
 #               depth refiner (Stage B/C: refine_steps=3, 700 tensors in the
@@ -62,7 +63,7 @@
 #   --models LIST                          model aliases, space/comma separated:
 #                                          512 416 text        (vggt-omega variants)
 #                                          vggt-1b pi3 pi3x mapanything dust3r pi4
-#                                          moge2 moge3 (monocular, S forced to 1)
+#                                          moge2 moge3 (monocular, batch S>=1)
 #                                          or "all" (= every model above)
 #                                          (default 512 = vggt-omega, the
 #                                          most accurate model)
@@ -431,9 +432,6 @@ cmd_infer() {
               --warmup "$WARMUP" --repeats "$REPEATS")
   [[ -n "${RESIZE_MODE:-}" ]] && args+=(--resize-mode "$RESIZE_MODE")
   local family; family="$(model_field "$m0" 1)"
-  # MoGe-2 is monocular: the builder hard-fails S != 1, so force it
-  # regardless of --views / the image count.
-  [[ "$family" == "moge2" || "$family" == "moge3" ]] && s=1
   if [[ -n "${FOV_X:-}" ]]; then
     [[ "$family" == "moge2" || "$family" == "moge3" ]] || die "--fov-x is only supported for moge2/moge3 (got: $family)"
     args+=(--fov-x "$FOV_X")
@@ -545,7 +543,9 @@ cmd_gate() {
   local h="$res"; [[ "${H:-0}" -gt 0 ]] && h="$H"
   local w="$res"; [[ "${W:-0}" -gt 0 ]] && w="$W"
   local s=2; [[ "${S:-0}" -gt 0 ]] && s="$S"
-  # MoGe-2 is monocular (the builder hard-fails S != 1)
+  # The cached MoGe gate reference (spy_torch_moge{2,3}.py) is generated at
+  # S=1; batch S>=1 is covered by tests/test_moge_fov_capi and the C ABI
+  # batch parity runs.
   [[ "$family" == "moge2" || "$family" == "moge3" ]] && s=1
   local frames="/tmp/vggt_smoke/frames_${res}.bin"
   local want_bytes=$(( s * 3 * h * w * 4 ))
@@ -651,8 +651,12 @@ cmd_bench() {
   local h="$res"; [[ "${H:-0}" -gt 0 ]] && h="$H"
   local w="$res"; [[ "${W:-0}" -gt 0 ]] && w="$W"
   local s=2; [[ "${S:-0}" -gt 0 ]] && s="$S"
-  # MoGe-2 is monocular (the builder hard-fails S != 1)
-  [[ "$(model_field "$m0" 1)" == "moge2" || "$(model_field "$m0" 1)" == "moge3" ]] && s=1
+  # MoGe mono default is S=1 (the historical latency protocol); an explicit
+  # --S N is honored now that the runtime supports batch S>=1.
+  local fam; fam="$(model_field "$m0" 1)"
+  if [[ "$fam" == "moge2" || "$fam" == "moge3" ]]; then
+    s=1; [[ "${S:-0}" -gt 0 ]] && s="$S"
+  fi
   local frames="/tmp/vggt_smoke/frames_${h}x${w}x${s}.bin"
   local want_bytes=$(( s * 3 * h * w * 4 ))
   if [[ -f "$frames" && $(stat -c%s "$frames") -ne "$want_bytes" ]]; then

@@ -30,7 +30,7 @@ extern "C" {
 
 /* Binary contract of this header. The implementation returns it; bump when
  * any struct layout or function signature changes. */
-#define MAPGGML_CAPI_ABI_VERSION 3
+#define MAPGGML_CAPI_ABI_VERSION 5
 MAPGGML_CAPI int mapggml_abi_version(void);
 
 /* ---- borrowed image view (layout-compatible with AICore's
@@ -58,9 +58,31 @@ typedef struct mapggml_image_view {
  * geometry width/height of the call (for mapggml_run_images: the model's
  * processed H/W, not the raw image dimensions). Every pointer is optional.
  * Supplying any pointer prior requires the architecture to support it
- * (mapanything or pi3x); MoGe-2 / MoGe-3 accept ONLY `fov_x_deg` and reject
- * pointer priors; other architectures reject the call instead of ignoring
- * the inputs. `fov_x_deg` cannot be combined with pointer priors. */
+ * (mapanything or pi3x); MoGe-2 / MoGe-3 accept only `fov_x_deg` and the
+ * optional `moge` infer-options pointer and reject pointer priors; other
+ * architectures reject explicit settings instead of ignoring the inputs.
+ * `fov_x_deg` cannot be combined with pointer priors. */
+/* MoGe-2 / MoGe-3 official infer() switches (all -1 = official default or
+ * GGUF metadata). Used via mapggml_prior_inputs.moge below. */
+typedef struct mapggml_moge_infer_options {
+    /* -1/1 = True (official default: rebuild points from depth+intrinsics),
+     * 0 = False (keep affine points with the z shift). */
+    int32_t force_projection;
+    /* -1/1 = True (official default: +inf outside mask for points/depth,
+     * zero outside mask for normal), 0 = False (unmasked finite maps). */
+    int32_t apply_mask;
+    /* -1 = GGUF metadata moge3.refine_steps; >=0 = official
+     * infer(refine_steps=...) runtime override (MoGe-3; 0 disables). */
+    int32_t refine_steps;
+    /* -1 = auto (GGUF tier native), 0 = force F32 compute path,
+     * 1 = force F16 autocast-like compute path (official
+     * infer(use_fp16=...); GPU backends). */
+    int32_t use_fp16;
+    /* -1 = mapggml_options_set_return_per_step value; 0/1 per-call override
+     * (MoGe-3). */
+    int32_t return_per_step;
+} mapggml_moge_infer_options;
+
 typedef struct mapggml_prior_inputs {
     /* Camera-frame ray directions [n * H * W * 3] (unit or raw; normalized
      * internally like official preprocessing). Alternative to intrinsics. */
@@ -94,6 +116,11 @@ typedef struct mapggml_prior_inputs {
      * focal is estimated from the point map). Must be the only prior field
      * supplied; other architectures reject it. */
     float fov_x_deg;
+    /* Optional MoGe-2 / MoGe-3 official infer() switches (NULL preserves
+     * defaults: force_projection=1, apply_mask=1, refine_steps=metadata,
+     * use_fp16=auto). Other architectures reject explicit non-default
+     * values; may be supplied alone (no pointer priors) on MoGe. */
+    const mapggml_moge_infer_options* moge;
 } mapggml_prior_inputs;
 
 /* ---- options (opaque, heap-allocated, value semantics; all setters are
@@ -112,14 +139,17 @@ MAPGGML_CAPI void mapggml_options_set_device(mapggml_options* opts,
 /* 0 = backend default thread count (CPU backend only). */
 MAPGGML_CAPI void mapggml_options_set_threads(mapggml_options* opts,
                                               int n_threads);
-/* Preprocess longest-side target before inference. 0 (the default) uses
- * the checkpoint's nominal resolution (mapggml_default_image_size);
- * non-zero values are clamped to a patch multiple. Matches the official
- * demo image_resolution. */
+/* Preprocess longest-side target before inference for non-MoGe models.
+ * 0 (the default) uses the checkpoint's nominal resolution
+ * (mapggml_default_image_size); non-zero values are clamped to a patch
+ * multiple. Matches the official demo image_resolution. Ignored by the MoGe
+ * image entry points, which use the official infer() image protocol
+ * (resolution_level / num_tokens options below). */
 MAPGGML_CAPI void mapggml_options_set_image_size(mapggml_options* opts,
                                                  int image_size);
 /* "balanced" (official default) or "max_size". NULL/empty keeps the current
- * value. Only affects the image-view entry points. */
+ * value. Only affects the non-MoGe image-view entry points; MoGe uses the
+ * official raw-image infer() protocol. */
 MAPGGML_CAPI void mapggml_options_set_resize_mode(mapggml_options* opts,
                                                   const char* mode);
 /* f32-accuracy profile for the GPU backends (default 1, torch parity):
@@ -131,6 +161,19 @@ MAPGGML_CAPI void mapggml_options_set_resize_mode(mapggml_options* opts,
  * with depth on pi3x/Vulkan rejects f32_accuracy=0. */
 MAPGGML_CAPI void mapggml_options_set_f32_accuracy(mapggml_options* opts,
                                                    int enable);
+/* MoGe-3: populate mapggml_result's per-step outputs (official
+ * infer(return_per_step=True)); default 0. Ignored by other architectures. */
+MAPGGML_CAPI void mapggml_options_set_return_per_step(mapggml_options* opts,
+                                                      int enable);
+/* MoGe image entry points (mapggml_run_images*): official infer()
+ * resolution_level (default 9). Ignored by other architectures and by the
+ * preprocessed-frames entry points. */
+MAPGGML_CAPI void mapggml_options_set_resolution_level(mapggml_options* opts,
+                                                       int level);
+/* MoGe image entry points: explicit official infer() num_tokens override;
+ * 0 (default) derives it from resolution_level and the checkpoint range. */
+MAPGGML_CAPI void mapggml_options_set_num_tokens(mapggml_options* opts,
+                                                 int num_tokens);
 
 /* ---- context lifecycle ---- */
 
@@ -207,9 +250,12 @@ typedef struct mapggml_result {
      * NULL when the model has no point head. */
     const float* points;
 
-    /* mapanything only: sigmoid mask probability [n*H*W]. */
+    /* mapanything: sigmoid mask probability [n*H*W]; moge2/moge3: binary
+     * validity mask 0/1 [n*H*W] (moge3 folds the official depth>0 gate). */
     const float* mask;
-    /* mapanything only: metric scale, exp of the scale-token head ([1]). */
+    /* mapanything: metric scale, exp of the scale-token head ([1] = [n]).
+     * moge2 / moge3: per-view metric scale, exp of the scale-token head
+     * ([n_views], view-major; [1] when n_views == 1). */
     const float* scale;
     /* vggt-omega text-alignment variant only: L2-normalized language-aligned
      * embedding [2048]. Empty (NULL, 0) otherwise. */
@@ -233,12 +279,29 @@ typedef struct mapggml_result {
      * [n*H*W] and the raw logits [n*H*W] (mapanything only). */
     const float* non_ambiguous_mask;
     const float* non_ambiguous_mask_logits;
+    /* L2-normalized normal map [n*H*W*3] (moge3; official infer() `normal`,
+     * zero outside the validity mask). NULL for every other model. */
+    const float* normal;
+    /* MoGe-3 optional per-step outputs (mapggml_options_set_return_per_step):
+     * point_steps = refine_steps + 1 (initial + each refinement; 0 when not
+     * requested or for other architectures). Step-major flat layouts:
+     * points_per_step [point_steps * n*H*W*3], depth_per_step
+     * [point_steps * n*H*W], intrinsics_per_step [point_steps * n*9]. */
+    int32_t point_steps;
+    const float* points_per_step;
+    const float* depth_per_step;
+    const float* intrinsics_per_step;
 } mapggml_result;
 
-/* Multi-view inference from DECODED images (borrowed views; the official
- * balanced/max_size preprocessing runs inside, including white padding of
- * mixed sizes). n_views >= 1; every view must be non-NULL with positive
- * dimensions. Returns 0 ok, -1 error (mapggml_last_error). */
+/* Multi-view inference from DECODED images (borrowed views). For MoGe-2 /
+ * MoGe-3 this implements the official infer() image protocol: the raw image
+ * is resized in-graph to the round() encoder grid with bilinear
+ * antialias=True (resolution_level / num_tokens options), the head output is
+ * resized to the ORIGINAL image size, and all views must share one (H,W) for
+ * the official batched forward. Other architectures keep the official
+ * balanced/max_size preprocessing with white padding of mixed sizes.
+ * n_views >= 1; every view must be non-NULL with positive dimensions.
+ * Returns 0 ok, -1 error (mapggml_last_error). */
 MAPGGML_CAPI int mapggml_run_images(void* ctx,
                                     const mapggml_image_view* views,
                                     int n_views,
@@ -246,7 +309,9 @@ MAPGGML_CAPI int mapggml_run_images(void* ctx,
 
 /* Multi-view inference from preprocessed frames — the bit-exact parity path
  * (same contract as the CLI --bin feed): frames_f32 is n*3*H*W floats in
- * [0,1], torch (n,3,H,W) order. The result's height/width echo H/W. */
+ * [0,1], torch (n,3,H,W) order. The result's height/width echo H/W. MoGe-2 /
+ * MoGe-3 support monocular batch n >= 1 (per-sample postprocess); the
+ * convenience official image preprocessing lives in mapggml_run_images. */
 MAPGGML_CAPI int mapggml_run_frames(void* ctx, const float* frames_f32,
                                     int n_views, int height, int width,
                                     mapggml_result* out);
@@ -258,6 +323,9 @@ MAPGGML_CAPI int mapggml_run_frames(void* ctx, const float* frames_f32,
 MAPGGML_CAPI int mapggml_run_frames_priors(
     void* ctx, const float* frames_f32, int n_views, int height, int width,
     const mapggml_prior_inputs* priors, mapggml_result* out);
+/* For mapggml_run_images_priors on MoGe, an optional moge options block in
+ * priors supplies the official infer() flags; it may be supplied alone (no
+ * pointer priors) and combine with fov_x_deg. */
 MAPGGML_CAPI int mapggml_run_images_priors(
     void* ctx, const mapggml_image_view* views, int n_views,
     const mapggml_prior_inputs* priors, mapggml_result* out);

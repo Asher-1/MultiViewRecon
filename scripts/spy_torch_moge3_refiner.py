@@ -22,6 +22,7 @@ USAGE (flex_gemm is a Triton extension, so this needs the CUDA interpreter):
     /tmp/mapggml/ref/moge3_ref1 1
 
   argv: <frames.bin> <H> <W> <S> <out_dir> [refine_steps=1] [num_tokens]
+  S >= 1 is supported (monocular batch; per-step dumps carry the full S axis).
 
 WHAT IS DUMPED
 --------------
@@ -120,7 +121,7 @@ frames_bin, H, W, S, out_dir = (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]),
                                 int(sys.argv[4]), sys.argv[5])
 STEPS = int(sys.argv[6]) if len(sys.argv) > 6 else 1
 NUM_TOKENS = int(sys.argv[7]) if len(sys.argv) > 7 else None
-assert S == 1, f"MoGe-3 is monocular: S must be 1, got {S}"
+assert S >= 1, f"MoGe-3 batch must be >= 1, got {S}"
 assert STEPS >= 1, ("this reference exists to dump the refiner residual; "
                     f"refine_steps must be >= 1, got {STEPS} "
                     "(use spy_torch_moge3.py for the Stage-A steps=0 ref)")
@@ -253,8 +254,8 @@ save("intrinsics", out["intrinsics"].cpu().numpy())      # (S,3,3)
 # v3's infer() does NOT return metric_scale (it only folds it into points /
 # depth); forward() does, as scale_head(cls_token).squeeze(1).exp() -- the same
 # quantity spy_torch_moge3.py dumps through a scale_head hook.
-save("scale", np.array([float(fwd["metric_scale"].reshape(-1)[0])],
-                       dtype=np.float32))
+save("scale", np.asarray(fwd["metric_scale"].detach().float().cpu(),
+                      dtype=np.float32).reshape(-1))
 
 # host-side solver internals (not part of the gate).
 with torch.no_grad():

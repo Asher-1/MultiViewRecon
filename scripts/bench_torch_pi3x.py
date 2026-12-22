@@ -43,7 +43,8 @@ def main() -> None:
                          "pair-wise naver model (S must be 2, use a /16 "
                          "resolution such as 512; inputs are the raw [0,1] "
                          "frames, the official ImgNorm is applied inside); "
-                         "moge2 is the MONOCULAR MoGe-2 (S must be 1) and "
+                         "moge2 is the MONOCULAR MoGe-2 (batch S>=1, default "
+                         "S=2 is supported) and "
                          "times the full official infer() — encoder + heads + "
                          "the scipy focal/shift solve + force_projection — "
                          "which is exactly what the C++ run() covers")
@@ -124,16 +125,16 @@ def main() -> None:
         # call is the full user-facing infer(), i.e. everything the C++
         # MoGe2Impl::run() covers (graph compute + host focal/shift solve +
         # force_projection), so the two harnesses measure the same work.
+        # Batch S>=1 mirrors the C++ builder's monocular batch contract.
         import sys
         sys.path.insert(0, str(CPP / "third_party" / "moge-src"))
         from moge.model.v2 import MoGeModel
-        assert args.S == 1, "moge2 is monocular: S must be 1"
         ckpt = args.ckpt or str(CPP / "models/pytorch/moge2/model.pt")
         frames = np.fromfile(args.frames, dtype=np.float32)
         per = 3 * args.H * args.W
-        assert frames.size >= per, "frames file too small"
-        imgs = torch.from_numpy(frames[:per].copy()) \
-                    .reshape(1, 3, args.H, args.W)
+        assert frames.size >= args.S * per, "frames file too small"
+        imgs = torch.from_numpy(frames[:args.S * per].copy()) \
+                    .reshape(args.S, 3, args.H, args.W)
         model = MoGeModel.from_pretrained(ckpt).eval().requires_grad_(False)
         num_tokens = (args.H // 14) * (args.W // 14)
 

@@ -39,6 +39,9 @@ struct Options {
     int image_size = 0;  // 0 = checkpoint's nominal resolution
     std::string resize_mode = "balanced";
     int f32_accuracy = 1;  // GPU f32-accuracy profile (vulkan + cuda)
+    int return_per_step = 0;  // MoGe-3 official infer(return_per_step=True)
+    int resolution_level = 9;  // MoGe official infer(resolution_level=...)
+    int num_tokens = 0;        // MoGe official infer(num_tokens=...) (0 auto)
 };
 
 // Session: one GGUF checkpoint + a lazily (re)built runtime for the current
@@ -50,12 +53,18 @@ struct Ctx {
     Backend backend;
     std::unique_ptr<VGGTRuntime> runtime;
     int cur_s = 0, cur_h = 0, cur_w = 0;
+    int cur_pre_h = 0, cur_pre_w = 0, cur_out_h = 0, cur_out_w = 0;
+    int cur_use_fp16 = -2;
     unsigned cur_bits = 0;
     Options opts;
 
-    bool ensure_runtime(int s, int h, int w, unsigned bits) {
+    bool ensure_runtime(int s, int h, int w, unsigned bits, int pre_h = 0,
+                        int pre_w = 0, int out_h = 0, int out_w = 0,
+                        int use_fp16 = -1) {
         if (runtime && cur_s == s && cur_h == h && cur_w == w &&
-            cur_bits == bits)
+            cur_bits == bits && cur_pre_h == pre_h && cur_pre_w == pre_w &&
+            cur_out_h == out_h && cur_out_w == out_w &&
+            cur_use_fp16 == use_fp16)
             return true;
         if ((bits & kGeomPriorDepth) && model &&
             model->meta.architecture == "pi3x" &&
@@ -67,9 +76,17 @@ struct Ctx {
         }
         runtime.reset();
         cur_s = cur_h = cur_w = 0;
+        cur_pre_h = cur_pre_w = cur_out_h = cur_out_w = 0;
+        cur_use_fp16 = -2;
         cur_bits = 0;
         RuntimeOptions ropts;
         ropts.geom_priors = bits;
+        ropts.return_per_step = opts.return_per_step != 0;
+        ropts.moge_use_fp16 = use_fp16;
+        ropts.moge_pre_height = pre_h;
+        ropts.moge_pre_width = pre_w;
+        ropts.out_height = out_h;
+        ropts.out_width = out_w;
         runtime.reset(new VGGTRuntime(*model, backend, s, h, w, ropts));
         if (!runtime->valid()) {
             runtime.reset();
@@ -78,6 +95,11 @@ struct Ctx {
         cur_s = s;
         cur_h = h;
         cur_w = w;
+        cur_pre_h = pre_h;
+        cur_pre_w = pre_w;
+        cur_out_h = out_h;
+        cur_out_w = out_w;
+        cur_use_fp16 = use_fp16;
         cur_bits = bits;
         return true;
     }
@@ -140,7 +162,9 @@ void assemble_result(const GGUFModel& model, const VGGTOutputs& o, int S,
     out->local_points = dup(o.local_points);
     out->points = dup(o.world_points);
     out->mask = dup(o.mask);
-    if (o.metric_scale > 0.0f) {
+    if (!o.metric_scales.empty()) {
+        out->scale = dup(o.metric_scales);
+    } else if (o.metric_scale > 0.0f) {
         float* p = (float*)malloc(sizeof(float));
         if (p) *p = o.metric_scale;
         out->scale = p;
@@ -157,6 +181,13 @@ void assemble_result(const GGUFModel& model, const VGGTOutputs& o, int S,
     out->intrinsics = dup(o.intrinsics);
     out->non_ambiguous_mask = dup(o.non_ambiguous_mask);
     out->non_ambiguous_mask_logits = dup(o.non_ambiguous_mask_logits);
+    // MoGe-3 normal head (official infer() `normal`); empty/NULL otherwise.
+    out->normal = dup(o.normal);
+    // MoGe-3 official infer(return_per_step=True) per-step outputs.
+    out->point_steps = (int32_t)o.point_steps;
+    out->points_per_step = dup(o.points_per_step);
+    out->depth_per_step = dup(o.depth_per_step);
+    out->intrinsics_per_step = dup(o.intrinsics_per_step);
 
     out->timings.preprocess_ms = preprocess_ms;
     out->timings.inference_ms = inference_ms;
@@ -165,7 +196,21 @@ void assemble_result(const GGUFModel& model, const VGGTOutputs& o, int S,
     out->timings.e2e_ms = e2e_ms;
 }
 
-int run_common(Ctx* c, std::vector<float>& frames, int S, int H, int W,
+bool moge_any(const MoGeInferOptions& mo) {
+    return mo.force_projection != -1 || mo.apply_mask != -1 ||
+           mo.refine_steps != -1 || mo.use_fp16 != -1 ||
+           mo.return_per_step != -1;
+}
+
+bool valid_moge_opts(const MoGeInferOptions& mo) {
+    auto tri = [](int v) { return v == -1 || v == 0 || v == 1; };
+    return tri(mo.force_projection) && tri(mo.apply_mask) &&
+           tri(mo.use_fp16) && tri(mo.return_per_step) &&
+           mo.refine_steps >= -1;
+}
+
+int run_common(Ctx* c, std::vector<float>& frames, int S, int graph_h,
+               int graph_w, int pre_h, int pre_w, int out_h, int out_w,
                const mapggml_prior_inputs* priors, double preprocess_ms,
                double t_entry, mapggml_result* out) {
     if (!out) {
@@ -174,15 +219,35 @@ int run_common(Ctx* c, std::vector<float>& frames, int S, int H, int W,
     }
     const unsigned bits = prior_bits_of(priors);
     const float fov_x = priors ? priors->fov_x_deg : 0.0f;
-    if (priors && bits == 0 && fov_x == 0.0f) {
+    MoGeInferOptions mopts;
+    const bool has_mo_struct = priors && priors->moge;
+    if (has_mo_struct) {
+        mopts.force_projection = priors->moge->force_projection;
+        mopts.apply_mask = priors->moge->apply_mask;
+        mopts.refine_steps = priors->moge->refine_steps;
+        mopts.use_fp16 = priors->moge->use_fp16;
+        mopts.return_per_step = priors->moge->return_per_step;
+    }
+    const bool mo_any = moge_any(mopts);
+    if (priors && bits == 0 && fov_x == 0.0f && !has_mo_struct) {
         set_last_error("prior inputs incomplete (pose_quats/pose_trans must "
                        "be paired)");
+        return -1;
+    }
+    if (!valid_moge_opts(mopts)) {
+        set_last_error("invalid MoGe infer option value (expected -1/0/1, "
+                       "refine_steps >= -1)");
         return -1;
     }
     const std::string& arch = c->model->meta.architecture;
     if (bits != 0 && arch != "mapanything" && arch != "pi3x") {
         set_last_error(("architecture '" + arch +
                         "' does not support geometric priors").c_str());
+        return -1;
+    }
+    if (mo_any && arch != "moge2" && arch != "moge3") {
+        set_last_error(("MoGe infer options are only supported by "
+                        "moge2/moge3 (got '" + arch + "')").c_str());
         return -1;
     }
     if (fov_x != 0.0f) {
@@ -202,7 +267,8 @@ int run_common(Ctx* c, std::vector<float>& frames, int S, int H, int W,
             return -1;
         }
     }
-    if (!c->ensure_runtime(S, H, W, bits)) {
+    if (!c->ensure_runtime(S, graph_h, graph_w, bits, pre_h, pre_w, out_h,
+                           out_w, mopts.use_fp16)) {
         set_last_error("runtime build failed for the requested geometry");
         return -1;
     }
@@ -223,16 +289,17 @@ int run_common(Ctx* c, std::vector<float>& frames, int S, int H, int W,
         geom.ignore_pose_scale = priors->ignore_pose_scale != 0;
         geom.fov_x_deg = fov_x;
     }
+    geom.moge = mopts;
     VGGTOutputs o;
     const double t_inf0 = steady_ms();
-    if (!c->runtime->run(frames.data(),
-                         (bits != 0 || fov_x != 0.0f) ? &geom : nullptr, o)) {
+    const bool use_geom = bits != 0 || fov_x != 0.0f || has_mo_struct;
+    if (!c->runtime->run(frames.data(), use_geom ? &geom : nullptr, o)) {
         set_last_error("inference failed");
         return -1;
     }
     const double t_inf1 = steady_ms();
     std::memset(out, 0, sizeof(*out));
-    assemble_result(*c->model, o, S, H, W, preprocess_ms,
+    assemble_result(*c->model, o, S, graph_h, graph_w, preprocess_ms,
                     t_inf1 - t_inf0, steady_ms() - t_entry, out);
     t_last_error.clear();
     return 0;
@@ -281,6 +348,21 @@ void mapggml_options_set_resize_mode(mapggml_options* opts, const char* mode) {
 void mapggml_options_set_f32_accuracy(mapggml_options* opts, int enable) {
     if (!opts || enable < 0) return;
     ((Options*)opts)->f32_accuracy = enable ? 1 : 0;
+}
+
+void mapggml_options_set_return_per_step(mapggml_options* opts, int enable) {
+    if (!opts || enable < 0) return;
+    ((Options*)opts)->return_per_step = enable ? 1 : 0;
+}
+
+void mapggml_options_set_resolution_level(mapggml_options* opts, int level) {
+    if (!opts || level < 0) return;
+    ((Options*)opts)->resolution_level = level;
+}
+
+void mapggml_options_set_num_tokens(mapggml_options* opts, int num_tokens) {
+    if (!opts || num_tokens < 0) return;
+    ((Options*)opts)->num_tokens = num_tokens;
 }
 
 void* mapggml_load(const char* gguf_path, const mapggml_options* opts) {
@@ -344,8 +426,8 @@ int mapggml_run_frames_priors(void* ctx, const float* frames_f32,
         const double t0 = steady_ms();
         std::vector<float> frames(
                 frames_f32, frames_f32 + (size_t)n_views * 3 * height * width);
-        return run_common(c, frames, n_views, height, width, priors,
-                          steady_ms() - t0, t0, out);
+        return run_common(c, frames, n_views, height, width, 0, 0, 0, 0,
+                          priors, steady_ms() - t0, t0, out);
     } catch (const std::exception& e) {
         set_last_error(e.what());
         return -1;
@@ -374,6 +456,36 @@ int mapggml_run_images_priors(void* ctx, const mapggml_image_view* views,
         std::vector<float> frames;
         int H = 0, W = 0;
         const int patch = c->model->meta.patch_size;
+        const std::string& arch = c->model->meta.architecture;
+        if (arch == "moge2" || arch == "moge3") {
+            // Official infer() image protocol: raw image at its original size
+            // -> round() encoder grid via in-graph bilinear antialias=True ->
+            // head output resized back to the original size. All views must
+            // share one (H,W) for the official batched forward.
+            if (!load_images_raw_views(views, n_views, frames, H, W)) {
+                set_last_error("image decoding failed (MoGe run_images "
+                               "requires all views to share one size)");
+                return -1;
+            }
+            int range[2] = {1200, 3600};
+            if (c->model->meta.moge_tokens_range.size() == 2) {
+                range[0] = c->model->meta.moge_tokens_range[0];
+                range[1] = c->model->meta.moge_tokens_range[1];
+            }
+            int encH = 0, encW = 0, ntoks = 0;
+            if (!moge_official_grid(H, W, patch, range,
+                                    c->opts.resolution_level, c->opts.num_tokens,
+                                    encH, encW, ntoks)) {
+                set_last_error("official MoGe input grid failed");
+                return -1;
+            }
+            log_info("moge images: %d raw %dx%d -> encoder %dx%d "
+                     "(resolution_level=%d num_tokens=%d)",
+                     n_views, W, H, encW, encH, c->opts.resolution_level,
+                     ntoks);
+            return run_common(c, frames, n_views, encH, encW, H, W, H, W,
+                              priors, steady_ms() - t0, t0, out);
+        }
         int image_size = c->opts.image_size;
         if (image_size <= 0)
             image_size = mapggml_default_image_size(c);
@@ -403,7 +515,7 @@ int mapggml_run_images_priors(void* ctx, const mapggml_image_view* views,
                 frames[HW], frames[2 * HW]);
             log_info("%s", buf);
         }
-        return run_common(c, frames, n_views, H, W, priors,
+        return run_common(c, frames, n_views, H, W, 0, 0, 0, 0, priors,
                           steady_ms() - t0, t0, out);
     } catch (const std::exception& e) {
         set_last_error(e.what());
@@ -451,6 +563,10 @@ void mapggml_result_free(mapggml_result* r) {
     free((void*)r->intrinsics);
     free((void*)r->non_ambiguous_mask);
     free((void*)r->non_ambiguous_mask_logits);
+    free((void*)r->normal);
+    free((void*)r->points_per_step);
+    free((void*)r->depth_per_step);
+    free((void*)r->intrinsics_per_step);
     std::memset(r, 0, sizeof(*r));
 }
 

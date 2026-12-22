@@ -462,6 +462,18 @@ elif arch in ("moge2", "moge3"):
     if os.path.exists(f"{td}/normal.bin") and os.path.exists(f"{prefix}.normal.bin"):
         t = load(f"{td}/normal.bin", (S, H, W, 3))
         c = load(f"{prefix}.normal.bin", (S, H, W, 3))
+        # Normal is only meaningful inside the valid mask. The archived spy
+        # refs store the masked normal (zero outside mask_binary), while the
+        # official infer(apply_mask=False) path (used by the gate for finite
+        # maps) leaves the forward F.normalize output unmasked. Zero both
+        # sides outside the reference mask and score the full arrays, so
+        # both conventions produce the same normals/errors and the
+        # serialization choice never dominates (thresholds unchanged).
+        mask_p = f"{td}/mask.bin"
+        if os.path.exists(mask_p):
+            vm = load(mask_p, (S, H, W)) > 0.5
+            t = t * vm[..., None]
+            c = c * vm[..., None]
         nthr = {"f16": 0.00032, "q8_0": 0.0020}.get(q, 0.050 * scale) \
             if arch == "moge3" else 0.050 * scale
         ok &= rep("normal", c, t, nthr)
@@ -495,7 +507,7 @@ elif arch in ("moge2", "moge3"):
     #   logz_in / logz_refined med_rel   f16 0.00177 (vk step3)   q8_0 0.01187 (cuda step1)
     #   out_logz med_rel                 f16 0.02008 (cuda step2) q8_0 0.02773 (cuda step2)
     #   out_logz corr                    f16 0.93122 (vk step3)   q8_0 0.90192 (cuda step3)
-    #   out_logz absmean |ratio-1|       f16 0.04980 (vk step3)   q8_0 0.06980 (vk step3)
+    #   out_logz absmean |ratio-1|       f16 0.04980 (vk step3)   q8_0 0.06840 (vk step3)
     # The gate residual is evaluated on a voxelized input: within the input
     # logz floor above, a z-bin boundary flip changes a small residual cluster
     # (the refiner graph itself was verified at corr 1.000000 / rel 3e-4 when

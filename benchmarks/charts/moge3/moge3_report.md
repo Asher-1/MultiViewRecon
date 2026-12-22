@@ -13,7 +13,7 @@ Both sides run the official `moge/scripts/eval_baseline.py` on the same protocol
 > **The normal head is NOT covered here, and cannot be.** The `normal` metric group needs `pred['normal']` AND `gt['normal']`; no entry in `configs/eval/moge3.json` sets a `normal` GT filename, and the official torch baseline (`moge-src/baselines/moge.py`) never returns `pred['normal']` either. Adding it would mean editing the upstream submodule, which is forbidden. Normal parity is therefore established by the gate matrix and the reconstruction comparison instead.
 
 - metric rows compared: **32**
-- median |delta|: **4.975e-05**
+- median |delta|: **4.823e-05**
 - worst |delta|: **0.00688** (ETH3D / fov_x / mae: torch 3.37868 vs cpp 3.38556)
 - rows with |delta| > 1e-2: **0**
 
@@ -33,7 +33,7 @@ Both sides run the official `moge/scripts/eval_baseline.py` on the same protocol
 > **The normal head is NOT covered here, and cannot be.** The `normal` metric group needs `pred['normal']` AND `gt['normal']`; no entry in `configs/eval/moge3.json` sets a `normal` GT filename, and the official torch baseline (`moge-src/baselines/moge.py`) never returns `pred['normal']` either. Adding it would mean editing the upstream submodule, which is forbidden. Normal parity is therefore established by the gate matrix and the reconstruction comparison instead.
 
 - metric rows compared: **32**
-- median |delta|: **1.384e-04**
+- median |delta|: **1.364e-04**
 - worst |delta|: **0.07103** (ETH3D / fov_x / deviation: torch 2.78826 vs cpp 2.71723)
 - rows with |delta| > 1e-2: **4**
 
@@ -170,8 +170,6 @@ Calibration / wrong-arm rejection: `benchmarks/results/moge3/gate_moge3_refiner_
 
 The `moge3` rows come from the shipped 3-step refiner tier (`latency_moge3_*_refiner_*.json`; warmup 5 / repeats 20 on GPU, warmup 2 / repeats 5 on CPU) with the same-session torch arm `bench_torch_moge3_cuda_ref3.json` (real v3, refine_steps=3, warmup 3 / repeats 10). `inference_total` covers Stage-A graph + 3-step refiner + final coordinate resize. The official torch refiner is flex_gemm/CUDA-only, so no torch CPU arm exists for the refiner tier (the CPU rows are cpp-only).
 
-The `moge2` rows are same-session controls from `benchmarks/results/moge3/ab/` (see its README), NOT moge2's shipped numbers — they exist so the moge2-vs-moge3 delta here is like-for-like.
-
 | model | backend | quant | p50 ms |
 | --- | --- | --- | --- |
 | moge3 | CPU | f16 | 5178.5 |
@@ -180,12 +178,6 @@ The `moge2` rows are same-session controls from `benchmarks/results/moge3/ab/` (
 | moge3 | CUDA | q8_0 | 89.0 |
 | moge3 | Vulkan | f16 | 179.9 |
 | moge3 | Vulkan | q8_0 | 178.2 |
-| moge2 | CPU | f16 | 2292.8 |
-| moge2 | CPU | q8_0 | 2287.3 |
-| moge2 | CUDA | f16 | 32.7 |
-| moge2 | CUDA | q8_0 | 30.1 |
-| moge2 | Vulkan | f16 | 74.9 |
-| moge2 | Vulkan | q8_0 | 74.5 |
 | moge3 torch fp32 CUDA | 370.3M params | fp32 | 137.65 |
 
 Speedup vs the same model + same backend torch arm (higher is faster):
@@ -194,7 +186,7 @@ Speedup vs the same model + same backend torch arm (higher is faster):
 | --- | --- | --- | --- |
 | moge3 | CUDA | 1.50x | 1.55x |
 
-No ratio for: moge2/CPU, moge2/CUDA, moge2/Vulkan, moge3/CPU, moge3/Vulkan (no persisted torch arm for that model+backend).
+No ratio for: moge3/CPU, moge3/Vulkan (no persisted torch arm for that model+backend).
 
 
 **Stage-A CPU closure (2026-12-15, matched session, historical refine_steps=0 arm).** These CPU rows predate the 3-step refiner tier and two CPU levers in `0004-ggml-cpu.patch` — a direct 3x3 F32 conv with fused replicate pad + bias and an explicit AVX2 4x3 F32 SGEMM microkernel (bit-exact) (RESULTS.md §41; raw `benchmarks/results/cpu_moge_direct_2026-12-15/raw/matched_final_results.json`):

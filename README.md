@@ -16,8 +16,8 @@ submodules):
 | Pi4 | `pi4` | pi3 + metric + sparse depth refiner | + `.scale.bin`, `--tracking` heads (tracks, visibility, dynamic mask, 3D tracks) |
 | [facebook/map-anything](https://github.com/facebookresearch/map-anything) | `mapanything` | unified (N-view, AAT) + official multimodal priors | rays/depth_along_ray/pose/metric-scale inputs, rays, non-ambiguous mask, recovered intrinsics, metric scale |
 | [naver/DUSt3R](https://github.com/naver/dust3r) | `dust3r` | pair-wise ancestor | two pointmaps in view1's frame, conf, depth (no pose head) |
-| [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-2-vitl`) | `moge2` | **monocular** | metric pointmap, depth, validity mask, intrinsics, metric scale (no pose, S=1) |
-| [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-3-vitl`) | `moge3` | **monocular** + normal head + 3-step Sparse3DUNet refiner | moge2's contract **+ `.normal.bin`**; 3-step sparse 3D refiner on by default (`refine_steps=3`, 86 `ref.*` tensors); per-step `.logz_in_step{k}.bin` / `.out_logz_step{k}.bin` / `.logz_refined_step{k}.bin` dumps |
+| [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-2-vitl`) | `moge2` | **monocular** (batch S>=1) | metric pointmap, depth, validity mask, intrinsics, metric scale (no pose) |
+| [microsoft/MoGe](https://github.com/microsoft/MoGe) (`Ruicheng/moge-3-vitl`) | `moge3` | **monocular** (batch S>=1) + normal head + 3-step Sparse3DUNet refiner | moge2's contract **+ `.normal.bin`**; 3-step sparse 3D refiner on by default (`refine_steps=3`, 86 `ref.*` tensors; runtime `--refine-steps N` override); per-step `.logz_in_step{k}.bin` / `.out_logz_step{k}.bin` / `.logz_refined_step{k}.bin` dumps |
 
 ggml is pinned as a git submodule at v0.27.0 (`third_party/ggml` @
 `a05c992`); each model's official source is attached under
@@ -79,9 +79,13 @@ selects the graph branches (0 = images-only, bit-identical to the previous
 images-only path). The CLI exposes `--rays/--intrinsics/--depth/--depth-z/
 --poses/--pose-quats/--pose-trans/--is-metric-scale/--ignore-depth-scale/
 --ignore-pose-scale` and the same keys as `key=value` tokens on `--bin-list` /
-`--serve` lines; the C ABI v3 adds `mapggml_prior_inputs` plus
+`--serve` lines; the C ABI v5 adds `mapggml_prior_inputs` (+ `moge`
+options pointer) plus
 `mapggml_run_frames_priors` / `mapggml_run_images_priors` (v2 introduced the
-prior entry points; v3 adds the MoGe `fov_x_deg` field). The fleet bench's
+prior entry points; v3 added the MoGe `fov_x_deg` field; v4 added
+`mapggml_result.normal` and optional `return_per_step` per-step fields for
+MoGe-3; v5 adds `mapggml_moge_infer_options` and the MoGe resolution/
+num-tokens image-grid setters). The fleet bench's
 `--prior auto` feeds all official priors to mapanything/pi3x, and both sides
 are parity-gated across CPU/CUDA/Vulkan x shipped tiers by
 `scripts/test_multimodal_parity.py` (18/18 PASS). On the identical 50 sets the
@@ -94,10 +98,35 @@ sets matches the C++ arm; full two-sided tables and the images-only ablation
 are in [benchmarks/charts/fleet/fleet_summary.md](benchmarks/charts/fleet/fleet_summary.md)
 and [benchmarks/results/fleet/README.md](benchmarks/results/fleet/README.md).
 
+**MoGe official `infer()` surface (2026-12-22 final audit):** MoGe-2 / MoGe-3
+now expose the official infer flags end-to-end —
+`--force-projection 0|1` (default 1), `--apply-mask 0|1` (default 1: points/
+depth `+inf` outside the mask, normal zeroed outside; 0 keeps the finite
+unmasked eval contract), `--use-fp16 0|1` (F16 autocast-like graph compute vs
+F32 compute; omitted = GGUF-tier native), `--refine-steps N` (MoGe-3 runtime
+override of the GGUF default), `--fov-x <deg>`, `--return-per-step`, plus
+`--resolution-level` / `--num-tokens` for the official image grid. The same
+flags are available as `key=value` tokens on `--bin-list` / `--serve` lines
+and via C ABI v5 `mapggml_moge_infer_options` (pointer in
+`mapggml_prior_inputs.moge`). Monocular batch `S>=1` is supported (graph,
+refiner per-batch voxelization, per-batch focal/shift/intrinsics/metric
+scale). The `--images` path and `mapggml_run_images` implement the official
+`infer()` preprocessing natively: raw image at its original size -> `round()`
+encoder grid (`num_tokens_range` / `resolution_level`) via in-graph bilinear
+`antialias=True` resize -> outputs resized back to the original size.
+Two-sided checks: raw-image 240x320 `--images` vs official torch `infer`
+points med_rel 1.46e-4 / depth 3.55e-4 / mask exact / fx rel 2.84e-4; MoGe-3
+flag combinations (`force_projection=0`, `apply_mask=1`, `refine_steps=0/1`,
+`return_per_step=True`) match official torch to med_rel ~4e-4; `S=2` batch
+matches official torch batch on both views. The Sparse3DUNet builder is
+metadata-driven (arbitrary levels >= 2, downsample factors whose product
+matches the points-head grid, channel/block counts, bottleneck 0, input
+channels >= 3).
+
 **MoGe optional known-FoV input (2026-12-22):** MoGe-2 / MoGe-3 expose the
 official `infer(fov_x=...)` option as `--fov-x <deg>` (or `fov_x=<deg>` on
-`--bin-list` / `--serve` lines / `mapggml_prior_inputs.fov_x_deg` in C ABI
-v3): the horizontal FoV fixes the normalized focal
+`--bin-list` / `--serve` lines / `mapggml_prior_inputs.fov_x_deg`, field
+since v3): the horizontal FoV fixes the normalized focal
 (`fx = 0.5/tan(fov_x/2)`) and only the z shift is solved. Default (unset)
 estimates focal bit-identically to before. Two-sided official `--oracle`
 ETH3D parity: worst |delta| 0.00249 (moge2 f16) / 0.00197 (moge3 q8_0),
@@ -123,7 +152,8 @@ fov_x delta <= 2.4e-6; see MODEL_CARDS §3.10-3.11.
   geometry (pointmaps 0.0117, depth 0.0062) and AUC@5 88.5 / ATE 0.0043. Its
   images-only ablation is AUC@5 71.3, pointmaps 0.0354, depth 0.0290
   ([benchmarks/results/fleet/README.md](benchmarks/results/fleet/README.md)).
-- **moge2** — the only MONOCULAR model (S=1): metric pointmap + depth +
+- **moge2** — the only MONOCULAR model (batch S>=1 supported; the harness
+  and latency numbers below are at S=1): metric pointmap + depth +
   validity mask + intrinsics from a single image. It is NOT in the table
   above because that protocol is multi-view by construction; moge2 is
   evaluated on the OFFICIAL MoGe harness instead (`--mg moge2`, 10
@@ -237,8 +267,12 @@ default resolution, use cases and the official-protocol artifacts.
 ./build-cpu/bin/vggt-cli --model models/gguf/vggt-omega-1b-512-f16.gguf \
   --bin frames.bin --H 512 --W 512 --S 2 --out-prefix /tmp/out
 
-# Image input (official "balanced" preprocessing; --image-size per model;
-# --resize-mode balanced|max_size)
+# Image input (non-MoGe: official "balanced" preprocessing; --image-size per
+# model; --resize-mode balanced|max_size. MoGe-2/MoGe-3 --images instead
+# uses the official infer() raw-image protocol: original image -> round()
+# encoder grid with bilinear antialias=True -> output at original size;
+# tune with --resolution-level L / --num-tokens N; multiple images batch at
+# one shared size)
 ./build-cpu/bin/vggt-cli --model models/gguf/vggt-omega-1b-416-reproduce-f16.gguf \
   --images a.jpg --images b.jpg --image-size 416 --out-prefix /tmp/out
 
@@ -277,17 +311,23 @@ families** (file names identical within a family; see
 - dust3r family: `.local_points.bin` (both views in view1's frame),
   `.conf.bin`, `.depth.bin`, `.points.bin`.
 - **monocular family** (moge2 / moge3): `.local_points.bin` (metric camera-frame
-  pointmap rebuilt by force_projection), `.depth.bin` (camera-z),
-  `.mask.bin` (binary sigmoid > 0.5 validity), `.intrinsics.bin`
+  pointmap rebuilt by `force_projection=True`, or the affine point map with
+  `--force-projection 0`), `.depth.bin` (camera-z), `.mask.bin` (binary
+  sigmoid > 0.5 validity, plus the `depth>0` gate), `.intrinsics.bin`
   (NORMALIZED 3x3: fx/fy relative to W/H, cx = cy = 0.5),
-  `.scale.bin` (exp of the scale head) — plus **moge3 only**
-  `.normal.bin` (L2-normalized normal map, zeroed outside the mask);
-  `meta.json` records
-  `layout.pose = "none"`. `--out-size <H> <W>` resizes the head output to
-  the ORIGINAL image size (that is what the official `infer()` does), so the
-  dense outputs may live at a resolution that differs from the encoder
-  input — `meta.json`'s `layout.depth = "S,<oH>,<oW>"` carries the actual
-  geometry.
+  `.scale.bin` (S metric-scale values, exp of the scale head) — plus
+  **moge3 only** `.normal.bin` (L2-normalized normal map; zeroed outside
+  the mask under the default `--apply-mask 1`, unmasked under `--apply-mask 0`).
+  **Official `infer()` defaults apply**: `--apply-mask 1` writes `+inf` for
+  points/depth outside the mask; pass `--apply-mask 0` for the finite
+  `infer_for_evaluation` contract. `meta.json` records
+  `layout.pose = "none"`; batch S>=1 is supported. `--out-size <H> <W>`
+  resizes the head output to the ORIGINAL image size (official `infer()`),
+  so dense outputs may live at a resolution different from the encoder input —
+  `meta.json`'s `layout.depth = "S,<oH>,<oW>"` carries the actual geometry.
+  For moge3, `--return-per-step` additionally writes official
+  `infer(return_per_step=True)` per-step maps `.points_per_step{k}.bin` /
+  `.depth_per_step{k}.bin` / `.intrinsics_per_step{k}.bin` (k=0..refine_steps).
 
 Package into the official demo's `predictions.npz` contract with
 `scripts/make_predictions_npz.py --prefix /tmp/out`.
@@ -431,6 +471,9 @@ environment variables. One context serves all nine architectures (the GGUF
 
 mapggml_options* o = mapggml_options_new();
 mapggml_options_set_device(o, "auto");          // cpu|cuda|vulkan|metal|auto
+// MoGe-3 only: mapggml_options_set_return_per_step(o, 1);  // before load
+// MoGe image protocol grid: mapggml_options_set_resolution_level(o, 9);
+//                           mapggml_options_set_num_tokens(o, 0);
 void* ctx = mapggml_load("models/gguf/mapanything-f16.gguf", o);
 mapggml_options_free(o);
 
@@ -438,14 +481,21 @@ mapggml_result r;
 mapggml_run_images(ctx, views, n_views, &r);    // borrowed RGB8/RGBA8/... views
 // or the bit-exact parity path:
 // mapggml_run_frames(ctx, frames_f32, n, h, w, &r);
-// multimodal priors (mapanything / pi3x; ABI v3):
-// mapggml_prior_inputs pr = {...};
+// optional priors / MoGe infer flags (ABI v5):
+// mapggml_prior_inputs pr = {0};
+// mapggml_moge_infer_options mo = {
+//     -1, -1, -1, -1, -1 };  // all defaults (-1): force_projection=1,
+//     // apply_mask=1, refine_steps=metadata, use_fp16=auto, return_per_step=option
+// mo.force_projection = 0; mo.apply_mask = 0; mo.refine_steps = 1;
+// pr.moge = &mo;
+// pr.fov_x_deg = 60.0f;      // MoGe known horizontal FoV (fov_x=...)
 // mapggml_run_frames_priors(ctx, frames_f32, n, h, w, &pr, &r);
-// MoGe-2/MoGe-3 only: pr.fov_x_deg = 60.0f;  // known horizontal FoV
-// (official infer(fov_x=...)); fov_x cannot be mixed with pointer priors.
+// MoGe-3 optional per-step outputs (set the option before load or
+// mo.return_per_step = 1):
+// r.point_steps / r.points_per_step / r.depth_per_step / r.intrinsics_per_step.
 // r.pose / r.depth / r.local_points / r.points / r.mask / r.scale /
 // r.ray_directions / r.depth_along_ray / r.depth_z / r.intrinsics /
-// r.non_ambiguous_mask / r.non_ambiguous_mask_logits —
+// r.non_ambiguous_mask / r.non_ambiguous_mask_logits / r.normal (MoGe-3) —
 // family-specific fields are documented in capi.h; free with
 mapggml_result_free(&r);
 mapggml_ctx_free(ctx);
@@ -467,6 +517,8 @@ Integration notes:
 
 Contract test: `build-cpu/bin/test_capi <model.gguf>` (options NULL-safety,
 device enumeration, load-error path, frames-vs-image-view bit equality at
-the nominal resolution, and multi-run bit-identical stability). MoGe known-FoV
-C ABI: `build-cpu/bin/test_moge_fov_capi <moge2|moge3>.gguf` (fixed-focal
-intrinsics formula, rejection paths, NULL-priors bit-identity).
+the nominal resolution, and multi-run bit-identical stability). MoGe C ABI:
+`build-cpu/bin/test_moge_fov_capi <moge2|moge3>.gguf` (fixed-focal intrinsics
+formula, rejection paths, NULL-priors bit-identity, apply_mask/force_projection/
+refine_steps/return_per_step/use_fp16 options, batch S=2, and the official
+image-preprocessing path).

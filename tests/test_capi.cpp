@@ -366,6 +366,25 @@ int main(int argc, char** argv) {
                   arch);
         }
         mapggml_result_free(&rp);
+
+        // MoGe infer options are accepted only by MoGe-2/MoGe-3.
+        mapggml_moge_infer_options mo_non = {};
+        mo_non.force_projection = -1;
+        mo_non.apply_mask = 0;
+        mo_non.refine_steps = -1;
+        mo_non.use_fp16 = -1;
+        mo_non.return_per_step = -1;
+        mapggml_prior_inputs pmo;
+        std::memset(&pmo, 0, sizeof(pmo));
+        pmo.moge = &mo_non;
+        mapggml_result rmo;
+        std::memset(&rmo, 0, sizeof(rmo));
+        int rcmo = mapggml_run_frames_priors(ctx, frames.data(), S, H, W,
+                                             &pmo, &rmo);
+        if (arch != "moge2" && arch != "moge3")
+            check(rcmo != 0, "MoGe infer options rejected on non-MoGe arch",
+                  arch);
+        mapggml_result_free(&rmo);
     }
 
     mapggml_result_free(&r1);

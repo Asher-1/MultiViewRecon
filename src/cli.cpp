@@ -19,8 +19,12 @@
 //   --images a.jpg [b.jpg ...] [--image-size 512]
 //       [--resize-mode balanced|max_size]
 //       image files (stb decode) or a directory (expanded to its image
-//       files in sorted order — video frame-sequence dumps); the official
-//       balanced preprocessing produces patch-multiple shapes
+//       files in sorted order — video frame-sequence dumps); non-MoGe
+//       models use the official balanced preprocessing. MoGe-2 / MoGe-3
+//       implement the official infer() image protocol instead: raw images
+//       at their original size are resized in-graph to the round() encoder
+//       grid with bilinear antialias=True (--resolution-level / --num-tokens)
+//       and the outputs are resized back to the original image size.
 //
 // --timing prints a JSON phase breakdown to stderr (load / build /
 // stage1..3 / total) and mirrors it into <prefix>.meta.json.
@@ -49,12 +53,18 @@
 //     in view1's frame), .conf.bin, .depth.bin, .points.bin
 //   moge2 family (monocular, no pose): .local_points.bin (metric camera-frame
 //     point map), .depth.bin, .mask.bin, .intrinsics.bin (normalized 3x3),
-//     .scale.bin (+ .normal.bin when the GGUF carries a normal head)
-//     --out-size h w resizes the head output to the ORIGINAL image size
-//     (the official model does exactly that; default = the input size);
-//     optional prior input --fov-x deg (official infer(fov_x=...): known
-//     horizontal FoV fixes focal, only z shift is solved; same key as the
-//     fov_x=deg token on --bin-list/--serve lines)
+//     .scale.bin (S values), (+ .normal.bin when the GGUF carries a normal
+//     head). Monocular batch S>=1 is supported. Official infer() flags:
+//     --apply-mask 0|1 (default 1: points/depth +inf outside the mask, normal
+//     zeroed outside), --force-projection 0|1 (default 1), --fov-x deg
+//     (known horizontal FoV), --refine-steps N (MoGe-3 runtime override of
+//     the GGUF default; 0 disables), --use-fp16 0|1 (graph precision mode;
+//     omitted = GGUF-tier native), --return-per-step (MoGe-3 per-step
+//     points/depth/intrinsics), --resolution-level / --num-tokens (official
+//     infer() grid for --images). --out-size h w resizes the head output to
+//     the ORIGINAL image size (default = the input size for --bin; --images
+//     defaults to the raw image size). The same flag names are accepted as
+//     key=value tokens on --bin-list/--serve lines.
 // plus <prefix>.meta.json for every family.
 
 #include "backend.hpp"
@@ -222,6 +232,7 @@ struct PriorPaths {
             b |= kGeomPriorPoses;
         return b;
     }
+    MoGeInferOptions moge;
 };
 
 struct PriorData {
@@ -311,7 +322,23 @@ static bool load_prior_files(const PriorPaths& pp, int S, int H, int W,
     g.ignore_depth_scale = pp.ignore_depth_scale;
     g.ignore_pose_scale = pp.ignore_pose_scale;
     g.fov_x_deg = pp.fov_x_deg;
+    g.moge = pp.moge;
     return true;
+}
+
+static bool parse_bool01(const std::string& s, int* out, const char* what) {
+    if (s != "0" && s != "1") {
+        log_error("%s must be 0 or 1, got '%s'", what, s.c_str());
+        return false;
+    }
+    *out = s == "1" ? 1 : 0;
+    return true;
+}
+
+static bool moge_opts_any(const MoGeInferOptions& mo) {
+    return mo.force_projection != -1 || mo.apply_mask != -1 ||
+           mo.refine_steps != -1 || mo.use_fp16 != -1 ||
+           mo.return_per_step != -1;
 }
 
 // bin-list / serve line: "<frames.bin> <out_prefix> [key=value ...]"
@@ -349,6 +376,29 @@ static bool split_prior_line(const std::string& line, std::string& fpath,
             pp.ignore_pose_scale = std::stoi(val) != 0;
         else if (key == "fov_x") {
             if (!parse_fov_x(val, &pp.fov_x_deg, "fov_x")) return false;
+        } else if (key == "force_projection") {
+            if (!parse_bool01(val, &pp.moge.force_projection,
+                              "force_projection")) return false;
+        } else if (key == "apply_mask") {
+            if (!parse_bool01(val, &pp.moge.apply_mask, "apply_mask"))
+                return false;
+        } else if (key == "refine_steps") {
+            try {
+                size_t ep = 0;
+                const int n = std::stoi(val, &ep);
+                if (ep != val.size() || n < 0) throw std::invalid_argument("");
+                pp.moge.refine_steps = n;
+            } catch (...) {
+                log_error("refine_steps must be a non-negative integer, got '%s'",
+                          val.c_str());
+                return false;
+            }
+        } else if (key == "use_fp16") {
+            if (!parse_bool01(val, &pp.moge.use_fp16, "use_fp16"))
+                return false;
+        } else if (key == "return_per_step") {
+            if (!parse_bool01(val, &pp.moge.return_per_step,
+                              "return_per_step")) return false;
         } else {
             log_error("unknown prior token '%s'", key.c_str());
             return false;
@@ -366,6 +416,8 @@ int main(int argc, char** argv) {
     std::vector<std::string> images;
     int H = 0, W = 0, S = 0;
     int image_size = 512;  // official demo default (per-checkpoint resolution)
+    int resolution_level = 9;  // official MoGe infer() resolution_level
+    int num_tokens_opt = 0;    // official MoGe infer() num_tokens override
     std::string resize_mode = "balanced";  // official default ("balanced"|"max_size")
     PriorPaths prior_paths;  // single-shot optional geometric priors
     int repeats = 1, warmup = 0, cpu_threads = 0;
@@ -395,6 +447,55 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
         else if (a == "--out-size") {  // moge2: head-output resize target
             ropts.out_height = std::stoi(next("--out-size"));
             ropts.out_width = std::stoi(next("--out-size"));
+        }
+        else if (a == "--return-per-step") ropts.return_per_step = true;
+        else if (a == "--force-projection") {
+            if (!parse_bool01(next("--force-projection"),
+                              &prior_paths.moge.force_projection,
+                              "--force-projection"))
+                return 1;
+        }
+        else if (a == "--apply-mask") {
+            if (!parse_bool01(next("--apply-mask"),
+                              &prior_paths.moge.apply_mask, "--apply-mask"))
+                return 1;
+        }
+        else if (a == "--use-fp16") {
+            if (!parse_bool01(next("--use-fp16"),
+                              &prior_paths.moge.use_fp16, "--use-fp16"))
+                return 1;
+        }
+        else if (a == "--refine-steps") {
+            const std::string v = next("--refine-steps");
+            size_t ep = 0;
+            int n = -1;
+            try { n = std::stoi(v, &ep); } catch (...) { ep = 0; }
+            if (ep != v.size() || n < 0) {
+                log_error("--refine-steps must be a non-negative integer, got '%s'",
+                          v.c_str());
+                return 1;
+            }
+            prior_paths.moge.refine_steps = n;
+        }
+        else if (a == "--resolution-level") {
+            const std::string v = next("--resolution-level");
+            size_t ep = 0;
+            try { resolution_level = std::stoi(v, &ep); } catch (...) { ep = 0; }
+            if (ep != v.size() || resolution_level < 0) {
+                log_error("--resolution-level must be a non-negative integer, got '%s'",
+                          v.c_str());
+                return 1;
+            }
+        }
+        else if (a == "--num-tokens") {
+            const std::string v = next("--num-tokens");
+            size_t ep = 0;
+            try { num_tokens_opt = std::stoi(v, &ep); } catch (...) { ep = 0; }
+            if (ep != v.size() || num_tokens_opt < 0) {
+                log_error("--num-tokens must be a non-negative integer, got '%s'",
+                          v.c_str());
+                return 1;
+            }
         }
         else if (a == "--image-size") image_size = std::stoi(next("--image-size"));
         else if (a == "--resize-mode") resize_mode = next("--resize-mode");
@@ -445,7 +546,9 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
                     "[--out-prefix p] "
                     "[--timing] [--warmup n] [--repeats n] [--threads n]\n"
                     "                [--f32-accuracy] [--cuda-tf32] [--vk-coopmat2] [--f16-act] [--tracking] "
-                    "[--query-frame n] [--out-size h w] [--fov-x deg] "
+                    "[--query-frame n] [--out-size h w] [--fov-x deg] [--return-per-step] "
+                    "[--apply-mask 0|1] [--force-projection 0|1] [--refine-steps n] "
+                    "[--use-fp16 0|1] [--resolution-level L] [--num-tokens N] "
                     "[--bin-list list.txt] [--serve] "
                     "[--rays f] [--intrinsics f] [--depth f] [--depth-z f] [--poses f] "
                     "[--pose-quats f --pose-trans f] [--is-metric-scale 0|1] "
@@ -472,6 +575,11 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
                           model->meta.architecture == "moge3";
     if (prior_paths.fov_x_deg != 0.0f && !fov_arch) {
         log_error("--fov-x is only supported by moge2/moge3 (got '%s')",
+                  model->meta.architecture.c_str());
+        return 1;
+    }
+    if (moge_opts_any(prior_paths.moge) && !fov_arch) {
+        log_error("MoGe infer flags are only supported by moge2/moge3 (got '%s')",
                   model->meta.architecture.c_str());
         return 1;
     }
@@ -517,13 +625,51 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
     const double t1 = steady_ms();
 
     // unified input funnel: whatever the source, frames.data holds
-    // (S,3,H,W) f32 in [0,1] from here on
+    // (S,3,H,W) f32 in [0,1] from here on. MoGe --images uses the official
+    // infer() preprocessing: raw images at their ORIGINAL size are resized
+    // by the graph to the round() encoder grid with bilinear antialias=True,
+    // and the head output is resized back to the original image size.
     Frames frames;
-    if (bin_list.empty() && !serve &&
-        !load_frames(bin_path, bin_u8_path, images, H, W, S, image_size,
-                     model->meta.patch_size, resize_mode, frames))
-        return 1;
     if (bin_list.empty() && !serve) {
+        if (!images.empty() && fov_arch) {
+            if (!bin_path.empty() || !bin_u8_path.empty()) {
+                log_error("--images is mutually exclusive with --bin/--bin-u8");
+                return 1;
+            }
+            std::vector<std::string> paths;
+            if (!expand_image_paths(images, paths)) return 1;
+            int rawH = 0, rawW = 0;
+            if (!load_images_raw(paths, frames.data, rawH, rawW)) return 1;
+            frames.S = (int)paths.size();
+            int range[2] = {1200, 3600};
+            if (model->meta.moge_tokens_range.size() == 2) {
+                range[0] = model->meta.moge_tokens_range[0];
+                range[1] = model->meta.moge_tokens_range[1];
+            }
+            int encH = 0, encW = 0, ntoks = 0;
+            if (!moge_official_grid(rawH, rawW, model->meta.patch_size,
+                                    range, resolution_level, num_tokens_opt,
+                                    encH, encW, ntoks))
+                return 1;
+            frames.H = encH;
+            frames.W = encW;
+            ropts.moge_pre_height = rawH;
+            ropts.moge_pre_width = rawW;
+            if (ropts.out_height <= 0 || ropts.out_width <= 0) {
+                ropts.out_height = rawH;
+                ropts.out_width = rawW;
+            }
+            log_info("MoGe official infer preprocessing: %d image(s) raw "
+                     "%dx%d -> encoder %dx%d (resolution_level=%d "
+                     "num_tokens=%d patch=%d) -> output %dx%d",
+                     frames.S, rawW, rawH, encW, encH, resolution_level,
+                     ntoks, model->meta.patch_size, ropts.out_width,
+                     ropts.out_height);
+        } else if (!load_frames(bin_path, bin_u8_path, images, H, W, S,
+                                image_size, model->meta.patch_size,
+                                resize_mode, frames)) {
+            return 1;
+        }
         S = frames.S;
         H = frames.H;
         W = frames.W;
@@ -538,19 +684,26 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
     // A binary with fixed priors across --bin-list / --serve lines builds once.
     std::unique_ptr<VGGTRuntime> rt;
     unsigned rt_bits = ~0u;
-    auto ensure_runtime = [&](unsigned bits) -> bool {
-        if (rt && rt_bits == bits) return true;
+    int rt_use_fp16 = -2;
+    auto ensure_runtime = [&](unsigned bits, int use_fp16) -> bool {
+        if (rt && rt_bits == bits && rt_use_fp16 == use_fp16) return true;
         if (bits != 0 && model->meta.architecture != "mapanything" &&
             model->meta.architecture != "pi3x") {
             log_error("architecture '%s' does not support geometric priors",
                       model->meta.architecture.c_str());
             return false;
         }
+        if (use_fp16 != -1 && !fov_arch) {
+            log_error("MoGe infer flags are only supported by moge2/moge3");
+            return false;
+        }
         rt.reset();
         RuntimeOptions o = ropts;
         o.geom_priors = bits;
+        o.moge_use_fp16 = use_fp16;
         rt.reset(new VGGTRuntime(*model, be, S, H, W, o));
         rt_bits = bits;
+        rt_use_fp16 = use_fp16;
         if (!rt->valid()) {
             rt.reset();
             return false;
@@ -585,11 +738,39 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
             dump(o.depth, ".depth.bin");
             dump(o.mask, ".mask.bin");
             dump(o.intrinsics, ".intrinsics.bin");
-            if (o.metric_scale > 0.0f) {
+            if (!o.metric_scales.empty()) {
+                dump(o.metric_scales, ".scale.bin");
+            } else if (o.metric_scale > 0.0f) {
                 std::vector<float> sc{o.metric_scale};
                 dump(sc, ".scale.bin");
             }
             if (!o.normal.empty()) dump(o.normal, ".normal.bin");
+            // Official infer(return_per_step=True): initial + each refinement
+            // step's points/depth/intrinsics (MoGe-3, `--return-per-step`).
+            if (o.point_steps > 0) {
+                const int oh = o.out_h > 0 ? o.out_h : H;
+                const int ow = o.out_w > 0 ? o.out_w : W;
+                const size_t np = (size_t)S * oh * ow;
+                auto slice_n = [](const std::vector<float>& v, size_t lo,
+                                  size_t n) {
+                    std::vector<float> s;
+                    if (v.size() < lo + n) return s;
+                    s.assign(v.begin() + lo, v.begin() + lo + n);
+                    return s;
+                };
+                for (int k = 0; k < o.point_steps; k++) {
+                    const std::string tag = std::to_string(k);
+                    auto p = slice_n(o.points_per_step, (size_t)k * np * 3,
+                                     np * 3);
+                    auto d = slice_n(o.depth_per_step, (size_t)k * np, np);
+                    auto q = slice_n(o.intrinsics_per_step,
+                                     (size_t)k * 9 * S, 9 * S);
+                    if (!p.empty()) dump(p, ".points_per_step" + tag + ".bin");
+                    if (!d.empty()) dump(d, ".depth_per_step" + tag + ".bin");
+                    if (!q.empty())
+                        dump(q, ".intrinsics_per_step" + tag + ".bin");
+                }
+            }
             // MoGe-3 refiner (Stage B): per-step logz in / residual / refined
             // at the POINTS-HEAD resolution, which is where the refiner lives
             // (592x592 on the 518x518 gate frame, not the 518x518 output).
@@ -723,8 +904,13 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
                           model->meta.architecture.c_str());
                 return 1;
             }
+            const bool has_mo = moge_opts_any(pp.moge);
+            if (has_mo && !fov_arch) {
+                log_error("MoGe infer flags are only supported by moge2/moge3");
+                return 1;
+            }
             const unsigned bits = pp.bits();
-            if (!ensure_runtime(bits)) return 1;
+            if (!ensure_runtime(bits, pp.moge.use_fp16)) return 1;
             std::ifstream ff(fpath, std::ios::binary);
             if (!ff) {
                 log_error("cannot open %s", fpath.c_str());
@@ -740,10 +926,11 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
             }
             PriorData pd;
             GeometricInputs geom;
-            if ((bits != 0 || has_fov) &&
+            if ((bits != 0 || has_fov || has_mo) &&
                 !load_prior_files(pp, S, H, W, pd, geom)) return 1;
             if (!rt->run(frames.data.data(),
-                         (bits != 0 || has_fov) ? &geom : nullptr, out))
+                         (bits != 0 || has_fov || has_mo) ? &geom : nullptr,
+                         out))
                 return 1;
             write_outputs(out, prefix);
             done++;
@@ -780,8 +967,14 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
                 fflush(stdout);
                 continue;
             }
+            const bool has_mo = moge_opts_any(pp.moge);
+            if (has_mo && !fov_arch) {
+                printf("ERR MoGe infer flags unsupported for this architecture\n");
+                fflush(stdout);
+                continue;
+            }
             const unsigned bits = pp.bits();
-            if (!ensure_runtime(bits)) {
+            if (!ensure_runtime(bits, pp.moge.use_fp16)) {
                 printf("ERR runtime build failed\n");
                 fflush(stdout);
                 continue;
@@ -801,14 +994,15 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
             }
             PriorData pd;
             GeometricInputs geom;
-            if ((bits != 0 || has_fov) &&
+            if ((bits != 0 || has_fov || has_mo) &&
                 !load_prior_files(pp, S, H, W, pd, geom)) {
                 printf("ERR prior load failed\n");
                 fflush(stdout);
                 continue;
             }
             if (!rt->run(frames.data.data(),
-                         (bits != 0 || has_fov) ? &geom : nullptr, out)) {
+                         (bits != 0 || has_fov || has_mo) ? &geom : nullptr,
+                         out)) {
                 printf("ERR run failed\n");
                 fflush(stdout);
                 continue;
@@ -826,15 +1020,18 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
     GeometricInputs single_geom;
     const unsigned single_bits = prior_paths.bits();
     const bool single_has_fov = prior_paths.fov_x_deg != 0.0f;
-    if (!ensure_runtime(single_bits)) return 1;
-    if ((single_bits != 0 || single_has_fov) &&
+    const bool single_has_mo = moge_opts_any(prior_paths.moge);
+    if (!ensure_runtime(single_bits, prior_paths.moge.use_fp16)) return 1;
+    if ((single_bits != 0 || single_has_fov || single_has_mo) &&
         !load_prior_files(prior_paths, S, H, W, single_pd, single_geom))
         return 1;
     auto run_once = [&]() {
-        return rt->run(frames.data.data(),
-                       (single_bits != 0 || single_has_fov) ? &single_geom
-                                                            : nullptr,
-                       out);
+        return rt->run(
+            frames.data.data(),
+            (single_bits != 0 || single_has_fov || single_has_mo)
+                ? &single_geom
+                : nullptr,
+            out);
     };
 
     // Warmup iterations let ggml's CUDA graph replay engage: the CUDA backend
@@ -938,10 +1135,12 @@ bool vk_coopmat2 = false; // opt back into the NV_coopmat2 Vulkan shaders
         fprintf(f,
                 "{\"backend\":\"%s\",\"model\":\"%s\",\"S\":%d,\"H\":%d,"
                 "\"W\":%d,\"image_size\":%d,\"refine_steps\":%d,"
+                "\"point_steps\":%d,"
                 "\"layout\":{\"pose\":\"%s\",\"depth\":\"S,%d,%d\","
                 "\"pts\":\"S,%d,%d,3\"},\"timing_ms\":{%s}}\n",
                 be.name.c_str(), model_path.c_str(), S, H, W, image_size,
-                out.refiner_steps, pose_layout, oH, oW, oH, oW, tj.c_str());
+                out.refiner_steps, out.point_steps, pose_layout, oH, oW, oH, oW,
+                tj.c_str());
         fclose(f);
     }
     return 0;

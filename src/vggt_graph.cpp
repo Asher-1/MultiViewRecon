@@ -1393,6 +1393,12 @@ struct VGGTRuntime::Impl : IGraphBuilder {
         return {};
     }
 
+    // MoGe-2 / MoGe-3 official infer(use_fp16=...) graph precision mode:
+    // -1 = auto (GGUF tier native, every existing model's default), 0 = force
+    // F32 compute, 1 = force F16 autocast-like compute. Only MoGe2Impl
+    // overrides this; every other architecture keeps -1.
+    virtual int f16_autocast_mode() const { return -1; }
+
     // Vulkan: force FP32 accumulation on mul_mats whose src0 is F16 (default
     // false, so every model that does not override it keeps the upstream
     // behaviour).
@@ -1547,13 +1553,20 @@ struct VGGTRuntime::Impl : IGraphBuilder {
             return false;
         };
         size_t n_dq_cuda = 0, n_f16w = 0, n_f16n = 0;
+        const int f16_mode = f16_autocast_mode();
+        const bool gpu_backend = be.name.rfind("CUDA", 0) == 0 ||
+                                 be.name.rfind("Vulkan", 0) == 0;
         std::vector<std::string> f16w;
         // MAPGGML_NO_F16CONV is the same-binary A/B control arm for the F16
         // im2col island (moge2: 2026-12-08). Unset = the island, which is the
         // shipped default; SET-BUT-EMPTY also disables, so an A/B "on" run must
-        // UNSET the variable rather than clear it.
-        if (be.name.rfind("CUDA", 0) == 0 &&
-            getenv("MAPGGML_NO_F16CONV") == nullptr)
+        // UNSET the variable rather than clear it. Auto mode keeps the
+        // historical CUDA-only island; explicit use_fp16=1 extends it to
+        // Vulkan; use_fp16=0 disables it everywhere.
+        const bool f16w_on = f16_mode == 0 ? false
+                           : f16_mode == 1 ? gpu_backend
+                                           : be.name.rfind("CUDA", 0) == 0;
+        if (f16w_on && getenv("MAPGGML_NO_F16CONV") == nullptr)
             for (const char* p : f16_weight_prefixes()) f16w.emplace_back(p);
         // MAPGGML_NO_F16NATIVE is the control arm for the F16-NATIVE linear
         // staging (same unset-is-on semantics as above).
@@ -1577,7 +1590,7 @@ struct VGGTRuntime::Impl : IGraphBuilder {
         // is exactly what CUDA's h16816gemm already does; the gate is the
         // arbiter and is re-run in full with the thresholds untouched.
         std::vector<std::string> f16n;
-        if ((be.name.rfind("CUDA", 0) == 0 || be.name.rfind("Vulkan", 0) == 0) &&
+        if (f16_mode != 0 && gpu_backend &&
             getenv("MAPGGML_NO_F16NATIVE") == nullptr) {
             if (const char* e = getenv("MAPGGML_F16NATIVE_PREFIXES")) {
                 // attribution probe: comma-separated prefixes, "none" = off
@@ -1616,10 +1629,13 @@ struct VGGTRuntime::Impl : IGraphBuilder {
             // F32 — ggml_conv_transpose_2d is F32-only. Its ".1.weight" is an
             // ordinary 3x3 conv and is the LARGEST im2col in the graph (592x592
             // at ConvStack level 4), so excluding it here cost 17 F32 im2cols
-            // of 10.4 ms.
+            // of 10.4 ms. Norm weights are never matmul/conv operands (their
+            // names carry ".norm"): staging them F16 would break ggml_mul's
+            // type rule against an F32 activation.
             if (name.size() < 7 ||
                 name.compare(name.size() - 7, 7, ".weight") != 0)
                 return false;
+            if (name.find(".norm") != std::string::npos) return false;
             if (name.find(".resamplers.") != std::string::npos &&
                 name.size() >= 10 &&
                 name.compare(name.size() - 10, 10, ".0.weight") == 0)
@@ -12393,14 +12409,17 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     // (Hp,Wp) cell), which graph B's get_rows consumes via a data/buffer
     // alias leaf.
     int rSteps = 0, rH = 0, rW = 0, rN0 = 0, rDepthRes = 0, rEncCh = 0;
+    int rL = 0;  // Sparse3DUNet levels (metadata-driven)
+    int rInCh = 0, rOutCh = 0;
+    std::vector<int> rDown;  // per-level downsample factors (rL - 1)
     float rNormEps = 1e-6f;
-    int rCh[5] = {0, 0, 0, 0, 0};
-    int rEncBlocks[5] = {0, 0, 0, 0, 0};
-    int rDecBlocks[4] = {0, 0, 0, 0};
+    std::vector<int> rCh, rEncBlocks, rDecBlocks;
     int rBottleneckBlocks = 0;
-    int rHl[5], rWl[5], rRh[5], rRw[5];
-    ggml_tensor* out_points_head = nullptr;  // {rW, rH, 3, 1} raw head
-    ggml_tensor* out_ref_feat = nullptr;     // {1, rEncCh, Wp*Hp, 1}
+    std::vector<int> rHl, rWl, rRh, rRw, r_zdom, r_da_pitch, rb_caps,
+        r_zscale, r_n_alive;
+    bool rHasRefiner = false;  // metadata has_refiner: graph A refiner branches
+    ggml_tensor* out_points_head = nullptr;  // {rW, rH, 3, S} raw head
+    ggml_tensor* out_ref_feat = nullptr;     // {1, rEncCh, Wp*Hp, S}
     // resize graph: in_ref_coords {rW, rH, 3, S} -> bilinear -> {Wo, Ho, 3, S}
     ggml_context* rres_ictx = nullptr;
     ggml_context* rres_gctx = nullptr;
@@ -12415,30 +12434,34 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     ggml_backend_buffer_t rbbuf = nullptr;
     ggml_gallocr_t rbgalloc = nullptr;
     ggml_cgraph* rgraph_b = nullptr;
-    int rb_caps[5] = {-1, -1, -1, -1, -1};
-    ggml_tensor* rb_feat = nullptr;         // {3, rN0} [x/z, y/z, logz]
-    ggml_tensor* rb_idx[5] = {};            // conv im2col indices {cap*27}
-    ggml_tensor* rb_pool_idx[4][8] = {};    // pool member slots {cap}
-    ggml_tensor* rb_pool_inv[4] = {};       // {1, cap} 1/count
-    ggml_tensor* rb_up_idx[4] = {};         // target -> parent slots {cap}
+    ggml_tensor* rb_feat = nullptr;         // {rInCh, rN0} [x/z, y/z, logz, pad]
+    std::vector<ggml_tensor*> rb_idx;       // conv im2col indices {cap*27}
+    // pool member slots per level: r_pool_slots(l) = rDown[l]^3
+    std::vector<std::vector<ggml_tensor*>> rb_pool_idx;
+    std::vector<ggml_tensor*> rb_pool_inv;   // {1, cap} 1/count
+    std::vector<ggml_tensor*> rb_up_idx;     // target -> parent slots {cap}
     ggml_tensor* rb_cond_idx = nullptr;     // bottleneck encoder gather
-    ggml_tensor* rb_zero[5] = {};           // F32 sentinel zero rows
-    ggml_tensor* rb_residual = nullptr;     // {1, rN0} out_logz
-    // host index scratch (rebuilt every refinement step)
+    ggml_tensor* rb_cond_src = nullptr;     // {rEncCh, Wp*Hp} encoder feature
+    std::vector<ggml_tensor*> rb_zero;       // F32 sentinel zero rows
+    ggml_tensor* rb_residual = nullptr;     // {rOutCh, rN0} out_logz
+    // host index scratch (rebuilt every refinement step/batch)
     struct RefDACell { uint32_t gen; int slot; };
-    std::vector<RefDACell> r_da[5];
-    int r_zdom[5] = {0, 0, 0, 0, 0};
-    int r_da_pitch[5] = {0, 0, 0, 0, 0};
+    std::vector<std::vector<RefDACell>> r_da;
     uint32_t r_gen = 0;
-    std::vector<int> r_slot_r[5], r_slot_c[5], r_slot_z[5];
+    std::vector<std::vector<int>> r_slot_r, r_slot_c, r_slot_z;
     std::vector<int> r_bins;
-    int r_n_alive[5] = {0, 0, 0, 0, 0};
-    std::vector<int> r_pool_idx[4][8];
-    std::vector<float> r_pool_inv[4];
-    std::vector<int> r_conv[5], r_up[4], r_cond;
+    std::vector<std::vector<std::vector<int>>> r_pool_idx;
+    std::vector<std::vector<float>> r_pool_inv;
+    std::vector<std::vector<int>> r_conv, r_up;
+    std::vector<int> r_cond;
     std::vector<float> r_feat;
-    std::vector<float> r_ux, r_uy, r_logz;  // current head coords (rN0)
+    std::vector<float> r_ux, r_uy, r_logz;  // current batch head coords (rN0)
+    // current encoder condition slice for graph B (one batch) + upload cache
+    const void* r_cond_src_owner = nullptr;
+    int r_cond_src_batch = -1;
+    int r_gpu_xy_batch = -1;
     int r_host_bmin = 0, r_host_bmax = 0;
+    int rPreH = 0, rPreW = 0;  // raw input dims (0 = no pre-resize)
 #ifdef MAP_CUDA_HOSTPIN
     // Page-locked upload sources: cudaMemcpyAsync from pageable memory stages
     // through an internal bounce buffer at ~half DMA bandwidth. Structures
@@ -12449,10 +12472,13 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         void pin(void* data, size_t bytes) {
             if (p == data && n == bytes) return;
             unpin();
-            if (cudaHostRegister(data, bytes, cudaHostRegisterDefault) ==
-                cudaSuccess) {
+            if (data && bytes &&
+                cudaHostRegister(data, bytes, cudaHostRegisterDefault) ==
+                    cudaSuccess) {
                 p = data;
                 n = bytes;
+            } else {
+                (void)cudaGetLastError();  // clear a failed registration
             }
         }
         void unpin() {
@@ -12461,11 +12487,54 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
             n = 0;
         }
         ~RefPinnedHost() { unpin(); }
+        RefPinnedHost() = default;
+        RefPinnedHost(const RefPinnedHost&) = delete;
+        RefPinnedHost& operator=(const RefPinnedHost&) = delete;
+        RefPinnedHost(RefPinnedHost&& o) noexcept : p(o.p), n(o.n) {
+            o.p = nullptr;
+            o.n = 0;
+        }
+        RefPinnedHost& operator=(RefPinnedHost&& o) noexcept {
+            if (this != &o) {
+                unpin();
+                p = o.p;
+                n = o.n;
+                o.p = nullptr;
+                o.n = 0;
+            }
+            return *this;
+        }
     };
-    RefPinnedHost r_pin_conv[5];
+    RefPinnedHost& pin_slot(std::vector<RefPinnedHost>& v, size_t i) {
+        if (v.size() <= i) v.resize(i + 1);
+        return v[i];
+    }
+    std::vector<RefPinnedHost> r_pin_conv;
     RefPinnedHost r_pin_feat;
-    RefPinnedHost r_pin_pidx[4][8], r_pin_pinv[4], r_pin_up[4], r_pin_cond;
+    std::vector<std::vector<RefPinnedHost>> r_pin_pidx;
+    std::vector<RefPinnedHost> r_pin_pinv, r_pin_up;
+    RefPinnedHost r_pin_cond;
+    void unpin_ref_host() {
+        for (auto& h : r_pin_conv) h.unpin();
+        r_pin_feat.unpin();
+        for (auto& v : r_pin_pidx)
+            for (auto& h : v) h.unpin();
+        for (auto& h : r_pin_pinv) h.unpin();
+        for (auto& h : r_pin_up) h.unpin();
+        r_pin_cond.unpin();
+    }
 #endif
+    // The shipped 5-level / 2x-down / 8-slot / 3-in / 1-out / depthRes=256
+    // layout is the one the device-side index kernels and pinned fast-upload
+    // path are specialized for; any other metadata configuration uses the
+    // generic host path on every backend (same math).
+    bool ref_shipped_layout() const {
+        if (!(rDepthRes == 256 && rL == 5 && rInCh == 3 && rOutCh == 1))
+            return false;
+        for (int f : rDown)
+            if (f != 2) return false;
+        return true;
+    }
     // level-0 conv neighbor indices on device (Vulkan patch 0014
     // ggml_vk_refiner_conv0 / CUDA ggml_cuda_refiner_conv0): replaces the
     // 27.8 MB index upload per step with a 1.4 MB z-bin upload and skips the
@@ -12562,36 +12631,45 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     } rgidx;
     bool gpu_idx_enabled() const {
         static const bool off = getenv("MAPGGML_NO_GPU_IDX") != nullptr;
-        return be.name.rfind("CUDA", 0) == 0 && !off && rDepthRes == 256;
+        return be.name.rfind("CUDA", 0) == 0 && !off && ref_shipped_layout();
     }
     bool gpu_ref_slots(const std::vector<float>& logz,
                        const std::vector<float>& ux,
-                       const std::vector<float>& uy);
+                       const std::vector<float>& uy, int batch);
     void gpu_ref_fill();
 #endif
     void free_ref_graph_b();
+    int ref_pool_slots(int l) const {
+        return rDown[l] * rDown[l] * rDown[l];
+    }
     int ref_find_slot(int l, int r, int c, int z) const;
     bool build_ref_slots(const std::vector<float>& logz);
     bool fill_ref_indices(const std::vector<float>& logz);
     void upload_ref_indices();
+    void upload_ref_cond(const float* feat, int batch);
     ggml_tensor* ref_submconv(ggml_context* ctx, ggml_tensor* x, int level,
                               const std::string& p);
     ggml_tensor* ref_res_block(ggml_context* ctx, ggml_tensor* x, int level,
                                const std::string& p);
     bool build_refiner_graph_b();
-    bool run_refiner(VGGTOutputs& out, std::vector<float>& pts);
+    bool run_refiner(VGGTOutputs& out, std::vector<float>& pts, int steps,
+                     bool want_steps,
+                     std::vector<std::vector<float>>* step_raw = nullptr);
     ~MoGe2Impl() override;
 
     // Architecture label for the logs (MoGe3Impl overrides it).
     virtual const char* arch_name() const { return "moge2"; }
 
-    // The official infer() folds `points[...,2] > 0` into mask_binary BEFORE
-    // the mask and normal writes. MoGe-2's shipped tier has always emitted the
-    // plain sigmoid>0.5 mask -- the two differ only where z+shift <= 0, which
-    // the exp remap makes vanishingly rare -- and its gate/bench archives are
-    // calibrated to that, so it stays. MoGe-3 opts into the strict form so its
-    // normal map is masked exactly like the upstream reference.
-    virtual bool strict_mask_gate() const { return false; }
+    // MoGe-2 / MoGe-3 use_fp16 graph precision mode (official infer(use_fp16)).
+    int f16_autocast_mode() const override { return opts.moge_use_fp16; }
+    bool mo_f16_enabled() const { return opts.moge_use_fp16 != 0; }
+
+    // The official v2/v3 infer() folds `points[...,2] > 0` into mask_binary
+    // right after the z shift is applied and BEFORE depth/mask/normal are
+    // derived. Both MoGe-2 and MoGe-3 follow the strict form (MoGe-2's gate
+    // frames have no z+shift <= 0 pixels, so its archived metrics are
+    // unchanged; MoGe-3's normal mask then matches the upstream reference).
+    virtual bool strict_mask_gate() const { return true; }
 
     // ---------- host tables ----------
     // normalized_view_plane_uv (moge/utils/geometry_torch.py): u varies along W
@@ -12733,6 +12811,7 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         // MAPGGML_NO_VK_IM2COL_F16 is the same-binary A/B control arm; set-but-
         // empty also disables, so an "on" run must UNSET it (pitfall #30c).
         const bool vk_f16 = be.name.rfind("Vulkan", 0) == 0 &&
+                            opts.moge_use_fp16 != 0 &&
                             getenv("MAPGGML_NO_VK_IM2COL_F16") == nullptr;
         if (w_->type != GGML_TYPE_F16 && !vk_f16)
             return conv_2d_f32(ctx, w_, in, s0, s1, p0, p1, d0, d1,
@@ -12747,11 +12826,13 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
                             w_->ne[0] * w_->ne[1] * w_->ne[2], w_->ne[3]));
         r = ggml_reshape_4d(ctx, r, im2col->ne[1], im2col->ne[2],
                             im2col->ne[3], w_->ne[3]);
-        // S == 1 (moge is MONOCULAR; the builder hard-fails S != 1): the
-        // permute(0,1,3,2) only swaps a size-1 axis with the channel axis, so
-        // the permuted view's FLAT layout already equals the cont's output and
-        // the cont is a pure 1153.8 MB copy of nothing. reshape_4d reinterprets
-        // the same flat buffer with contiguous strides -> zero cost.
+        // S == 1 fast path: the permute(0,1,3,2) only swaps the size-1 batch
+        // axis with the channel axis, so the permuted view's FLAT layout
+        // already equals the cont's output and the cont is a pure 1153.8 MB
+        // copy of nothing. reshape_4d reinterprets the same flat buffer with
+        // contiguous strides -> zero cost. At S > 1 the batch axis is not
+        // size 1, so the flat layout differs and the generic cont(permute)
+        // below is required (MoGe batch S>=1).
         // tests/vk_ops_bench.cpp section C, 6 rounds: memcmp IDENTICAL on all
         // five real conv-output shapes on EVERY round, 0.51-0.74 ms weighted
         // win. Only the 592x592x32 row is above the ~0.032 ms per-graph floor
@@ -12783,6 +12864,7 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     }
 
     std::vector<const char*> f16_weight_prefixes() const override {
+        if (opts.moge_use_fp16 == 0) return {};
         std::vector<const char*> p{"neck.", "phead.", "mhead."};
         // nhead is the same ConvStack shape as phead, so it joins the F16 conv
         // island whenever the GGUF carries it (moge-3). Listing a prefix for
@@ -12790,6 +12872,16 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         // those keys -- but the guard keeps the moge2 staging set literally
         // unchanged.
         if (m->meta.moge_has_normal_head) p.push_back("nhead.");
+        // official infer(use_fp16=True): autocast casts every matmul/conv
+        // weight (encoder linears, patch/encoder projections, scale head and
+        // refiner) to F16 as well. f16w_hit excludes norms/biases/resampler
+        // transposes, so only the eligible weights move.
+        if (opts.moge_use_fp16 == 1) {
+            p.push_back("bb.");
+            p.push_back("encproj.");
+            p.push_back("shead.");
+            if (m->meta.moge_has_refiner) p.push_back("ref.");
+        }
         return p;
     }
 
@@ -12835,6 +12927,7 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     // the linear layers use the F16 GEMM path (precision identical to the
     // previous in-graph cast). Stage-A GGUFs (no refiner) keep the old set.
     std::vector<const char*> f16_native_prefixes() const override {
+        if (opts.moge_use_fp16 == 0) return {};
         if (m && m->meta.moge_has_refiner)
             return {"bb.", "shead.", "ref."};
         return {"bb.", "shead."};
@@ -13063,8 +13156,10 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     bool encoder_moge(ggml_context* ctx, ggml_tensor* img,
                       std::vector<ggml_tensor*>& taps, ggml_tensor** cls_out) {
         const int ps = m->meta.patch_size;
-        ggml_tensor* x = conv_2d_f32(ctx, w("bb.patch_embed.proj.weight"), img,
-                                     ps, ps, 0, 0);
+        ggml_tensor* pwt = w("bb.patch_embed.proj.weight");
+        ggml_tensor* x = pwt->type == GGML_TYPE_F16
+            ? conv_2d_p16_moge(ctx, pwt, img, ps, ps, 0, 0)
+            : conv_2d_f32(ctx, pwt, img, ps, ps, 0, 0);
         x = ggml_add(ctx, x, bias4(ctx, w("bb.patch_embed.proj.bias"), C));
         x = ggml_cont(ctx, ggml_permute(ctx, x, 1, 2, 0, 3));
         x = ggml_reshape_3d(ctx, x, C, P, S);
@@ -13097,8 +13192,8 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
 
     // ---------- graph ----------
     bool build_graph() override {
-        if (S != 1) {
-            log_error("%s is monocular: S must be 1, got %d", arch_name(), S);
+        if (S < 1) {
+            log_error("%s: S must be >= 1, got %d", arch_name(), S);
             return false;
         }
         if (H % m->meta.patch_size != 0 || W % m->meta.patch_size != 0) {
@@ -13107,40 +13202,55 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
             return false;
         }
         // ---------- refiner configuration (metadata-driven) ----------
+        // Every Sparse3DUNet structural field comes from the GGUF: arbitrary
+        // level count >= 2, per-level channels/block counts, arbitrary
+        // downsample factors (> 1) whose product is encoder_downsample, and
+        // in/out channels. The v3 head contract still requires out_channels
+        // == 1 (`_refine_logz` does squeeze(-1)) and >= 3 input features (the
+        // voxelize feature vector has 3); extra input channels are zero-padded
+        // by the host.
         rSteps = 0;
-        if (m->meta.moge_has_refiner && m->meta.moge_refine_steps > 0) {
+        rHasRefiner = m->meta.moge_has_refiner;
+        if (rHasRefiner) {
             rSteps = m->meta.moge_refine_steps;
             const auto& mc = m->meta.moge_refiner_model_channels;
             const auto& df = m->meta.moge_refiner_downsample_factors;
             const auto& eb = m->meta.moge_refiner_encoder_blocks_per_level;
             const auto& db = m->meta.moge_refiner_decoder_blocks_per_level;
-            bool ok = (mc.size() == 5 && df.size() == 4 && eb.size() == 5 &&
-                       db.size() == 4);
-            for (int f : df) ok = ok && (f == 2);
+            const int nl = (int)mc.size();
+            bool ok = (nl >= 2 && (int)df.size() == nl - 1 &&
+                       (int)eb.size() == nl && (int)db.size() == nl - 1);
             int prod = 1;
-            for (int f : df) prod *= f;
+            for (int f : df) {
+                ok = ok && (f > 1);
+                if (f > 0) prod *= f;
+            }
             ok = ok && prod == m->meta.moge_refiner_encoder_downsample &&
-                 m->meta.moge_refiner_in_channels == 3 &&
+                 m->meta.moge_refiner_in_channels >= 3 &&
                  m->meta.moge_refiner_out_channels == 1 &&
-                 m->meta.moge_refiner_depth_resolution > 0;
+                 m->meta.moge_refiner_depth_resolution > 0 &&
+                 m->meta.moge_refiner_encoder_channels > 0 &&
+                 m->meta.moge_refiner_bottleneck_blocks >= 0 &&
+                 m->meta.moge_refiner_kernel_volume == 27;
+            for (int c : mc) ok = ok && (c > 0);
             for (int b : eb) ok = ok && (b >= 0);
             for (int b : db) ok = ok && (b >= 0);
-            ok = ok && m->meta.moge_refiner_bottleneck_blocks >= 0;
             if (!ok) {
                 log_error("%s: unsupported Sparse3DUNet configuration "
-                          "(need 5 levels, 2x downsample, 16x encoder stride, "
-                          "in=3 out=1)", arch_name());
+                          "(levels=%zu, downsample=%zu, encoder_downsample=%d, "
+                          "in=%d out=%d)", arch_name(), mc.size(), df.size(),
+                          m->meta.moge_refiner_encoder_downsample,
+                          m->meta.moge_refiner_in_channels,
+                          m->meta.moge_refiner_out_channels);
                 return false;
             }
-            for (int l = 0; l < 5; l++) {
-                rCh[l] = mc[l];
-                rEncBlocks[l] = eb[l];
-                if (mc[l] <= 0) {
-                    log_error("%s: invalid refiner model_channels", arch_name());
-                    return false;
-                }
-            }
-            for (int i = 0; i < 4; i++) rDecBlocks[i] = db[i];
+            rL = nl;
+            rInCh = m->meta.moge_refiner_in_channels;
+            rOutCh = m->meta.moge_refiner_out_channels;
+            rDown = df;
+            rCh = mc;
+            rEncBlocks = eb;
+            rDecBlocks = db;
             rBottleneckBlocks = m->meta.moge_refiner_bottleneck_blocks;
             rDepthRes = m->meta.moge_refiner_depth_resolution;
             rNormEps = m->meta.moge_refiner_norm_eps;
@@ -13148,15 +13258,36 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
             rH = Hp * m->meta.moge_refiner_encoder_downsample;
             rW = Wp * m->meta.moge_refiner_encoder_downsample;
             rN0 = rH * rW;
+            rHl.assign(rL, 0); rWl.assign(rL, 0);
+            rRh.assign(rL, 0); rRw.assign(rL, 0);
+            r_zscale.assign(rL, 1);
+            for (int l = 1; l < rL; l++)
+                r_zscale[l] = r_zscale[l - 1] * rDown[l - 1];
             rHl[0] = rH; rWl[0] = rW; rRh[0] = rH; rRw[0] = rW;
-            for (int l = 1; l < 5; l++) {
-                rHl[l] = (rHl[l - 1] + 1) / 2;
-                rWl[l] = (rWl[l - 1] + 1) / 2;
+            for (int l = 1; l < rL; l++) {
+                const int f = rDown[l - 1];
+                rHl[l] = (rHl[l - 1] + f - 1) / f;
+                rWl[l] = (rWl[l - 1] + f - 1) / f;
                 rRh[l] = rHl[l];
                 rRw[l] = rWl[l];
             }
-            if (rEncCh <= 0) {
-                log_error("%s: invalid refiner encoder_channels", arch_name());
+            r_zdom.assign(rL, 0);
+            r_da_pitch.assign(rL, 0);
+            r_da.assign(rL, {});
+            r_slot_r.assign(rL, {});
+            r_slot_c.assign(rL, {});
+            r_slot_z.assign(rL, {});
+            r_n_alive.assign(rL, 0);
+            r_conv.assign(rL, {});
+            r_up.assign(rL - 1, {});
+            r_pool_idx.assign(rL - 1, {});
+            r_pool_inv.assign(rL - 1, {});
+            rb_caps.assign(rL, -1);
+            if (rHl[rL - 1] != Hp || rWl[rL - 1] != Wp) {
+                log_error("%s: refiner head grid %dx%d != encoder grid "
+                          "%dx%d after %d downsample levels", arch_name(),
+                          rH, rW, Hp * m->meta.moge_refiner_encoder_downsample,
+                          Wp * m->meta.moge_refiner_encoder_downsample, rL);
                 return false;
             }
         }
@@ -13184,7 +13315,18 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         ictx = ggml_init({ggml_tensor_overhead() * 64, nullptr, true});
         if (!ictx) return false;
 
-        in_images = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, W, H, 3, S);
+        // Official infer() preprocessing: optional raw-image input at
+        // (pre_w, pre_h) resized inside the graph to the encoder grid (W, H)
+        // with bilinear align_corners=False, antialias=True (DINOv2Encoder).
+        rPreH = opts.moge_pre_height > 0 ? opts.moge_pre_height : H;
+        rPreW = opts.moge_pre_width > 0 ? opts.moge_pre_width : W;
+        if ((opts.moge_pre_height > 0) != (opts.moge_pre_width > 0)) {
+            log_error("%s: moge_pre_height and moge_pre_width must be set "
+                      "together", arch_name());
+            return false;
+        }
+        in_images = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, rPreW, rPreH, 3,
+                                       S);
         ggml_set_input(in_images);
         in_mean = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, 1, 1, 3, 1);
         in_std = ggml_new_tensor_4d(ictx, GGML_TYPE_F32, 1, 1, 3, 1);
@@ -13196,7 +13338,14 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
             ggml_set_input(in_uv[l]);
         }
 
-        ggml_tensor* img = ggml_div(gctx, ggml_sub(gctx, in_images, in_mean),
+        ggml_tensor* img_src = in_images;
+        if (rPreH != H || rPreW != W) {
+            img_src = ggml_interpolate(
+                gctx, in_images, W, H, 3, S,
+                (ggml_scale_mode)(GGML_SCALE_MODE_BILINEAR |
+                                  GGML_SCALE_FLAG_ANTIALIAS));
+        }
+        ggml_tensor* img = ggml_div(gctx, ggml_sub(gctx, img_src, in_mean),
                                     in_std);
         std::vector<ggml_tensor*> taps;
         ggml_tensor* cls = nullptr;
@@ -13208,8 +13357,8 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         ggml_tensor* feat = nullptr;
         for (size_t i = 0; i < taps.size(); i++) {
             ggml_tensor* g = ggml_cont(gctx, ggml_permute(
-                gctx, ggml_reshape_4d(gctx, taps[i], C, Wp, Hp, 1),
-                2, 0, 1, 3));   // {Wp, Hp, C, 1}
+                gctx, ggml_reshape_4d(gctx, taps[i], C, Wp, Hp, S),
+                2, 0, 1, 3));   // {Wp, Hp, C, S}
             ggml_tensor* pr = conv1x1(gctx, "encproj." + std::to_string(i), g);
             feat = (i == 0) ? pr : ggml_add(gctx, feat, pr);
 #ifdef MAPGGML_ENABLE_DUMP
@@ -13236,21 +13385,23 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
 #endif
         // pyramid: level 0 = [feat | uv0], levels 1..4 = uv only
         std::vector<ggml_tensor*> neck_in(5);
-        neck_in[0] = ggml_concat(gctx, feat, in_uv[0], 2);
-        if (rSteps > 0) {
+        ggml_tensor* uv0 = in_uv[0];
+        if (S > 1) uv0 = ggml_repeat_4d(gctx, in_uv[0], Wp, Hp, 2, S);
+        neck_in[0] = ggml_concat(gctx, feat, uv0, 2);
+        if (rHasRefiner) {
             if ((int)neck_in[0]->ne[2] != rEncCh) {
                 log_error("%s: refiner encoder_channels %d != neck_in[0] "
                           "channels %lld", arch_name(), rEncCh,
                           (long long)neck_in[0]->ne[2]);
                 return false;
             }
-            // slot-major transpose of {Wp,Hp,rEncCh,1}: memory c + rEncCh*t
-            // (t = row*Wp + col), consumed by graph B's alias-leaf get_rows.
+            // slot-major transpose of {Wp,Hp,rEncCh,S}: memory
+            // c + rEncCh*(t + Wp*Hp*s) (t = row*Wp + col), consumed per
+            // batch by graph B's condition input.
+            ggml_tensor* rf4 = ggml_reshape_4d(
+                gctx, neck_in[0], Wp * Hp, rEncCh, S, 1);
             out_ref_feat = ggml_cont(
-                gctx, ggml_permute(
-                          gctx,
-                          ggml_reshape_3d(gctx, neck_in[0], Wp * Hp, 1, rEncCh),
-                          2, 0, 1, 3));
+                gctx, ggml_permute(gctx, rf4, 2, 1, 3, 0));
         }
         for (int l = 1; l < 5; l++) neck_in[l] = in_uv[l];
 
@@ -13261,6 +13412,19 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         if (!conv_stack(gctx, "phead", m->meta.moge_points_head, neck_out,
                         phead_out))
             return false;
+        if (rHasRefiner &&
+            ((int)phead_out.back()->ne[0] != rW ||
+             (int)phead_out.back()->ne[1] != rH)) {
+            // Upstream Sparse3DUNet.forward asserts point_cloud_h ==
+            // encoder_h * encoder_downsample: the refiner's voxel grid must
+            // match the points-head resolution (base*16 for MoGe-3).
+            log_error("%s: refiner grid %dx%d (encoder_downsample=%d) does "
+                      "not match points head grid %dx%d", arch_name(), rW,
+                      rH, m->meta.moge_refiner_encoder_downsample,
+                      (int)phead_out.back()->ne[0],
+                      (int)phead_out.back()->ne[1]);
+            return false;
+        }
         if (!conv_stack(gctx, "mhead", m->meta.moge_mask_head, neck_out,
                         mhead_out))
             return false;
@@ -13305,7 +13469,7 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         // image size (img_h, img_w), which is Wo x Ho here. With the refiner
         // enabled the points head output is refined at head resolution FIRST
         // and the resize runs in the dedicated rres graph after the loop.
-        if (rSteps > 0) {
+        if (rHasRefiner) {
             out_points_head = phead_out.back();
             ggml_set_output(out_points_head);
             ggml_set_output(out_ref_feat);
@@ -13367,7 +13531,7 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
         for (int l = 0; l < 5; l++)
             ggml_backend_tensor_set(in_uv[l], host_uv[l].data(), 0,
                                     host_uv[l].size() * sizeof(float));
-        if (rSteps > 0) {
+        if (rHasRefiner) {
             if (ref_conv0_dev()) {
                 rdi_ctx = ggml_init({ggml_tensor_overhead() * 8, nullptr,
                                      true});
@@ -13594,11 +13758,21 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
     }
 
     // ---------- inference ----------
-    bool run_impl(const float* imgs, double fov_x_deg, VGGTOutputs& out) {
+    struct MoGeRunParams {
+        double fov_x_deg = 0.0;
+        bool force_projection = true;
+        bool apply_mask = true;
+        int refine_steps = -1;    // -1 = GGUF metadata
+        int return_per_step = -1;  // -1 = RuntimeOptions
+    };
+
+    bool run_impl(const float* imgs, const MoGeRunParams& rp,
+                  VGGTOutputs& out) {
         if (!graph) return false;
         const auto t0 = std::chrono::steady_clock::now();
         ggml_backend_tensor_set(in_images, imgs, 0,
-                                (size_t)S * 3 * H * W * sizeof(float));
+                                (size_t)ggml_nelements(in_images) *
+                                    sizeof(float));
         const auto t1 = std::chrono::steady_clock::now();
         ggml_backend_graph_compute(be.handle, graph);
         const auto t2 = std::chrono::steady_clock::now();
@@ -13626,154 +13800,207 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
                 log_info("dumped %s", dbg_moge_names[i].c_str());
         }
 #endif
+        // clear optional outputs from previous runs (VGGTOutputs may be reused)
+        out.normal.clear();
+        out.metric_scales.clear();
+        out.metric_scale = 0.0f;
+        out.point_steps = 0;
+        out.points_per_step.clear();
+        out.depth_per_step.clear();
+        out.intrinsics_per_step.clear();
+        out.refiner_steps = 0;
+        out.refiner_h = out.refiner_w = 0;
+        out.refiner_logz_in.clear();
+        out.refiner_out_logz.clear();
+        out.refiner_logz_refined.clear();
+
+        const std::string arch = arch_name();
+        const bool is_moge3 = arch == "moge3";
+        const bool want_steps = (rp.return_per_step >= 0
+                                     ? rp.return_per_step != 0
+                                     : opts.return_per_step) &&
+                                is_moge3;
+        int eff_steps = rp.refine_steps >= 0 ? rp.refine_steps : rSteps;
+        if (eff_steps < 0) eff_steps = 0;
+        if (eff_steps > 0 && !rHasRefiner) {
+            log_error("%s: refine_steps=%d requested but this GGUF has no "
+                      "refiner", arch.c_str(), eff_steps);
+            return false;
+        }
         std::vector<float> pts, msk, nrm;
-        if (rSteps > 0) {
-            if (!run_refiner(out, pts)) return false;
+        std::vector<std::vector<float>> step_raw;
+        if (rHasRefiner) {
+            if (!run_refiner(out, pts, eff_steps, want_steps,
+                             want_steps ? &step_raw : nullptr))
+                return false;
             const auto t3 = std::chrono::steady_clock::now();
             out.timing_ms["inference_total"] =
                 std::chrono::duration<double, std::milli>(t3 - t0).count();
         } else {
-            fetch_perm(out_points_raw, 3, S, Ho, Wo, pts);  // (S,Ho,Wo,3) raw
+            fetch_perm(out_points_raw, 3, S, Ho, Wo, pts);
         }
-        fetch_perm(out_mask_raw, 1, S, Ho, Wo, msk);    // (S,Ho,Wo) logits
+        fetch_perm(out_mask_raw, 1, S, Ho, Wo, msk);
         if (out_normal_raw) fetch_perm(out_normal_raw, 3, S, Ho, Wo, nrm);
-        float sc = 0.0f;
-        ggml_backend_tensor_get(out_scale, &sc, 0, sizeof(float));
-
         const size_t np = (size_t)Ho * Wo;
-        // remap_output + sigmoid mask (host, fp32 like the official infer)
-        std::vector<float> points(pts.size());
-        const std::string& remap = m->meta.moge_remap_output;
-        for (size_t i = 0; i < np; i++) {
-            const float rx = pts[3 * i + 0], ry = pts[3 * i + 1],
-                        rz = pts[3 * i + 2];
-            if (remap == "linear") {
-                points[3 * i + 0] = rx; points[3 * i + 1] = ry;
-                points[3 * i + 2] = rz;
-            } else if (remap == "sinh") {
-                points[3 * i + 0] = std::sinh(rx); points[3 * i + 1] = std::sinh(ry);
-                points[3 * i + 2] = std::sinh(rz);
-            } else if (remap == "exp") {
-                const float ez = std::exp(rz);
-                points[3 * i + 0] = rx * ez; points[3 * i + 1] = ry * ez;
-                points[3 * i + 2] = ez;
-            } else {  // sinh_exp
-                const float ez = std::exp(rz);
-                points[3 * i + 0] = std::sinh(rx); points[3 * i + 1] = std::sinh(ry);
-                points[3 * i + 2] = ez;
-            }
-        }
-        std::vector<uint8_t> mask_bin(np, 0);
-        for (size_t i = 0; i < np; i++) {
+        const size_t tot = (size_t)S * np;
+        // metric scale per batch (official scale_head on each cls token)
+        out.metric_scales.resize(S);
+        ggml_backend_tensor_get(out_scale, out.metric_scales.data(), 0,
+                                (size_t)S * sizeof(float));
+        for (float& v : out.metric_scales) v = std::exp(v);
+        out.metric_scale = S > 0 ? out.metric_scales[0] : 0.0f;
+        // sigmoid mask > 0.5
+        std::vector<uint8_t> mask_base(tot, 0);
+        for (size_t i = 0; i < tot; i++) {
             const float p = 1.0f / (1.0f + std::exp(-msk[i]));
-            mask_bin[i] = p > 0.5f ? 1 : 0;
+            mask_base[i] = p > 0.5f ? 1 : 0;
         }
-
-        // recover_focal_shift on a 64x64 nearest downsample (torch nearest:
-        // src = min(floor(dst * in/out), in-1))
-        const int LW = 64, LH = 64;
         const double ar = ar_out;
         const double span_x = ar / std::sqrt(1.0 + ar * ar);
         const double span_y = 1.0 / std::sqrt(1.0 + ar * ar);
-        std::vector<double> u, v, px, py, pz;
-        for (int dy = 0; dy < LH; dy++) {
-            const int sy = std::min((int)std::floor(dy * (double)Ho / LH), Ho - 1);
-            for (int dx = 0; dx < LW; dx++) {
-                const int sx = std::min((int)std::floor(dx * (double)Wo / LW), Wo - 1);
-                const size_t i = (size_t)sy * Wo + sx;
-                if (!mask_bin[i]) continue;
-                // normalized_view_plane_uv at the OUTPUT resolution
-                // (torch.linspace(-s*(n-1)/n, s*(n-1)/n, n))
-                const double uu = -span_x * (double)(Wo - 1) / Wo +
-                                  2.0 * span_x * (double)sx / Wo;
-                const double vv = -span_y * (double)(Ho - 1) / Ho +
-                                  2.0 * span_y * (double)sy / Ho;
-                u.push_back(uu); v.push_back(vv);
-                px.push_back(points[3 * i + 0]);
-                py.push_back(points[3 * i + 1]);
-                pz.push_back(points[3 * i + 2]);
-            }
-        }
-        double focal = 1.0, shift = 0.0;
-        if (fov_x_deg > 0.0) {
-            // Official infer(fov_x=...): focal is fixed from the known
-            // horizontal FoV (relative to the half image diagonal), and only
-            // the z shift is solved (solve_optimal_shift with focal fixed).
-            // The official focal formula is
-            //   ar / sqrt(1 + ar^2) / tan(deg2rad(fov_x) / 2).
-            const double fov_rad =
-                fov_x_deg * 3.14159265358979323846 / 180.0;
-            focal = ar / std::sqrt(1.0 + ar * ar) /
-                    std::tan(fov_rad / 2.0);
-            if (u.size() >= 2)
-                shift = lm_shift_fixed(u, v, px, py, pz, focal);
-        } else if (u.size() >= 2) {
-            shift = lm_shift(u, v, px, py, pz);
-            double num = 0.0, den = 0.0;
-            for (size_t i = 0; i < u.size(); i++) {
-                const double d = pz[i] + shift;
-                const double qx = px[i] / d, qy = py[i] / d;
-                num += qx * u[i] + qy * v[i];
-                den += qx * qx + qy * qy;
-            }
-            focal = den > 0.0 ? num / den : 1.0;
-        }
-        const double fx = focal / 2.0 * std::sqrt(1.0 + ar * ar) / ar;
-        const double fy = focal / 2.0 * std::sqrt(1.0 + ar * ar);
+        const int LW = 64, LH = 64;
         const double cx = 0.5, cy = 0.5;
-
-        // Strict mask gate (MoGe-3): the official infer() folds
-        // `points[...,2] > 0` into mask_binary right after the shift is added
-        // and BEFORE depth/mask/normal are derived. MoGe-2's shipped tier
-        // skips this (see strict_mask_gate()).
-        if (strict_mask_gate()) {
-            for (size_t i = 0; i < np; i++)
-                if (mask_bin[i] && !(points[3 * i + 2] + shift > 0.0f))
-                    mask_bin[i] = 0;
-        }
-
-        // depth = z + shift, then force_projection rebuilds the point map
-        std::vector<float> depth(np);
-        for (size_t i = 0; i < np; i++)
-            depth[i] = (float)(points[3 * i + 2] + shift);
-        const float metric = std::exp(sc);
-        out.local_points.resize((size_t)S * np * 3);
-        out.depth.resize((size_t)S * np);
-        out.mask.resize((size_t)S * np);
-        for (int s = 0; s < S; s++) {
-            for (int y = 0; y < Ho; y++) {
-                const double vcoord = ((double)y + 0.5) / (double)Ho;
-                for (int x = 0; x < Wo; x++) {
-                    const double ucoord = ((double)x + 0.5) / (double)Wo;
-                    const size_t i = (size_t)s * np + (size_t)y * Wo + x;
-                    const double d = depth[i];
-                    const size_t o = i * 3;
-                    out.local_points[o + 0] = (float)((ucoord - cx) / fx * d * metric);
-                    out.local_points[o + 1] = (float)((vcoord - cy) / fy * d * metric);
-                    out.local_points[o + 2] = (float)(d * metric);
-                    out.depth[i] = (float)(d * metric);
-                    out.mask[i] = mask_bin[i] ? 1.0f : 0.0f;
+        const std::string& remap = m->meta.moge_remap_output;
+        // Process one step's resized raw coords (layout (S,Ho,Wo,3)) into
+        // points/depth/mask/intrinsics with the official per-batch
+        // focal/shift solve, force_projection, metric scale and apply_mask.
+        auto process_step = [&](const std::vector<float>& raw,
+                                std::vector<float>& op,
+                                std::vector<float>& od,
+                                std::vector<float>& om,
+                                std::vector<float>& ok) {
+            std::vector<float> ap(tot * 3);
+            for (size_t i = 0; i < tot; i++) {
+                const float rx = raw[3 * i + 0], ry = raw[3 * i + 1],
+                            rz = raw[3 * i + 2];
+                if (remap == "linear") {
+                    ap[3 * i] = rx; ap[3 * i + 1] = ry; ap[3 * i + 2] = rz;
+                } else if (remap == "sinh") {
+                    ap[3 * i] = std::sinh(rx);
+                    ap[3 * i + 1] = std::sinh(ry);
+                    ap[3 * i + 2] = std::sinh(rz);
+                } else if (remap == "exp") {
+                    const float ez = std::exp(rz);
+                    ap[3 * i] = rx * ez;
+                    ap[3 * i + 1] = ry * ez;
+                    ap[3 * i + 2] = ez;
+                } else {  // sinh_exp
+                    const float ez = std::exp(rz);
+                    ap[3 * i] = std::sinh(rx);
+                    ap[3 * i + 1] = std::sinh(ry);
+                    ap[3 * i + 2] = ez;
                 }
             }
-        }
-        out.intrinsics.assign(9, 0.0f);
-        out.intrinsics[0] = (float)fx;
-        out.intrinsics[4] = (float)fy;
-        out.intrinsics[2] = (float)cx;
-        out.intrinsics[5] = (float)cy;
-        out.intrinsics[8] = 1.0f;
-        out.metric_scale = metric;
-        // normal map (moge-3): the official forward L2-normalizes along the
-        // channel axis (F.normalize(normal, dim=-1)) and infer() zeroes it
-        // outside mask_binary. torch's normalize divides by max(||n||, eps)
-        // with eps=1e-12, so a zero vector stays zero rather than NaN.
+            op.assign(tot * 3, 0.0f);
+            od.assign(tot, 0.0f);
+            om.assign(tot, 0.0f);
+            ok.assign((size_t)S * 9, 0.0f);
+            const float inf = std::numeric_limits<float>::infinity();
+            for (int s = 0; s < S; s++) {
+                const size_t base = (size_t)s * np;
+                std::vector<double> u, v, px, py, pz;
+                for (int dy = 0; dy < LH; dy++) {
+                    const int sy = std::min(
+                        (int)std::floor(dy * (double)Ho / LH), Ho - 1);
+                    for (int dx = 0; dx < LW; dx++) {
+                        const int sx = std::min(
+                            (int)std::floor(dx * (double)Wo / LW), Wo - 1);
+                        const size_t i = base + (size_t)sy * Wo + sx;
+                        if (!mask_base[i]) continue;
+                        const double uu = -span_x * (double)(Wo - 1) / Wo +
+                                          2.0 * span_x * (double)sx / Wo;
+                        const double vv = -span_y * (double)(Ho - 1) / Ho +
+                                          2.0 * span_y * (double)sy / Ho;
+                        u.push_back(uu); v.push_back(vv);
+                        px.push_back(ap[3 * i + 0]);
+                        py.push_back(ap[3 * i + 1]);
+                        pz.push_back(ap[3 * i + 2]);
+                    }
+                }
+                double focal = 1.0, shift = 0.0;
+                if (rp.fov_x_deg > 0.0) {
+                    const double fov_rad =
+                        rp.fov_x_deg * 3.14159265358979323846 / 180.0;
+                    focal = ar / std::sqrt(1.0 + ar * ar) /
+                            std::tan(fov_rad / 2.0);
+                    if (u.size() >= 2)
+                        shift = lm_shift_fixed(u, v, px, py, pz, focal);
+                } else if (u.size() >= 2) {
+                    shift = lm_shift(u, v, px, py, pz);
+                    double num = 0.0, den = 0.0;
+                    for (size_t i = 0; i < u.size(); i++) {
+                        const double d = pz[i] + shift;
+                        const double qx = px[i] / d, qy = py[i] / d;
+                        num += qx * u[i] + qy * v[i];
+                        den += qx * qx + qy * qy;
+                    }
+                    focal = den > 0.0 ? num / den : 1.0;
+                }
+                const double fx =
+                    focal / 2.0 * std::sqrt(1.0 + ar * ar) / ar;
+                const double fy = focal / 2.0 * std::sqrt(1.0 + ar * ar);
+                float* k = ok.data() + (size_t)s * 9;
+                k[0] = (float)fx;
+                k[2] = (float)cx;
+                k[4] = (float)fy;
+                k[5] = (float)cy;
+                k[8] = 1.0f;
+                const float metric = out.metric_scales[s];
+                for (int y = 0; y < Ho; y++) {
+                    const double vcoord = ((double)y + 0.5) / (double)Ho;
+                    for (int x = 0; x < Wo; x++) {
+                        const double ucoord = ((double)x + 0.5) / (double)Wo;
+                        const size_t i = base + (size_t)y * Wo + x;
+                        const float dz = (float)(ap[3 * i + 2] + shift);
+                        const float dm = (float)((double)dz * metric);
+                        const bool valid = mask_base[i] && (dm > 0.0f);
+                        om[i] = valid ? 1.0f : 0.0f;
+                        const size_t o = i * 3;
+                        if (rp.force_projection) {
+                            const double d = dz;
+                            op[o + 0] =
+                                (float)((ucoord - cx) / fx * d * metric);
+                            op[o + 1] =
+                                (float)((vcoord - cy) / fy * d * metric);
+                            op[o + 2] = dm;
+                            od[i] = dm;
+                        } else {
+                            op[o + 0] =
+                                (float)((double)ap[3 * i + 0] * metric);
+                            op[o + 1] =
+                                (float)((double)ap[3 * i + 1] * metric);
+                            const float zsh =
+                                (float)((double)ap[3 * i + 2] + shift);
+                            op[o + 2] = (float)((double)zsh * metric);
+                            od[i] = (float)((double)zsh * metric);
+                        }
+                    }
+                }
+            }
+            if (rp.apply_mask) {
+                for (size_t i = 0; i < tot; i++) {
+                    if (om[i] != 0.0f) continue;
+                    op[3 * i + 0] = inf;
+                    op[3 * i + 1] = inf;
+                    op[3 * i + 2] = inf;
+                    od[i] = inf;
+                }
+            }
+        };
+        process_step(pts, out.local_points, out.depth, out.mask,
+                     out.intrinsics);
+        // normal: forward L2-normalizes every pixel; infer() zeroes outside
+        // the final mask ONLY under apply_mask=True.
         if (out_normal_raw) {
-            out.normal.resize((size_t)S * np * 3);
-            for (size_t i = 0; i < (size_t)S * np; i++) {
+            out.normal.resize(tot * 3);
+            for (size_t i = 0; i < tot; i++) {
                 const float nx = nrm[3 * i + 0], ny = nrm[3 * i + 1],
                             nz = nrm[3 * i + 2];
                 const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
-                if (!mask_bin[i] || !(len > 1e-12f)) {
+                const bool zero =
+                    (rp.apply_mask && out.mask[i] == 0.0f) ||
+                    !(len > 1e-12f);
+                if (zero) {
                     out.normal[3 * i + 0] = 0.0f;
                     out.normal[3 * i + 1] = 0.0f;
                     out.normal[3 * i + 2] = 0.0f;
@@ -13784,30 +14011,74 @@ struct VGGTRuntime::MoGe2Impl : VGGTRuntime::VGGTImpl {
                 }
             }
         }
+        if (want_steps) {
+            const int steps = eff_steps + 1;
+            out.point_steps = steps;
+            out.points_per_step.assign((size_t)steps * tot * 3, 0.0f);
+            out.depth_per_step.assign((size_t)steps * tot, 0.0f);
+            out.intrinsics_per_step.assign((size_t)steps * S * 9, 0.0f);
+            for (int k = 0; k < steps - 1; k++) {
+                if (k >= (int)step_raw.size()) break;
+                std::vector<float> sp, sd, sm, sk;
+                process_step(step_raw[k], sp, sd, sm, sk);
+                std::copy(sp.begin(), sp.end(),
+                          out.points_per_step.begin() +
+                              (size_t)k * tot * 3);
+                std::copy(sd.begin(), sd.end(),
+                          out.depth_per_step.begin() + (size_t)k * tot);
+                std::copy(sk.begin(), sk.end(),
+                          out.intrinsics_per_step.begin() +
+                              (size_t)k * S * 9);
+            }
+            const size_t last = (size_t)(steps - 1);
+            std::copy(out.local_points.begin(), out.local_points.end(),
+                      out.points_per_step.begin() + last * tot * 3);
+            std::copy(out.depth.begin(), out.depth.end(),
+                      out.depth_per_step.begin() + last * tot);
+            std::copy(out.intrinsics.begin(), out.intrinsics.end(),
+                      out.intrinsics_per_step.begin() + last * S * 9);
+        }
         out.out_h = Ho;
         out.out_w = Wo;
         return true;
     }
 
     bool run(const float* imgs, VGGTOutputs& out) override {
-        return run_impl(imgs, 0.0, out);
+        MoGeRunParams rp;
+        return run_impl(imgs, rp, out);
     }
 
     bool run_with_geom(const float* imgs, const GeometricInputs* geom,
                        VGGTOutputs& out) override {
         if (geom && (geom->has_pointer_priors() || geom->ignore_depth_scale ||
                      geom->ignore_pose_scale)) {
-            log_error("%s: only the optional fov_x input is supported",
+            log_error("%s: only the optional fov_x / infer flags are supported",
                       arch_name());
             return false;
         }
-        const double fov = geom ? (double)geom->fov_x_deg : 0.0;
-        if (fov != 0.0 && !(fov > 0.0 && fov < 180.0)) {
-            log_error("%s: fov_x_deg must be in (0, 180) degrees, got %g",
-                      arch_name(), fov);
-            return false;
+        MoGeRunParams rp;
+        if (geom) {
+            const double fov = (double)geom->fov_x_deg;
+            if (fov != 0.0 && !(fov > 0.0 && fov < 180.0)) {
+                log_error("%s: fov_x_deg must be in (0, 180) degrees, got %g",
+                          arch_name(), fov);
+                return false;
+            }
+            rp.fov_x_deg = fov;
+            const MoGeInferOptions& mo = geom->moge;
+            rp.force_projection =
+                mo.force_projection < 0 ? true : mo.force_projection != 0;
+            rp.apply_mask = mo.apply_mask < 0 ? true : mo.apply_mask != 0;
+            rp.refine_steps = mo.refine_steps;
+            rp.return_per_step = mo.return_per_step;
+            if (mo.use_fp16 != -1 && mo.use_fp16 != opts.moge_use_fp16) {
+                log_error("%s: use_fp16 is a runtime-build option; set "
+                          "RuntimeOptions::moge_use_fp16 (built %d, call %d)",
+                          arch_name(), opts.moge_use_fp16, mo.use_fp16);
+                return false;
+            }
         }
-        return run_impl(imgs, fov, out);
+        return run_impl(imgs, rp, out);
     }
 };
 
@@ -13838,16 +14109,15 @@ void VGGTRuntime::MoGe2Impl::free_ref_graph_b() {
     rgraph_b = nullptr;
     rb_residual = nullptr;
     rb_feat = nullptr;
-    for (int l = 0; l < 5; l++) {
-        rb_idx[l] = nullptr;
-        rb_zero[l] = nullptr;
-    }
-    for (int i = 0; i < 4; i++) {
-        rb_pool_inv[i] = nullptr;
-        rb_up_idx[i] = nullptr;
-        for (int k = 0; k < 8; k++) rb_pool_idx[i][k] = nullptr;
-    }
+    rb_idx.clear();
+    rb_zero.clear();
+    rb_pool_idx.clear();
+    rb_pool_inv.clear();
+    rb_up_idx.clear();
     rb_cond_idx = nullptr;
+    rb_cond_src = nullptr;
+    r_cond_src_owner = nullptr;
+    r_cond_src_batch = -1;
 }
 
 // Direct-address slot lookup. Level 0 is the dense pixel grid: slot t ==
@@ -13874,7 +14144,7 @@ int VGGTRuntime::MoGe2Impl::ref_find_slot(int l, int r, int c, int z) const {
 // ordering is internal and cancels out, but keeping it deterministic makes
 // debug dumps reproducible).
 bool VGGTRuntime::MoGe2Impl::build_ref_slots(const std::vector<float>& logz) {
-    if ((int)logz.size() != rN0) return false;
+    if ((int)logz.size() != rN0 || rL < 2) return false;
     r_bins.resize(rN0);
     int bmin = INT_MAX, bmax = INT_MIN;
     for (int n = 0; n < rN0; n++) {
@@ -13890,19 +14160,19 @@ bool VGGTRuntime::MoGe2Impl::build_ref_slots(const std::vector<float>& logz) {
         log_error("%s: refiner z span %d is out of range", arch_name(), span);
         return false;
     }
-    r_host_bmin = bmin;
-    r_host_bmax = bmax;
     for (int n = 0; n < rN0; n++) r_bins[n] -= bmin;
     r_zdom[0] = span + 1;
     r_gen++;
     if (r_gen == 0) {   // generation wrap: invalidate every table
-        for (int l = 1; l < 5; l++)
+        for (int l = 1; l < rL; l++)
             std::fill(r_da[l].begin(), r_da[l].end(),
                       RefDACell{0, -1});
         r_gen = 1;
     }
-    for (int l = 1; l < 5; l++) {
-        r_zdom[l] = (span >> l) + 1;
+    for (int l = 1; l < rL; l++) {
+        // z coordinate after successive floor-divisions by the downsample
+        // factors: floor(x * ...) == floor(x / prod(factors)).
+        r_zdom[l] = span / r_zscale[l] + 1;
         // Pitch: first build sizes to the actual domain; a later frame with
         // a wider span grows the table (memory is proportional to the true
         // z extent, no artificial 1024-bin cap -- official resolution_level=9
@@ -13924,7 +14194,8 @@ bool VGGTRuntime::MoGe2Impl::build_ref_slots(const std::vector<float>& logz) {
         r_slot_c[0][n] = c;
         r_slot_z[0][n] = r_bins[n];
     }
-    for (int l = 0; l < 4; l++) {
+    for (int l = 0; l < rL - 1; l++) {
+        const int f = rDown[l];
         r_n_alive[l + 1] = 0;
         auto& sr = r_slot_r[l + 1];
         auto& sc = r_slot_c[l + 1];
@@ -13936,10 +14207,11 @@ bool VGGTRuntime::MoGe2Impl::build_ref_slots(const std::vector<float>& logz) {
         sc.reserve(r_n_alive[l] / 4 + 1);
         sz.reserve(r_n_alive[l] / 4 + 1);
         for (int t = 0; t < r_n_alive[l]; t++) {
-            const int r2 = r_slot_r[l][t] >> 1;
-            const int c2 = r_slot_c[l][t] >> 1;
-            const int z2 = r_slot_z[l][t] >> 1;
-            if (z2 >= r_zdom[l + 1]) continue;
+            const int r2 = r_slot_r[l][t] / f;
+            const int c2 = r_slot_c[l][t] / f;
+            const int z2 = r_slot_z[l][t] / f;
+            if (r2 >= rRh[l + 1] || c2 >= rRw[l + 1] ||
+                z2 >= r_zdom[l + 1]) continue;
             RefDACell& cell =
                 r_da[l + 1][((size_t)r2 * rRw[l + 1] + c2) *
                                 r_da_pitch[l + 1] +
@@ -13963,10 +14235,51 @@ bool VGGTRuntime::MoGe2Impl::build_ref_slots(const std::vector<float>& logz) {
 // actual member hits, matching flex_gemm's mean reduction.
 bool VGGTRuntime::MoGe2Impl::fill_ref_indices(
     const std::vector<float>& logz) {
-    for (int l = 0; l < 4; l++) {
+#ifdef MAP_CUDA_HOSTPIN
+    // Vectors below are about to be resized; unpin everything BEFORE any
+    // reallocation. After free, the allocator may hand the old address range
+    // to a new vector, and registering that new range while the old one is
+    // still registered overlaps pages (cudaErrorHostMemoryAlreadyRegistered;
+    // surfaced as an opaque error on the next CUDA call). On steady steps
+    // nothing reallocates, so the pin() early-return keeps the fast path
+    // zero-cost.
+    {
+        bool realloc = false;
+        for (int l = 0; l < rL - 1 && !realloc; l++) {
+            const int nslots = ref_pool_slots(l);
+            const size_t capc = (size_t)rb_caps[l + 1];
+            if ((int)r_pool_idx[l].size() < nslots) {
+                realloc = true;
+                break;
+            }
+            for (int k = 0; k < nslots; k++)
+                if (r_pool_idx[l][k].capacity() < capc) {
+                    realloc = true;
+                    break;
+                }
+            if (r_pool_inv[l].capacity() < capc) realloc = true;
+            const int lt = rL - 2 - l;
+            if (r_up[l].capacity() < (size_t)rb_caps[lt]) realloc = true;
+        }
+        for (int l = 1; l < rL && !realloc; l++)
+            if (r_conv[l].capacity() < (size_t)rb_caps[l] * 27)
+                realloc = true;
+        if (!ref_conv0_dev() &&
+            r_conv[0].capacity() < (size_t)rN0 * 27)
+            realloc = true;
+        if (r_cond.capacity() < (size_t)rb_caps[rL - 1]) realloc = true;
+        if (r_feat.capacity() < (size_t)rInCh * rN0) realloc = true;
+        if (realloc) unpin_ref_host();
+    }
+#endif
+    for (int l = 0; l < rL - 1; l++) {
+        const int ds = rDown[l];
+        const int nslots = ref_pool_slots(l);
+        const int ds2 = ds * ds;
         const size_t capc = (size_t)rb_caps[l + 1];
         const int na = r_n_alive[l + 1];
-        for (int k = 0; k < 8; k++) {
+        r_pool_idx[l].resize(nslots);
+        for (int k = 0; k < nslots; k++) {
             r_pool_idx[l][k].resize(capc);
             std::fill(r_pool_idx[l][k].begin() + na,
                       r_pool_idx[l][k].end(), rb_caps[l]);
@@ -13979,10 +14292,10 @@ bool VGGTRuntime::MoGe2Impl::fill_ref_indices(
             const int c = r_slot_c[l + 1][t];
             const int z = r_slot_z[l + 1][t];
             int cnt = 0;
-            for (int k = 0; k < 8; k++) {
-                const int nr = r * 2 + ((k >> 2) & 1);
-                const int nc = c * 2 + ((k >> 1) & 1);
-                const int nz = z * 2 + (k & 1);
+            for (int k = 0; k < nslots; k++) {
+                const int nr = r * ds + (k / ds2) % ds;
+                const int nc = c * ds + (k / ds) % ds;
+                const int nz = z * ds + (k % ds);
                 const int hit = ref_find_slot(l, nr, nc, nz);
                 if (hit >= 0) cnt++;
                 r_pool_idx[l][k][t] =
@@ -14014,7 +14327,7 @@ bool VGGTRuntime::MoGe2Impl::fill_ref_indices(
         }
     }
     // pooled levels: 27 neighbour lookups against the direct-address table.
-    for (int l = 1; l < 5; l++) {
+    for (int l = 1; l < rL; l++) {
         const size_t capc = (size_t)rb_caps[l] * 27;
         r_conv[l].resize(capc);
         std::fill(r_conv[l].begin() + (size_t)r_n_alive[l] * 27,
@@ -14033,50 +14346,63 @@ bool VGGTRuntime::MoGe2Impl::fill_ref_indices(
         }
     }
     // nearest upsample: each target slot copies its parent at level lt+1.
-    for (int i = 0; i < 4; i++) {
-        const int lt = 3 - i, ls = lt + 1;
+    for (int i = 0; i < rL - 1; i++) {
+        const int lt = rL - 2 - i, ls = lt + 1;
+        const int ds = rDown[lt];
         const size_t capc = (size_t)rb_caps[lt];
         r_up[i].resize(capc);
         std::fill(r_up[i].begin() + r_n_alive[lt], r_up[i].end(),
                   rb_caps[ls]);
 #pragma omp parallel for schedule(static)
         for (int t = 0; t < r_n_alive[lt]; t++) {
-            const int hit = ref_find_slot(ls, r_slot_r[lt][t] >> 1,
-                                          r_slot_c[lt][t] >> 1,
-                                          r_slot_z[lt][t] >> 1);
+            const int hit = ref_find_slot(ls, r_slot_r[lt][t] / ds,
+                                          r_slot_c[lt][t] / ds,
+                                          r_slot_z[lt][t] / ds);
             r_up[i][t] = hit >= 0 ? hit : rb_caps[ls];
         }
     }
-    // bottleneck encoder condition gather: (row4, col4) addresses the
-    // dense (Hp, Wp) encoder feature grid.
-    r_cond.resize((size_t)rb_caps[4]);
-    std::fill(r_cond.begin() + r_n_alive[4], r_cond.end(), 0);
-    for (int t = 0; t < r_n_alive[4]; t++)
-        r_cond[t] = r_slot_c[4][t] + Wp * r_slot_r[4][t];
-    // feature matrix {3, rN0} ne0-fast: [x/z, y/z, logz] per pixel.
-    r_feat.resize((size_t)3 * rN0);
+    // bottleneck encoder condition gather: (row, col) at the deepest level
+    // addresses the dense (Hp, Wp) encoder feature grid.
+    {
+        const int lb = rL - 1;
+        r_cond.resize((size_t)rb_caps[lb]);
+        std::fill(r_cond.begin() + r_n_alive[lb], r_cond.end(), 0);
+        for (int t = 0; t < r_n_alive[lb]; t++)
+            r_cond[t] = r_slot_c[lb][t] + Wp * r_slot_r[lb][t];
+    }
+    // feature matrix {rInCh, rN0} ne0-fast: [x/z, y/z, logz, 0...].
+    r_feat.assign((size_t)rInCh * rN0, 0.0f);
     for (int n = 0; n < rN0; n++) {
-        r_feat[(size_t)3 * n + 0] = r_ux[n];
-        r_feat[(size_t)3 * n + 1] = r_uy[n];
-        r_feat[(size_t)3 * n + 2] = logz[n];
+        r_feat[(size_t)rInCh * n + 0] = r_ux[n];
+        r_feat[(size_t)rInCh * n + 1] = r_uy[n];
+        r_feat[(size_t)rInCh * n + 2] = logz[n];
     }
 #ifdef MAP_CUDA_HOSTPIN
-    // page-lock the big per-step upload sources in place (pointer-stable once
-    // the vectors reach capacity; re-registration follows reallocation)
-    for (int l = 0; l < 5; l++)
-        if (!r_conv[l].empty())
-            r_pin_conv[l].pin(r_conv[l].data(),
-                              r_conv[l].size() * sizeof(int));
-    r_pin_feat.pin(r_feat.data(), r_feat.size() * sizeof(float));
-    for (int l = 0; l < 4; l++) {
-        for (int k = 0; k < 8; k++)
-            r_pin_pidx[l][k].pin(r_pool_idx[l][k].data(),
-                                 r_pool_idx[l][k].size() * sizeof(int));
-        r_pin_pinv[l].pin(r_pool_inv[l].data(),
-                          r_pool_inv[l].size() * sizeof(float));
-        r_pin_up[l].pin(r_up[l].data(), r_up[l].size() * sizeof(int));
+    // Page-lock the big per-step upload sources in place (pointer-stable once
+    // the vectors reach capacity; re-registration follows reallocation). The
+    // pinned fast-upload path is for the shipped layout; generic layouts use
+    // the synchronous ggml_backend_tensor_set path in upload_ref_indices.
+    if (ref_shipped_layout()) {
+        r_pin_conv.resize(rL);
+        for (int l = 0; l < rL; l++)
+            if (!r_conv[l].empty())
+                r_pin_conv[l].pin(r_conv[l].data(),
+                                  r_conv[l].size() * sizeof(int));
+        r_pin_feat.pin(r_feat.data(), r_feat.size() * sizeof(float));
+        r_pin_pidx.resize(rL - 1);
+        r_pin_pinv.resize(rL - 1);
+        r_pin_up.resize(rL - 1);
+        for (int l = 0; l < rL - 1; l++) {
+            r_pin_pidx[l].resize(ref_pool_slots(l));
+            for (int k = 0; k < ref_pool_slots(l); k++)
+                r_pin_pidx[l][k].pin(r_pool_idx[l][k].data(),
+                                     r_pool_idx[l][k].size() * sizeof(int));
+            r_pin_pinv[l].pin(r_pool_inv[l].data(),
+                              r_pool_inv[l].size() * sizeof(float));
+            r_pin_up[l].pin(r_up[l].data(), r_up[l].size() * sizeof(int));
+        }
+        r_pin_cond.pin(r_cond.data(), r_cond.size() * sizeof(int));
     }
-    r_pin_cond.pin(r_cond.data(), r_cond.size() * sizeof(int));
 #endif
     return true;
 }
@@ -14086,30 +14412,33 @@ bool VGGTRuntime::MoGe2Impl::fill_ref_indices(
 void VGGTRuntime::MoGe2Impl::upload_ref_indices() {
 #ifdef MAP_USE_CUDA
     static const bool sync_upload = getenv("MAPGGML_SYNC_UPLOAD") != nullptr;
-    if (be.name.rfind("CUDA", 0) == 0 && !sync_upload) {
+    if (be.name.rfind("CUDA", 0) == 0 && !sync_upload &&
+        ref_shipped_layout()) {
         auto aset = [](ggml_tensor* t, const void* data, size_t bytes) {
             cudaMemcpyAsync(t->data, data, bytes, cudaMemcpyHostToDevice,
                             cudaStreamPerThread);
         };
-        for (int l = 0; l < 4; l++) {
+        for (int l = 0; l < rL - 1; l++) {
             const size_t capc = (size_t)rb_caps[l + 1];
-            for (int k = 0; k < 8; k++)
+            for (int k = 0; k < ref_pool_slots(l); k++)
                 aset(rb_pool_idx[l][k], r_pool_idx[l][k].data(),
                      capc * sizeof(int));
             aset(rb_pool_inv[l], r_pool_inv[l].data(), capc * sizeof(float));
         }
-        for (int l = 0; l < 5; l++) {
+        for (int l = 0; l < rL; l++) {
             if (l == 0 && ref_conv0_dev()) continue;
             const size_t capc = l == 0 ? (size_t)rN0 : (size_t)rb_caps[l];
             aset(rb_idx[l], r_conv[l].data(), capc * 27 * sizeof(int));
         }
-        for (int i = 0; i < 4; i++) {
-            const int lt = 3 - i;
+        for (int i = 0; i < rL - 1; i++) {
+            const int lt = rL - 2 - i;
             aset(rb_up_idx[i], r_up[i].data(),
                  (size_t)rb_caps[lt] * sizeof(int));
         }
-        aset(rb_cond_idx, r_cond.data(), (size_t)rb_caps[4] * sizeof(int));
-        aset(rb_feat, r_feat.data(), (size_t)3 * rN0 * sizeof(float));
+        aset(rb_cond_idx, r_cond.data(),
+             (size_t)rb_caps[rL - 1] * sizeof(int));
+        aset(rb_feat, r_feat.data(),
+             (size_t)rInCh * rN0 * sizeof(float));
         cudaStreamSynchronize(cudaStreamPerThread);
         if (ref_conv0_dev()) {
             ggml_backend_tensor_set(rdi_zbin, r_slot_z[0].data(), 0,
@@ -14121,16 +14450,16 @@ void VGGTRuntime::MoGe2Impl::upload_ref_indices() {
         return;
     }
 #endif
-    for (int l = 0; l < 4; l++) {
+    for (int l = 0; l < rL - 1; l++) {
         const size_t capc = (size_t)rb_caps[l + 1];
-        for (int k = 0; k < 8; k++)
+        for (int k = 0; k < ref_pool_slots(l); k++)
             ggml_backend_tensor_set(rb_pool_idx[l][k],
                                     r_pool_idx[l][k].data(), 0,
                                     capc * sizeof(int));
         ggml_backend_tensor_set(rb_pool_inv[l], r_pool_inv[l].data(), 0,
                                 capc * sizeof(float));
     }
-    for (int l = 0; l < 5; l++) {
+    for (int l = 0; l < rL; l++) {
         if (l == 0 && ref_conv0_dev()) {
 #ifdef MAP_USE_VULKAN
             if (be.name.rfind("Vulkan", 0) == 0) {
@@ -14155,15 +14484,24 @@ void VGGTRuntime::MoGe2Impl::upload_ref_indices() {
         ggml_backend_tensor_set(rb_idx[l], r_conv[l].data(), 0,
                                 capc * 27 * sizeof(int));
     }
-    for (int i = 0; i < 4; i++) {
-        const int lt = 3 - i;
+    for (int i = 0; i < rL - 1; i++) {
+        const int lt = rL - 2 - i;
         ggml_backend_tensor_set(rb_up_idx[i], r_up[i].data(), 0,
                                 (size_t)rb_caps[lt] * sizeof(int));
     }
     ggml_backend_tensor_set(rb_cond_idx, r_cond.data(), 0,
-                            (size_t)rb_caps[4] * sizeof(int));
+                            (size_t)rb_caps[rL - 1] * sizeof(int));
     ggml_backend_tensor_set(rb_feat, r_feat.data(), 0,
-                            (size_t)3 * rN0 * sizeof(float));
+                            (size_t)rInCh * rN0 * sizeof(float));
+}
+
+void VGGTRuntime::MoGe2Impl::upload_ref_cond(const float* feat, int batch) {
+    if (!rb_cond_src || !feat) return;
+    if (r_cond_src_owner == rb_cond_src && r_cond_src_batch == batch) return;
+    ggml_backend_tensor_set(rb_cond_src, feat, 0,
+                            (size_t)rEncCh * Wp * Hp * sizeof(float));
+    r_cond_src_owner = rb_cond_src;
+    r_cond_src_batch = batch;
 }
 
 #ifdef MAP_USE_CUDA
@@ -14173,7 +14511,7 @@ void VGGTRuntime::MoGe2Impl::upload_ref_indices() {
 // shared pool_cnt remains untouched for pi4).
 bool VGGTRuntime::MoGe2Impl::gpu_ref_slots(const std::vector<float>& logz,
                                            const std::vector<float>& ux,
-                                           const std::vector<float>& uy) {
+                                           const std::vector<float>& uy, int batch) {
     // Host-side bin extremes: same nearbyintf(logz*256) float arithmetic as
     // k_bins_raw, so zdom is exact before the device tables are sized (no
     // artificial 1024-bin cap -- official resolution_level=9 runs at
@@ -14197,11 +14535,11 @@ bool VGGTRuntime::MoGe2Impl::gpu_ref_slots(const std::vector<float>& logz,
         r_zdom[l] = (span >> l) + 1;
         zcap[l] = r_zdom[l];
     }
-    rgidx.ensure(rN0, rHl, rWl, zcap);
+    rgidx.ensure(rN0, rHl.data(), rWl.data(), zcap);
     void* stream = ggml_cuda_refiner_stream(be.handle);
     cudaStream_t s = (cudaStream_t)stream;
-    // rx/ry are constant across the refinement steps of one inference.
-    if (!rgidx.xy_valid) {
+    // rx/ry are constant across the refinement steps of one batch sample.
+    if (!rgidx.xy_valid || r_gpu_xy_batch != batch) {
         cudaMemcpyAsync(rgidx.rx, ux.data(),
                         (size_t)rN0 * sizeof(float),
                         cudaMemcpyHostToDevice, s);
@@ -14209,6 +14547,7 @@ bool VGGTRuntime::MoGe2Impl::gpu_ref_slots(const std::vector<float>& logz,
                         (size_t)rN0 * sizeof(float),
                         cudaMemcpyHostToDevice, s);
         rgidx.xy_valid = true;
+        r_gpu_xy_batch = batch;
     }
     cudaMemcpyAsync(rgidx.ld, logz.data(), (size_t)rN0 * sizeof(float),
                     cudaMemcpyHostToDevice, s);
@@ -14265,7 +14604,7 @@ bool VGGTRuntime::MoGe2Impl::gpu_ref_slots(const std::vector<float>& logz,
         cudaMemcpy(&r_n_alive[l + 1], rgidx.ft_count + l, sizeof(int),
                    cudaMemcpyDeviceToHost);
     }
-    cudaMemcpyAsync(rgidx.n_alive, r_n_alive, 5 * sizeof(int),
+    cudaMemcpyAsync(rgidx.n_alive, r_n_alive.data(), 5 * sizeof(int),
                     cudaMemcpyHostToDevice, s);
     return true;
 }
@@ -14329,9 +14668,13 @@ ggml_tensor* VGGTRuntime::MoGe2Impl::ref_submconv(ggml_context* ctx,
     // generic F32-activation mul_mat path instead.
     const bool w_castable =
         wgt->type == GGML_TYPE_F32 || wgt->type == GGML_TYPE_F16;
+    // Custom F16 kernels / F16 im2col GEMMs assume 32-wide channel blocks
+    // (the shipped Sparse3DUNet widths are 32/64/128/256/512); other
+    // metadata configurations stay on the generic F32 path.
     const bool f16path =
+        opts.moge_use_fp16 != 0 &&
         (be.name.rfind("CUDA", 0) == 0 || be.name.rfind("Vulkan", 0) == 0) &&
-        w_castable;
+        w_castable && (Cc % 32 == 0);
     auto cast16 = [&](ggml_tensor* t) -> ggml_tensor* {
         return t->type == GGML_TYPE_F16 ? t : ggml_cast(ctx, t, GGML_TYPE_F16);
     };
@@ -14351,8 +14694,9 @@ ggml_tensor* VGGTRuntime::MoGe2Impl::ref_submconv(ggml_context* ctx,
     }
 #endif
 #ifdef MAP_USE_CUDA
+    const bool cuda_tc_shape = Cc == 32 || Cc == 64 || Cc == 128;
     static const bool no_tc = getenv("MAPGGML_NO_SUBMCONV_TC") != nullptr;
-    if (f16path && Cc <= 128 && !no_tc &&
+    if (f16path && cuda_tc_shape && !no_tc &&
         be.name.rfind("CUDA", 0) == 0) {
         ggml_tensor* aug =
             ggml_concat(ctx, cast16(x), cast16(rb_zero[level]), 1);
@@ -14372,8 +14716,8 @@ ggml_tensor* VGGTRuntime::MoGe2Impl::ref_submconv(ggml_context* ctx,
                            ggml_cuda_submconv_tc_fun, 1, nullptr);
         return ggml_add(ctx, mk, bias_r);
     }
-    if (f16path && Cc <= 64 && be.name.rfind("CUDA", 0) == 0 &&
-        wgt->type == GGML_TYPE_F32) {
+    if (f16path && (Cc == 32 || Cc == 64) &&
+        be.name.rfind("CUDA", 0) == 0 && wgt->type == GGML_TYPE_F32) {
         ggml_tensor* x16 = cast16(x);
         ggml_tensor* args[3] = { x16, rb_idx[level], wgt };
         ggml_tensor* mk =
@@ -14440,17 +14784,17 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
             need.push_back(base + ".weight");
             need.push_back(base + ".bias");
         };
-        for (int l = 0; l < 5; l++) {
+        for (int l = 0; l < rL; l++) {
             for (int b = 0; b < rEncBlocks[l]; b++)
                 add_block("ref.down_stages." + std::to_string(l) + "." +
                           std::to_string(b));
-            if (l < 4)
+            if (l < rL - 1)
                 add_linear("ref.downsample_blocks." +
                            std::to_string(l) + ".linear");
         }
         for (int b = 0; b < rBottleneckBlocks; b++)
             add_block("ref.bottleneck_stage." + std::to_string(b));
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < rL - 1; i++) {
             add_linear("ref.upsample_blocks." + std::to_string(i) +
                        ".linear");
             for (int b = 0; b < rDecBlocks[i]; b++)
@@ -14468,16 +14812,26 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
     auto al = [&](int l) -> int64_t {
         return l == 0 ? (int64_t)rN0 : (int64_t)rb_caps[l];
     };
-    rbctx = ggml_init({ggml_tensor_overhead() * 128, nullptr, true});
+    size_t n_rb_tensors = 4 + rL + 1;
+    for (int l = 0; l < rL - 1; l++)
+        n_rb_tensors += (size_t)ref_pool_slots(l) + 2;
+    rbctx = ggml_init({ggml_tensor_overhead() * (n_rb_tensors + 8),
+                       nullptr, true});
     if (!rbctx) return false;
-    rb_feat = ggml_new_tensor_2d(rbctx, GGML_TYPE_F32, 3, rN0);
+    rb_feat = ggml_new_tensor_2d(rbctx, GGML_TYPE_F32, rInCh, rN0);
     ggml_set_input(rb_feat);
-    for (int l = 0; l < 5; l++) {
+    rb_idx.resize(rL);
+    for (int l = 0; l < rL; l++) {
         rb_idx[l] = ggml_new_tensor_1d(rbctx, GGML_TYPE_I32, al(l) * 27);
         ggml_set_input(rb_idx[l]);
     }
-    for (int l = 0; l < 4; l++) {
-        for (int k = 0; k < 8; k++) {
+    rb_pool_idx.assign(rL - 1, {});
+    rb_pool_inv.assign(rL - 1, nullptr);
+    rb_up_idx.assign(rL - 1, nullptr);
+    for (int l = 0; l < rL - 1; l++) {
+        const int nslots = ref_pool_slots(l);
+        rb_pool_idx[l].resize(nslots);
+        for (int k = 0; k < nslots; k++) {
             rb_pool_idx[l][k] =
                 ggml_new_tensor_1d(rbctx, GGML_TYPE_I32, al(l + 1));
             ggml_set_input(rb_pool_idx[l][k]);
@@ -14485,17 +14839,24 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
         rb_pool_inv[l] =
             ggml_new_tensor_2d(rbctx, GGML_TYPE_F32, 1, al(l + 1));
         ggml_set_input(rb_pool_inv[l]);
-        rb_up_idx[l] = ggml_new_tensor_1d(rbctx, GGML_TYPE_I32, al(3 - l));
+        rb_up_idx[l] =
+            ggml_new_tensor_1d(rbctx, GGML_TYPE_I32, al(rL - 2 - l));
         ggml_set_input(rb_up_idx[l]);
     }
-    rb_cond_idx = ggml_new_tensor_1d(rbctx, GGML_TYPE_I32, al(4));
+    rb_cond_idx = ggml_new_tensor_1d(rbctx, GGML_TYPE_I32, al(rL - 1));
     ggml_set_input(rb_cond_idx);
+    rb_cond_src =
+        ggml_new_tensor_2d(rbctx, GGML_TYPE_F32, rEncCh, Hp * Wp);
+    ggml_set_input(rb_cond_src);
     // Sentinel zero rows live in the persistent input context (pitfall #16:
     // graph-context zero rows would be freed/reused by the gallocr).
-    for (int l = 0; l < 5; l++) {
+    rb_zero.resize(rL);
+    for (int l = 0; l < rL; l++) {
         rb_zero[l] = ggml_new_tensor_3d(rbctx, GGML_TYPE_F32, rCh[l], 1, 1);
         ggml_set_input(rb_zero[l]);
     }
+    r_cond_src_owner = nullptr;
+    r_cond_src_batch = -1;
     const size_t kNodesB = 16384;
     ggml_init_params gp{ggml_tensor_overhead() * kNodesB +
                             ggml_graph_overhead_custom(kNodesB, false),
@@ -14511,12 +14872,12 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
     };
 
     // level 0 features: input_proj on ALL slots (every pixel is active)
-    ggml_tensor* h[5];
+    std::vector<ggml_tensor*> h(rL, nullptr);
     h[0] = lin(gc, rb_feat, w_or_null("ref.input_proj.weight"),
                w_or_null("ref.input_proj.bias"));
-    // down path: residual blocks + pool(2,2,2,mean) + linear
-    ggml_tensor* skip[4];
-    for (int l = 0; l < 4; l++) {
+    // down path: residual blocks + pool(mean over the factor^3 members) + linear
+    std::vector<ggml_tensor*> skip(rL - 1, nullptr);
+    for (int l = 0; l < rL - 1; l++) {
         for (int b = 0; b < rEncBlocks[l]; b++)
             h[l] = ref_res_block(gc, h[l], l,
                                  "ref.down_stages." + std::to_string(l) +
@@ -14524,10 +14885,11 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
         skip[l] = h[l];
         ggml_tensor* aug = pad(h[l], l);
         ggml_tensor* psum = nullptr;
+        const int nslots = ref_pool_slots(l);
 #ifdef MAP_USE_CUDA
         static const bool no_poolfuse =
             getenv("MAPGGML_NO_POOLFUSE") != nullptr;
-        if (be.name.rfind("CUDA", 0) == 0 && !no_poolfuse) {
+        if (nslots == 8 && be.name.rfind("CUDA", 0) == 0 && !no_poolfuse) {
             ggml_tensor* args[9] = {
                 aug, rb_pool_idx[l][0], rb_pool_idx[l][1],
                 rb_pool_idx[l][2], rb_pool_idx[l][3],
@@ -14539,7 +14901,7 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
         } else
 #endif
         {
-            for (int k = 0; k < 8; k++) {
+            for (int k = 0; k < nslots; k++) {
                 ggml_tensor* g =
                     ggml_get_rows(gc, aug, rb_pool_idx[l][k]);
                 psum = (k == 0) ? g : ggml_add(gc, psum, g);
@@ -14551,17 +14913,17 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
         h[l + 1] = lin(gc, pmean, w_or_null(lp + ".weight"),
                        w_or_null(lp + ".bias"));
     }
-    for (int b = 0; b < rEncBlocks[4]; b++)
-        h[4] = ref_res_block(gc, h[4], 4,
-                             "ref.down_stages.4." + std::to_string(b));
+    {
+        const int lb = rL - 1;
+        for (int b = 0; b < rEncBlocks[lb]; b++)
+            h[lb] = ref_res_block(gc, h[lb], lb,
+                                  "ref.down_stages." + std::to_string(lb) +
+                                      "." + std::to_string(b));
+    }
     // bottleneck: encoder feature gather + fuse + bottleneck blocks
-    ggml_tensor* cond_src = nullptr;
-    if (out_ref_feat && out_ref_feat->data) {
-        cond_src = ggml_new_tensor_2d(gc, GGML_TYPE_F32, rEncCh, Hp * Wp);
-        cond_src->data = out_ref_feat->data;
-        cond_src->buffer = out_ref_feat->buffer;
-    } else {
-        log_error("%s refiner: encoder feature output is not allocated",
+    ggml_tensor* cond_src = rb_cond_src;
+    if (!cond_src) {
+        log_error("%s refiner: encoder condition input is not allocated",
                   arch_name());
         return false;
     }
@@ -14569,19 +14931,20 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
     ggml_tensor* enc = lin(gc, cond_g,
                            w_or_null("ref.encoder_fuse.weight"),
                            w_or_null("ref.encoder_fuse.bias"));
-    ggml_tensor* fused = ggml_concat(gc, h[4], enc, 0);
+    const int lb = rL - 1;
+    ggml_tensor* fused = ggml_concat(gc, h[lb], enc, 0);
     fused = lin(gc, fused, w_or_null("ref.fuse_proj.0.weight"),
                 w_or_null("ref.fuse_proj.0.bias"));
     fused = ggml_silu(gc, fused);
     fused = lin(gc, fused, w_or_null("ref.fuse_proj.2.weight"),
                 w_or_null("ref.fuse_proj.2.bias"));
     for (int b = 0; b < rBottleneckBlocks; b++)
-        fused = ref_res_block(gc, fused, 4,
+        fused = ref_res_block(gc, fused, lb,
                               "ref.bottleneck_stage." + std::to_string(b));
-    h[4] = fused;
+    h[lb] = fused;
     // up path: linear -> nearest upsample to skip coords -> + skip -> blocks
-    for (int i = 0; i < 4; i++) {
-        const int lt = 3 - i, ls = lt + 1;
+    for (int i = 0; i < rL - 1; i++) {
+        const int lt = rL - 2 - i, ls = lt + 1;
         const std::string lp = "ref.upsample_blocks." +
                                std::to_string(i) + ".linear";
         ggml_tensor* hu = lin(gc, h[ls], w_or_null(lp + ".weight"),
@@ -14596,7 +14959,7 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
         h[lt] = hh;
     }
     rb_residual = lin(gc, h[0], w_or_null("ref.out_proj.weight"),
-                      w_or_null("ref.out_proj.bias"));  // {1, rN0}
+                      w_or_null("ref.out_proj.bias"));  // {rOutCh, rN0}
     ggml_set_output(rb_residual);
     ggml_build_forward_expand(rgraph_b, rb_residual);
     rbctxg = gc;
@@ -14611,14 +14974,16 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
         log_error("%s refiner: graph B allocation failed", arch_name());
         return false;
     }
-    for (int l = 0; l < 5; l++) {
+    for (int l = 0; l < rL; l++) {
         std::vector<float> z(rCh[l], 0.0f);
         ggml_backend_tensor_set(rb_zero[l], z.data(), 0,
                                 (size_t)rCh[l] * sizeof(float));
     }
-    log_info("%s: refiner graph B built (%d nodes, caps %d/%d/%d/%d/%d)",
-             arch_name(), ggml_graph_n_nodes(rgraph_b), (int)rb_caps[0],
-             rb_caps[1], rb_caps[2], rb_caps[3], rb_caps[4]);
+    std::string caps_s;
+    for (int l = 0; l < rL; l++)
+        caps_s += (l ? "/" : "") + std::to_string(rb_caps[l]);
+    log_info("%s: refiner graph B built (%d nodes, %d levels, caps %s)",
+             arch_name(), ggml_graph_n_nodes(rgraph_b), rL, caps_s.c_str());
     return true;
 }
 
@@ -14626,10 +14991,16 @@ bool VGGTRuntime::MoGe2Impl::build_refiner_graph_b() {
 // voxelize -> Sparse3DUNet -> logz += residual (dumping each step into
 // out.refiner_*), then resize the refined coordinate map to (Wo, Ho) and
 // return the torch-layout pts (S, Ho, Wo, 3) for the host remap pipeline.
-bool VGGTRuntime::MoGe2Impl::run_refiner(VGGTOutputs& out,
-                                         std::vector<float>& pts) {
-    if (S != 1 || !out_points_head || !out_ref_feat) {
+bool VGGTRuntime::MoGe2Impl::run_refiner(
+    VGGTOutputs& out, std::vector<float>& pts, int steps, bool want_steps,
+    std::vector<std::vector<float>>* step_raw) {
+    if (!out_points_head || !out_ref_feat || steps < 0) {
         log_error("%s: refiner runtime is not initialized", arch_name());
+        return false;
+    }
+    if (steps > 0 && !rHasRefiner) {
+        log_error("%s: refine_steps=%d requested but this GGUF has no "
+                  "refiner", arch_name(), steps);
         return false;
     }
     const auto now = []() { return std::chrono::steady_clock::now(); };
@@ -14640,103 +15011,168 @@ bool VGGTRuntime::MoGe2Impl::run_refiner(VGGTOutputs& out,
     const auto tr0 = now();
     std::vector<float> head;
     fetch_perm(out_points_head, 3, S, rH, rW, head);
-    r_ux.resize(rN0);
-    r_uy.resize(rN0);
-    r_logz.resize(rN0);
-    for (int n = 0; n < rN0; n++) {
-        r_ux[n] = head[(size_t)3 * n + 0];
-        r_uy[n] = head[(size_t)3 * n + 1];
-        r_logz[n] = head[(size_t)3 * n + 2];
-    }
-    out.refiner_steps = rSteps;
-    out.refiner_h = rH;
-    out.refiner_w = rW;
+    // Layout of head: (S, rH, rW, 3). ux/uy/logz are per-batch (rN0).
     const size_t per = (size_t)S * rN0;
+    std::vector<float> ux_all(per), uy_all(per), logz_all(per);
+    for (size_t i = 0; i < per; i++) {
+        ux_all[i] = head[(size_t)3 * i + 0];
+        uy_all[i] = head[(size_t)3 * i + 1];
+        logz_all[i] = head[(size_t)3 * i + 2];
+    }
+    std::vector<float> feat_all;
+    if (steps > 0) {
+        feat_all.resize((size_t)S * rEncCh * Hp * Wp);
+        ggml_backend_tensor_get(out_ref_feat, feat_all.data(), 0,
+                                feat_all.size() * sizeof(float));
+    }
+    out.refiner_steps = steps;
+    out.refiner_h = steps > 0 ? rH : 0;
+    out.refiner_w = steps > 0 ? rW : 0;
     out.refiner_logz_in.clear();
     out.refiner_out_logz.clear();
     out.refiner_logz_refined.clear();
-    out.refiner_logz_in.reserve(per * rSteps);
-    out.refiner_out_logz.reserve(per * rSteps);
-    out.refiner_logz_refined.reserve(per * rSteps);
+    out.refiner_logz_in.assign(per * (size_t)steps, 0.0f);
+    out.refiner_out_logz.assign(per * (size_t)steps, 0.0f);
+    out.refiner_logz_refined.assign(per * (size_t)steps, 0.0f);
     double ms_slots = 0.0, ms_fill = 0.0, ms_up = 0.0, ms_b = 0.0,
            ms_get = 0.0, ms_build = 0.0;
-    std::vector<float> res(rN0);
+    r_ux.resize(rN0);
+    r_uy.resize(rN0);
+    r_logz.resize(rN0);
+    std::vector<float> res((size_t)rOutCh * rN0);
+    // New inference: graph B may be reused across calls (same capacity), so
+    // its condition input cache must be invalidated explicitly. Otherwise
+    // `upload_ref_cond` sees the same rb_cond_src pointer and batch 0 and
+    // skips the upload, feeding the PREVIOUS inference's encoder feature.
+    r_cond_src_owner = nullptr;
+    r_cond_src_batch = -1;
 #ifdef MAP_USE_CUDA
     rgidx.xy_valid = false;  // new inference -> rx/ry must be uploaded
+    r_gpu_xy_batch = -1;
 #endif
-    for (int step = 0; step < rSteps; step++) {
-        out.refiner_logz_in.insert(out.refiner_logz_in.end(), r_logz.begin(),
-                                   r_logz.end());
-        const auto t0 = now();
-#ifdef MAP_USE_CUDA
-        const bool gpu_idx = gpu_idx_enabled();
-        if (gpu_idx) {
-            if (!gpu_ref_slots(r_logz, r_ux, r_uy)) return false;
-        } else
-#endif
-        {
-            if (!build_ref_slots(r_logz)) return false;
-        }
-        ms_slots += msb(t0, now());
-        bool need = !rgraph_b;
-        for (int l = 1; l < 5 && !need; l++)
-            need = r_n_alive[l] > rb_caps[l];
-        if (need) {
-            const auto tb = now();
-            for (int l = 1; l < 5; l++) {
-                int cap = (int)(r_n_alive[l] * 1.1f) + 1;
-                cap = ((cap + 127) / 128) * 128;
-                rb_caps[l] = std::max(rb_caps[l], cap);
+    for (int step = 0; step < steps; step++) {
+        for (int s = 0; s < S; s++) {
+            const size_t bo = (size_t)s * rN0;
+            for (int n = 0; n < rN0; n++) {
+                r_ux[n] = ux_all[bo + n];
+                r_uy[n] = uy_all[bo + n];
+                r_logz[n] = logz_all[bo + n];
             }
-            rb_caps[0] = rN0;
-            free_ref_graph_b();
-            if (!build_refiner_graph_b()) return false;
-            ms_build += msb(tb, now());
-        }
-        const auto tf = now();
+            const size_t oo = ((size_t)step * S + s) * rN0;
+            for (int n = 0; n < rN0; n++)
+                out.refiner_logz_in[oo + n] = r_logz[n];
+            const auto t0 = now();
 #ifdef MAP_USE_CUDA
-        if (gpu_idx) {
-            gpu_ref_fill();
-        } else
+            const bool gpu_idx = gpu_idx_enabled();
+            if (gpu_idx) {
+                if (!gpu_ref_slots(r_logz, r_ux, r_uy, s)) return false;
+            } else
 #endif
-        {
-            if (!fill_ref_indices(r_logz)) return false;
-        }
-        ms_fill += msb(tf, now());
+            {
+                if (!build_ref_slots(r_logz)) return false;
+            }
+            ms_slots += msb(t0, now());
+            bool need = !rgraph_b;
+            for (int l = 1; l < rL && !need; l++)
+                need = r_n_alive[l] > rb_caps[l];
+            if (need) {
+                const auto tb = now();
+                for (int l = 1; l < rL; l++) {
+                    int cap = (int)(r_n_alive[l] * 1.1f) + 1;
+                    cap = ((cap + 127) / 128) * 128;
+                    rb_caps[l] = std::max(rb_caps[l], cap);
+                }
+                rb_caps[0] = rN0;
+                free_ref_graph_b();
+                if (!build_refiner_graph_b()) return false;
+                ms_build += msb(tb, now());
+            }
+            const auto tf = now();
 #ifdef MAP_USE_CUDA
-        if (!gpu_idx)
+            if (gpu_idx) {
+                gpu_ref_fill();
+            } else
 #endif
-        {
-            const auto tu = now();
-            upload_ref_indices();
-            ms_up += msb(tu, now());
+            {
+                if (!fill_ref_indices(r_logz)) return false;
+            }
+            ms_fill += msb(tf, now());
+#ifdef MAP_USE_CUDA
+            if (!gpu_idx)
+#endif
+            {
+                const auto tu = now();
+                upload_ref_indices();
+                ms_up += msb(tu, now());
+            }
+            upload_ref_cond(feat_all.data() + (size_t)s * rEncCh * Hp * Wp,
+                            s);
+            const auto tbm = now();
+            ggml_backend_graph_compute(be.handle, rgraph_b);
+            ms_b += msb(tbm, now());
+            const auto tg = now();
+            ggml_backend_tensor_get(rb_residual, res.data(), 0,
+                                    res.size() * sizeof(float));
+            ms_get += msb(tg, now());
+            for (int n = 0; n < rN0; n++) {
+                const float rv = res[n];  // out_channels == 1 (v3 contract)
+                out.refiner_out_logz[oo + n] = rv;
+                r_logz[n] += rv;
+                out.refiner_logz_refined[oo + n] = r_logz[n];
+                logz_all[bo + n] = r_logz[n];
+            }
         }
-        const auto tbm = now();
-        ggml_backend_graph_compute(be.handle, rgraph_b);
-        ms_b += msb(tbm, now());
-        const auto tg = now();
-        ggml_backend_tensor_get(rb_residual, res.data(), 0,
-                                (size_t)rN0 * sizeof(float));
-        ms_get += msb(tg, now());
-        out.refiner_out_logz.insert(out.refiner_out_logz.end(), res.begin(),
-                                    res.end());
-        for (int n = 0; n < rN0; n++) r_logz[n] += res[n];
-        out.refiner_logz_refined.insert(out.refiner_logz_refined.end(),
-                                        r_logz.begin(), r_logz.end());
     }
     // bilinear resize of the final coordinate map (official F.interpolate
-    // channel-last, align_corners=False, antialias=False).
+    // channel-last, align_corners=False, antialias=False). in_ref_coords is
+    // {rW, rH, 3, S}: flat index n + rN0*c + 3*rN0*s.
     const auto tres = now();
-    std::vector<float> coords((size_t)3 * rN0);
-    for (int n = 0; n < rN0; n++) {
-        coords[(size_t)n] = r_ux[n];
-        coords[(size_t)rN0 + n] = r_uy[n];
-        coords[(size_t)2 * rN0 + n] = r_logz[n];
+    std::vector<float> coords((size_t)3 * per);
+    // Plot into the exact flat layout x + rW*(y + rH*(c + 3*s)).
+    for (int s = 0; s < S; s++) {
+        for (int n = 0; n < rN0; n++) {
+            const size_t si = (size_t)s * rN0 + n;
+            coords[n + (size_t)rN0 * 0 + (size_t)3 * rN0 * s] = ux_all[si];
+            coords[n + (size_t)rN0 * 1 + (size_t)3 * rN0 * s] = uy_all[si];
+            coords[n + (size_t)rN0 * 2 + (size_t)3 * rN0 * s] = logz_all[si];
+        }
     }
     ggml_backend_tensor_set(in_ref_coords, coords.data(), 0,
                             coords.size() * sizeof(float));
     ggml_backend_graph_compute(be.handle, rres_graph);
     fetch_perm(rres_out, 3, S, Ho, Wo, pts);
+    if (step_raw && want_steps) {
+        // Official forward(return_per_step=True): initial head coords plus one
+        // entry after every refinement step. Step k<steps resizes the raw
+        // head coords with that step's logz (step 0 = initial logz; step k>=1
+        // = logz_refined_step k); the last entry is the final map above.
+        step_raw->resize((size_t)steps + 1);
+        for (int k = 0; k < steps; k++) {
+            std::vector<float> sc((size_t)3 * per);
+            for (int s = 0; s < S; s++) {
+                const float* lz;
+                if (k == 0) {
+                    lz = out.refiner_logz_in.data() + (size_t)s * rN0;
+                } else {
+                    lz = out.refiner_logz_refined.data() +
+                         ((size_t)(k - 1) * S + s) * rN0;
+                }
+                for (int n = 0; n < rN0; n++) {
+                    const size_t si = (size_t)s * rN0 + n;
+                    sc[n + (size_t)rN0 * 0 + (size_t)3 * rN0 * s] =
+                        ux_all[si];
+                    sc[n + (size_t)rN0 * 1 + (size_t)3 * rN0 * s] =
+                        uy_all[si];
+                    sc[n + (size_t)rN0 * 2 + (size_t)3 * rN0 * s] = lz[n];
+                }
+            }
+            ggml_backend_tensor_set(in_ref_coords, sc.data(), 0,
+                                    sc.size() * sizeof(float));
+            ggml_backend_graph_compute(be.handle, rres_graph);
+            fetch_perm(rres_out, 3, S, Ho, Wo, (*step_raw)[k]);
+        }
+        (*step_raw)[steps] = pts;
+    }
     const double ms_res = msb(tres, now());
     out.timing_ms["refiner_total"] = msb(tr0, now());
     out.timing_ms["refiner_slots"] = ms_slots;
@@ -14770,9 +15206,6 @@ bool VGGTRuntime::MoGe2Impl::run_refiner(VGGTOutputs& out,
 // `--no-refiner` reproduces the Stage-A GGUF.
 struct VGGTRuntime::MoGe3Impl final : VGGTRuntime::MoGe2Impl {
     const char* arch_name() const override { return "moge3"; }
-    // The upstream infer() gates mask_binary on depth > 0 before deriving the
-    // normal map; MoGe-3 follows it exactly (MoGe-2's archives predate it).
-    bool strict_mask_gate() const override { return true; }
 
     bool init(const GGUFModel& model, Backend backend, int n_views, int height,
               int width, const RuntimeOptions& runtime_opts) override {
@@ -14786,33 +15219,9 @@ struct VGGTRuntime::MoGe3Impl final : VGGTRuntime::MoGe2Impl {
                       mt.moge_refine_steps);
             return false;
         }
-        if (mt.moge_has_refiner && mt.moge_refine_steps > 0) {
-            // The builder's 5-level arrays and 2x pooling assume the shipped
-            // Sparse3DUNet shape; every constant comes from the GGUF and an
-            // unsupported configuration fails loudly at init.
-            const auto& mc = mt.moge_refiner_model_channels;
-            const auto& df = mt.moge_refiner_downsample_factors;
-            const auto& eb = mt.moge_refiner_encoder_blocks_per_level;
-            const auto& db = mt.moge_refiner_decoder_blocks_per_level;
-            bool ok = mc.size() == 5 && df.size() == 4 && eb.size() == 5 &&
-                      db.size() == 4;
-            for (int f : df) ok = ok && (f == 2);
-            int prod = 1;
-            for (int f : df) prod *= f;
-            ok = ok && prod == mt.moge_refiner_encoder_downsample &&
-                 mt.moge_refiner_in_channels == 3 &&
-                 mt.moge_refiner_out_channels == 1 &&
-                 mt.moge_refiner_depth_resolution > 0 &&
-                 mt.moge_refiner_bottleneck_blocks >= 0;
-            for (int b : eb) ok = ok && (b >= 0);
-            for (int b : db) ok = ok && (b >= 0);
-            if (!ok) {
-                log_error("moge3: unsupported Sparse3DUNet configuration "
-                          "(need 5 levels, 2x downsample, 16x encoder "
-                          "stride, in=3 out=1)");
-                return false;
-            }
-        }
+        // The Sparse3DUNet structure is metadata-driven and validated by the
+        // shared MoGe builder (build_graph): arbitrary level count >= 2,
+        // downsample factors, channel widths and block counts.
         return MoGe2Impl::init(model, backend, n_views, height, width,
                                runtime_opts);
     }

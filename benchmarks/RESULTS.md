@@ -7455,8 +7455,8 @@ flex_gemm Triton shim (no-op on Triton 3.7.1, repairs the 3-tap collapse on
 
 | tier | median \|delta\| | p95 \|delta\| | worst \|delta\| | rows > 1e-2 |
 |---|---|---|---|---|
-| f16 | 4.98e-5 | 5.49e-3 | 0.00688 (fov_x mae) | 0 |
-| q8_0 | 1.38e-4 | 5.43e-2 | 0.07103 (fov_x deviation) | 4 (all fov_x) |
+| f16 | 4.82e-5 | 5.49e-3 | 0.00688 (fov_x mae) | 0 |
+| q8_0 | 1.36e-4 | 5.43e-2 | 0.07103 (fov_x deviation) | 4 (all fov_x) |
 
 Depth/points metrics: f16 ETH3D depth_metric delta1 0.883461 vs 0.883242,
 points_metric delta1 0.975047 (diff <1e-3); q8_0 depth_metric delta1 0.883461
@@ -7470,7 +7470,8 @@ MODEL_CARDS §3.11. Artifacts:
 `compare_reconstruction_moge.py --arch moge3` updated to refine_steps=3 with
 the Triton shim and SPCONV TF32 pinned off; re-run on teaser 518, NYUv2 518
 square, NYUv2 native 624x464, ETH3D native 2048x1365, KITTI native 1242x375
-(the native cases exercise 960-class head z spans >1024). f16 depth med_rel
+(the native cases exercise 960-class head z spans >1024; each table carries
+C++ CUDA + Vulkan arms). f16 depth med_rel
 0.00023-0.00319, points 0.00023-0.00362, normal 0.00041-0.00265 (cosine >=
 0.999997); q8_0 depth 0.00045-0.02322, points 0.00043-0.02534, normal
 0.00217-0.00908 (cosine >= 0.999971); the teaser q8_0 depth 0.02322 matches
@@ -7516,3 +7517,97 @@ three buckets are byte-identical and `scripts/verify_ggml_patch_stack.sh`
 reports `RESULT: PASS`. Model code is in `src/vggt_graph.cpp`+
 `gguf_loader.{hpp,cpp}`; converter unchanged (already refiner-capable). Raw
 notes: `MoGe-3_EVALUATION.md` sixth status update; AGENTS.md pitfall #95.
+
+### 45.7 Final upstream-alignment audit (C++ vs upstream MoGe v2/v3, 2026-12-22)
+
+A line-by-line audit of the C++ MoGe-2/MoGe-3 graph and host postprocess
+against `moge-src/moge/model/{v2,v3}.py` + `modules/{sparse_unet,
+flex_sparse_blocks,conv_stack,dinov2_encoder}.py` + `utils/geometry_torch.py`
+found the core math aligned (DINOv2 taps/pos-embed/UV pyramid/ConvStack
+heads/resize/remap/normalize/scale, `recover_focal_shift` 64x64 nearest +
+force_projection, Sparse3DUNet conv/pool/nearest-up/fuse/out_proj,
+voxelize/logz update/final coord resize). Fixes landed by the audit:
+
+- **MoGe-2 strict mask gate**: `strict_mask_gate()` now applies the official
+  `mask_binary &= points[...,2] > 0` gate for both MoGe-2 and MoGe-3
+  (`v2.py`/`v3.py` `infer()`); gate frames have no depth<=0 pixels so the
+  archived MoGe-2 metrics stand.
+- **C ABI v4**: `mapggml_result.normal` exposes the MoGe-3 normal map
+  (`[n*H*W*3]`, zero outside mask); `MAPGGML_CAPI_ABI_VERSION` 3 -> 4;
+  `mapggml_result_free` releases it; `test_moge_fov_capi` checks normal
+  present on moge3 / NULL on moge2.
+- **Official `return_per_step` per-step outputs**: `RuntimeOptions::return_per_step`
+  + CLI `--return-per-step` write `.points_per_step{k}.bin` /
+  `.depth_per_step{k}.bin` / `.intrinsics_per_step{k}.bin` (k=0..3 for the
+  shipped 3-step tier; initial + each refinement; `meta.json` `point_steps`);
+  C ABI v4 adds `mapggml_options_set_return_per_step` +
+  `mapggml_result::{point_steps, points_per_step, depth_per_step,
+  intrinsics_per_step}`. Last entry is bit-identical to final; on the 518 gate
+  frame (f16) vs official torch `infer(return_per_step=True)`: points med_rel
+  3.3-4.3e-4, depth 4.0-5.4e-4, fx rel <=2.2e-4 across all 4 steps.
+- **Documented remaining API-level differences** (FEATURE_PARITY_AUDIT
+  §5a/§5b): non-default infer flags (`force_projection=False`,
+  `apply_mask=True` inf masking, `use_fp16` autocast, runtime `refine_steps`
+  override) are not exposed; monocular batch is fixed at S=1; the `--images`/
+  C-API convenience path uses the repo-wide balanced/max_size resize rather
+  than `infer()`'s internal antialias resize (the exact official grid/resize
+  protocol is reproduced by `benchmarks/baselines/mapggml_cpp_moge2.py`, used
+  by gate/recon/official-harness). **(Superseded by §45.8 — all closed.)**
+
+### 45.8 Alignment closure (official infer flags, batch, image protocol, generic Sparse3DUNet, C ABI v5, 2026-12-22)
+
+The four API-level gaps left by §45.7 are now implemented and measured:
+
+- **Official infer() flags** — `force_projection` (`--force-projection 0|1`,
+  default 1), `apply_mask` (`--apply-mask 0|1`, default 1 = official default:
+  points/depth `+inf` outside the per-step mask, normal zeroed outside;
+  `0` = finite unmasked `infer_for_evaluation` contract), `use_fp16`
+  (`--use-fp16 0|1`, omitted = GGUF-tier native; 1 stages matmul/conv weights
+  F16 on CUDA/Vulkan + F16 conv/refiner islands: f32 GGUF buffer 1.48 -> 0.74
+  GB, 266 tensors staged F16; 0 widens F16 weights and disables F16 islands),
+  true per-call `refine_steps` override (`--refine-steps N`, graph A builds
+  refiner branches whenever `has_refiner`; 0 disables) and per-call
+  `return_per_step`; C ABI v5 `mapggml_moge_infer_options` pointer in
+  `mapggml_prior_inputs.moge` + `key=value` serve tokens. Torch parity on the
+  518 gate frame (`force_projection=0`, `refine_steps=1`,
+  `return_per_step=True`, f16 CPU): points med_rel 3.8e-4, depth 4.5e-4,
+  normal 1.9e-4, intrinsics fx 1.7e-4, step0/step1 match; `apply_mask=1`
+  finite/inf pattern matches official torch (f16 mask edge noise only).
+- **Monocular batch S>=1** — encoder taps/uv/heads/resizer batch dims,
+  per-batch refiner voxelization (per-batch z-offset/condition), per-batch
+  host focal/shift/intrinsics/masks/metric scales; CLI `--S`/equal-size
+  `--images` batch and C ABI `n_views`. CUDA `conv_transpose_2d` k==s 4-GEMM
+  fast path (patch 0002) was wrong for N>1 (X flattened assuming one batch) and
+  is now gated to N==1; batched resamplers take the generic k==s kernel.
+  Two-sided torch batch parity: moge2 S=2 depth med_rel 0.00039 / 0.00014,
+  mask disagree 6.0e-5 / 3.7e-6; moge3 S=2 2-step refiner depth med_rel
+  0.00174 / 0.00070, mask disagree 0.00012 / 0.00022, K rel 5.0e-4 /
+  3.8e-4.
+- **Official image preprocessing** — MoGe `--images` and `mapggml_run_images*`
+  decode raw images at original size, compute the official round() grid
+  (`num_tokens_range`, `--resolution-level` / `--num-tokens`, C ABI setters),
+  resize in-graph with `GGML_SCALE_FLAG_ANTIALIAS` and emit outputs at the
+  original size. ggml antialias op vs torch CPU `F.interpolate`: 2.4e-7 max
+  (CUDA/Vulkan), 3.4e-5 (CPU). Raw 240x320 `--images` vs official torch
+  `infer(resolution_level=1)` (moge2 CPU/f16): points med_rel 1.46e-4, depth
+  3.55e-4, mask exact, fx rel 2.84e-4; CUDA/Vulkan `--images` bit-identical to
+  the `--bin` path run on the same backend's antialias output.
+- **Generic Sparse3DUNet builder** — arbitrary levels >=2, arbitrary
+  downsample factors >1 whose product equals encoder_downsample (must match
+  the points-head grid like the upstream Sparse3DUNet assert), arbitrary
+  channel widths, encoder/decoder block counts (0 allowed), bottleneck blocks
+  0 allowed, in_channels >=3 (host zero-pads extra channels), out_channels==1
+  (v3 `_refine_logz` squeeze contract), kernel_volume 27 (upstream fixed
+  3x3x3). CUDA device index kernels stay on the shipped 5-level/2x/8-slot
+  config; other configs take the generic host path; F16 custom conv kernels
+  require 32-wide channels. Verified with a synthetic 3-level / ds=[4,4] /
+  in=4 / bottleneck=0 GGUF on CPU, CUDA and Vulkan (refiner graph B built and
+  outputs finite).
+- **Evaluation contract & gates** — gate matrix and official baseline serve
+  line pass `--apply-mask 0` / `apply_mask=0`; cmp_gate_matrix normal rows
+  mask both sides by the reference mask (masked/unmasked serialization
+  neutral). Rerun 2026-12-22: MoGe-2 6/6 PASS (metrics identical to the
+  2026-12-15 log), MoGe-3 6/6 PASS (normal rows updated: f16 0.000050 /
+  0.000130 / 0.000200; q8_0 0.000770 / 0.001060 / 0.001050 for CPU/CUDA/
+  Vulkan); patch stack `RESULT: PASS` with `0002-ggml-cuda.patch` carrying the
+  conv_transpose batch gate.

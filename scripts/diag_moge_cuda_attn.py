@@ -88,7 +88,7 @@ def run_cpp(cli, gguf, image, res, out_size=None, extra=(), env=None):
         prefix = str(Path(td) / "out")
         cmd = [cli, "--model", gguf, "--bin", str(frames),
                "--H", str(image.shape[-2]), "--W", str(image.shape[-1]),
-               "--S", "1", "--out-prefix", prefix, *extra]
+               "--S", "1", "--apply-mask", "0", "--out-prefix", prefix, *extra]
         if out_size is not None:
             cmd += ["--out-size", str(out_size[0]), str(out_size[1])]
         proc = subprocess.run(cmd, capture_output=True, text=True,
